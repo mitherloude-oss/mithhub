@@ -1,5 +1,5 @@
-// Gera src/shared/valoridle-data.ts a partir do código público do jogo, lido pelo simulador do João.
-// Uso (só no PC do João, depois de `node baixar-build.js` em ValorIdle/ferramentas/sim): node scripts/valoridle-dados.mjs
+// Gera src/shared/valoridle-data.ts a partir do código público do jogo, lido pelo simulador.
+// Uso (depois de `node baixar-build.js` em ValorIdle/ferramentas/sim): node scripts/valoridle-dados.mjs
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
