@@ -1,0 +1,91 @@
+{
+  "name": "mithhub",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Hub multi-perfil leve em Electron para rodar e organizar jogos idle de navegador (Windows, Linux e macOS)",
+  "main": "dist/main/index.js",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/muinoscaio/idle-multi-viewer.git"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.renderer.json && tsc -p tsconfig.json && node scripts/copy-assets.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.renderer.json",
+    "start": "npm run build && node scripts/start-electron.mjs",
+    "test": "npm run build && node --test dist/tests/*.test.js",
+    "publicar": "node scripts/publicar-local.mjs",
+    "amigos": "node scripts/publicar-amigos.mjs",
+    "codigo": "node scripts/subir-codigo.mjs",
+    "dist:win": "npm run build && electron-builder --win --publish never",
+    "dist:linux": "npm run build && electron-builder --linux --publish never",
+    "dist:mac": "npm run build && electron-builder --mac --publish never"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.0",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
+    "typescript": "^5.8.2"
+  },
+  "build": {
+    "appId": "local.mithhub",
+    "productName": "MithHub",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**/*",
+      "!dist/tests/**/*",
+      "LICENSE",
+      "package.json"
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "deleteAppDataOnUninstall": false,
+      "shortcutName": "MithHub",
+      "artifactName": "MithHub-${version}-Setup-Win64.exe"
+    },
+    "portable": {
+      "artifactName": "MithHub-${version}-Portable-Win64.exe"
+    },
+    "linux": {
+      "icon": "build/icon.png",
+      "category": "Game",
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "MithHub-${version}-Linux-x86_64.AppImage"
+    },
+    "mac": {
+      "icon": "build/icon.png",
+      "category": "public.app-category.games",
+      "target": [
+        "dmg"
+      ]
+    }
+  }
+}

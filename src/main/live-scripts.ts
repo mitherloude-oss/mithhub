@@ -1,0 +1,69 @@
+/** Scripts that run inside the Twitch and Kick pages. They only read, except for the two free rewards. */
+
+export const READ_PLAYER_JS = `(() => {
+  const videos = [...document.querySelectorAll('video')];
+  const active = videos.find(v => v.readyState >= 2 && v.videoWidth > 0) || videos[0];
+  if (!active) return ['unknown', null];
+  const status = active.paused ? 'paused' : active.muted || active.volume === 0 ? 'player-muted' : 'playing';
+  return [status, active.currentTime];
+})()`;
+
+/**
+ * Twitch draws the balance as rolling digits, and a hidden stream freezes them halfway (it read 0 or 2).
+ * The exact number is in the component that draws them; without it there is no reading, never a wrong one.
+ */
+export const READ_POINTS_JS = `(() => {
+  const twitch = document.querySelector('[data-test-selector="community-points-summary"], .community-points-summary');
+  if (twitch) {
+    const start = twitch.querySelector('[data-test-selector="copo-balance-string"]') ?? twitch;
+    const key = Object.keys(start).find((name) => name.startsWith('__reactFiber$'));
+    for (let node = key ? start[key] : null, steps = 0; node && steps < 40; node = node.return, steps += 1) {
+      const balance = node.memoizedProps?.balance;
+      if (Number.isSafeInteger(balance) && balance >= 0) return String(balance);
+    }
+    return null;
+  }
+  const kick = document.querySelector('[data-testid="channel-points-value"]');
+  if (!kick) return null;
+  const flow = kick.querySelector('number-flow-react, number-flow');
+  return (flow && flow.data && flow.data.valueAsString) || kick.textContent || null;
+})()`;
+
+/** Clicks Twitch's own "claim bonus" chest when it is there. Answers whether there was one. */
+export const CLAIM_CHEST_JS = `(() => {
+  const summary = document.querySelector('[data-test-selector="community-points-summary"], .community-points-summary');
+  const icon = document.querySelector('.claimable-bonus__icon');
+  const button = icon?.closest('button')
+    ?? [...(summary?.querySelectorAll('button') ?? [])].find((b) => !b.closest('.reward-center, [class*="reward-center"]') && /^(claim bonus|resgatar b[oô]nus|reclamar bonificaci[oó]n)$/i.test((b.getAttribute('aria-label') ?? '').trim()));
+  if (!button) return false;
+  button.click();
+  return true;
+})()`;
+
+/**
+ * Kick has no chest: points arrive by themselves. It has one reward a day after an hour watched, and
+ * shows its own notice when it is ready. Only the claim button of that notice is clicked: its title has
+ * to say so, it must hold a single claim button, and nothing in it may talk about a price, so a channel
+ * reward that costs points is never bought, not even one a streamer named "daily reward".
+ */
+export const CLAIM_KICK_DAILY_JS = `(() => {
+  const claim = /^(claim( reward)?|resgatar( recompensa)?|reclamar( recompensa)?)$/i;
+  const daily = /daily reward|recompensas? di[aá]ria/i;
+  const price = /\\b(costs?|custa|custo|costo|cuesta|spend|gast(ar|a|e)|redeem|unlock|desbloque(ar|ie)|canjear|balance|saldo|points?|pontos?|puntos?)\\b|\\d{2,}/i;
+  for (const box of document.querySelectorAll('[role="dialog"], [role="alertdialog"], [role="status"], [data-sonner-toast]')) {
+    // Piece by piece: textContent glues "Daily reward" to "Costs 500" and the price would go unseen.
+    const pieces = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+    let text = '';
+    while (pieces.nextNode()) text += ' ' + pieces.currentNode.data;
+    text = text.trim();
+    if (text.length > 300 || price.test(text)) continue;
+    if (box.querySelector('input, textarea, [data-testid="channel-points-value"]')) continue;
+    const label = document.getElementById(box.getAttribute('aria-labelledby') ?? '') ?? box.querySelector('h1, h2, h3, h4, [data-title]');
+    if (!daily.test(label ? label.textContent ?? '' : box.getAttribute('aria-label') ?? text)) continue;
+    const buttons = [...box.querySelectorAll('button')].filter((b) => claim.test((b.textContent ?? '').trim()));
+    if (buttons.length !== 1 || buttons[0].disabled) continue;
+    buttons[0].click();
+    return true;
+  }
+  return false;
+})()`;

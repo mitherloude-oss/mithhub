@@ -1,0 +1,964 @@
+<!DOCTYPE html>
+<html lang="pt-BR" data-theme="dark" data-palette="black">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>MithHub</title>
+    <link rel="stylesheet" href="./styles.css" />
+    <link rel="stylesheet" href="./styles-cards.css" />
+    <link rel="stylesheet" href="./styles-home.css" />
+    <link rel="stylesheet" href="./styles-lives.css" />
+  </head>
+  <body>
+    <header id="top-bar">
+      <h1 class="brand">MithHub</h1>
+      <nav class="nav-strip" aria-label="Telas do hub">
+        <div id="btn-home-tab" class="game-tab game-tab--home" role="button" tabindex="0" title="Todas as contas, avisos e progresso por dia">
+          <span class="game-tab-name">Início</span>
+        </div>
+
+        <div id="btn-profile-tab" class="game-tab game-tab--home" role="button" tabindex="0" title="Horas de jogo, ganhos das lives e achados">
+          <span class="game-tab-name">Perfil</span>
+        </div>
+
+        <div id="btn-catalog-tab" class="game-tab game-tab--catalog" role="button" tabindex="0">
+          <span class="game-tab-name">Catálogo</span>
+          <span class="game-tab-end">
+            <button id="btn-hide-catalog" type="button" class="game-tab-close" title="Esconder o Catálogo" aria-label="Esconder o Catálogo"><svg class="btn-svg" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4.5 4.5 9 9M13.5 4.5l-9 9" /></svg></button>
+          </span>
+        </div>
+
+        <div
+          id="btn-lives-tab"
+          class="game-tab game-tab--lives"
+          role="button"
+          tabindex="0"
+          title="Central de Lives — Twitch e Kick (Ctrl+0)"
+        >
+          <span id="lives-tab-name" class="game-tab-name">Lives</span>
+          <span class="game-tab-end">
+            <span id="lives-tab-badge" class="game-tab-badge hidden">0</span>
+            <button id="btn-hide-lives" type="button" class="game-tab-close" title="Esconder as Lives" aria-label="Esconder as Lives"><svg class="btn-svg" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4.5 4.5 9 9M13.5 4.5l-9 9" /></svg></button>
+          </span>
+        </div>
+
+        <span id="divider-optional-tabs" class="nav-divider" aria-hidden="true"></span>
+
+        <div id="game-tabs" role="group" aria-label="Jogos"></div>
+
+        <div id="game-tools" class="hidden" role="group" aria-labelledby="game-tools-title">
+          <span class="nav-divider" aria-hidden="true"></span>
+          <div id="game-tools-title" class="game-tools-title"></div>
+        </div>
+
+        <span class="nav-divider" aria-hidden="true"></span>
+
+        <button id="btn-add-by-link" type="button" class="game-tab">Adicionar jogo</button>
+        <button
+          id="btn-settings"
+          type="button"
+          class="game-tab"
+          title="Configurar — gerenciar Jogos, Perfis, Extensões, Idioma e Bandeja"
+        ><span id="settings-btn-label">Configurar</span></button>
+      </nav>
+
+      <div class="nav-updates">
+        <button
+          id="btn-new-version"
+          type="button"
+          class="btn btn-primary btn-sm hidden"
+          title="Reinicia o MithHub na versão nova. Seus logins continuam."
+        >Atualizar agora</button>
+        <button
+          id="btn-top-update"
+          type="button"
+          class="btn btn-secondary btn-sm hidden"
+          title="Nova versão disponível — clique para atualizar em 1 clique"
+          aria-label="Atualizar aplicativo"
+        ><span id="top-update-label">Nova versão</span></button>
+      </div>
+    </header>
+
+    <section id="lives-toolbar" class="lives-toolbar hidden" aria-label="Controles das Lives">
+      <button id="btn-lives-channels" type="button" class="ctrl-btn" title="Canais, automático e histórico das lives">Canais e opções</button>
+      <div class="view-seg" role="group" aria-label="Vídeo na tela">
+        <button type="button" class="view-seg-btn" data-live-mode="hidden" title="As lives tocam em segundo plano, sem aparecer">Sem vídeo</button>
+        <button type="button" class="view-seg-btn" data-live-mode="mini" title="Vídeos pequenos no canto da tela">No cantinho</button>
+        <button type="button" class="view-seg-btn" data-live-mode="grid" title="Vídeos grandes lado a lado">Em grade</button>
+      </div>
+      <div class="lives-toolbar-right">
+        <button id="btn-lives-mute-all" type="button" class="ctrl-btn ctrl-btn--ghost">Silenciar todas</button>
+        <button id="btn-lives-close-all" type="button" class="ctrl-btn ctrl-btn--ghost">Fechar todas</button>
+      </div>
+    </section>
+
+    <section id="home-view" class="cat-view home-view hidden" aria-label="Início"></section>
+    <section id="profile-view" class="cat-view home-view hidden" aria-label="Perfil"></section>
+    <section id="catalog-view" class="cat-view hidden"></section>
+
+    <section id="lives-view" class="lives-view hidden" aria-label="Lives"></section>
+
+    <section id="external-game-panel" class="external-game-panel hidden" aria-label="Jogo no Chrome ou Edge oficial">
+      <div class="external-game-card">
+        <div class="external-game-header">
+          <div>
+            <div class="external-game-title-row">
+              <h2 id="external-game-name">Farm Ricochet</h2>
+              <span id="external-game-badge" class="external-game-badge">Chrome / Edge Oficial</span>
+            </div>
+            <p id="external-game-url" class="external-game-url"></p>
+          </div>
+        </div>
+
+        <p id="external-game-desc" class="external-game-desc">
+          O Google bloqueia "Fazer Login com o Google" dentro de apps Electron. Por isso, este jogo abre em
+          <strong>janelas limpas e isoladas do seu Chrome ou Edge oficial</strong> (perfis <strong>P1–P4</strong> separados), onde o Login Google e extensões como Ronin Wallet funcionam nativamente.
+        </p>
+
+        <div class="external-game-primary-actions">
+          <button id="btn-external-launch-grid" type="button" class="btn btn-primary">
+            Abrir no Chrome/Edge
+          </button>
+          <button id="btn-external-launch-normal" type="button" class="btn btn-secondary" title="Abre janela completa com barra de extensões (útil para instalar Ronin Wallet)">
+            Janela normal (extensões)
+          </button>
+          <button id="btn-external-config-profiles" type="button" class="btn btn-secondary" title="Escolher se cada perfil usa pasta isolada ou um perfil já existente do seu Chrome/Edge">
+            Perfis Chrome/Edge
+          </button>
+        </div>
+
+        <div id="external-game-profiles" class="external-game-profiles"></div>
+
+        <div class="external-game-footer">
+          <span id="external-game-hint" class="external-game-hint">
+            Dica: se uma janela desse perfil já estiver aberta, feche-a antes para o Chrome/Edge aplicar a nova posição da grade.
+          </span>
+          <button id="btn-external-switch-embedded" type="button" class="btn btn-ghost btn-sm">
+            Abrir dentro do hub (Electron)
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <main id="panel-headers-layer" aria-label="Cabeçalhos dos painéis"></main>
+
+    <footer id="bottom-bar" aria-label="Controles do jogo e utilidades">
+      <div id="global-controls" class="bar-group bar-group--left">
+        <div
+          id="profile-toggles"
+          class="profile-toggles"
+          role="group"
+          aria-label="Ligar ou desligar perfis neste jogo"
+        ></div>
+
+        <span id="divider-games-actions" class="bar-divider" aria-hidden="true"></span>
+
+        <button
+          id="btn-exit-focus"
+          type="button"
+          class="ctrl-btn ctrl-btn--accent hidden"
+          title="Sair do modo maximizado (Esc)"
+        >
+          <svg class="btn-svg" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3v4H3M11 3v4h4M15 11h-4v4M7 15v-4H3" /></svg>
+          <span id="exit-focus-label" class="btn-label">Sair Foco</span>
+        </button>
+
+        <button
+          id="btn-layout"
+          type="button"
+          class="ctrl-btn ctrl-btn--flat"
+          title="Disposição das telas — clique para alternar grade (1×1, 2×2, etc.)"
+          aria-label="Alternar disposição das telas"
+        >
+          <svg class="btn-svg" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2.5" y="2.5" width="5.5" height="5.5" rx="1.2" />
+            <rect x="10" y="2.5" width="5.5" height="5.5" rx="1.2" />
+            <rect x="2.5" y="10" width="5.5" height="5.5" rx="1.2" />
+            <rect x="10" y="10" width="5.5" height="5.5" rx="1.2" />
+          </svg>
+          <span id="layout-label" class="btn-label">2×2</span>
+        </button>
+
+        <button
+          id="btn-reload-all"
+          type="button"
+          class="ctrl-btn ctrl-btn--flat ctrl-btn--icon-only"
+          title="Recarregar telas — atualiza todas as janelas do jogo ativo"
+          aria-label="Recarregar todas as telas do jogo ativo"
+        >
+          <svg class="btn-svg" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M15 9a6 6 0 1 1-1.76-4.24L15 6.5" />
+            <path d="M15 2.75V6.5h-3.75" />
+          </svg>
+        </button>
+
+        <div class="zoom-group zoom-group--flat" role="group" aria-label="Zoom global do jogo">
+          <button
+            id="btn-zoom-out"
+            type="button"
+            class="ctrl-btn ctrl-btn--icon"
+            title="Diminuir zoom de todas as telas"
+            aria-label="Diminuir zoom"
+          >
+            −
+          </button>
+          <button
+            id="zoom-label"
+            type="button"
+            class="zoom-value"
+            title="Zoom global — clique para voltar para 100%"
+          >
+            100%
+          </button>
+          <button
+            id="btn-zoom-in"
+            type="button"
+            class="ctrl-btn ctrl-btn--icon"
+            title="Aumentar zoom de todas as telas"
+            aria-label="Aumentar zoom"
+          >
+            +
+          </button>
+        </div>
+
+        <button
+          id="btn-global-mute"
+          type="button"
+          class="ctrl-btn ctrl-btn--flat ctrl-btn--icon-only"
+          title="Som global — clique para silenciar ou ativar o áudio de todas as telas"
+          aria-label="Silenciar ou ativar áudio de todas as telas"
+        >
+          <span id="global-mute-icon" class="btn-icon-svg" aria-hidden="true">
+            <svg class="btn-svg icon-sound-on" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9.5 3.75 5.75 6.75H3a1 1 0 0 0-1 1v2.5a1 1 0 0 0 1 1h2.75l3.75 3V3.75Z" />
+              <path d="M12.6 6.4a3.6 3.6 0 0 1 0 5.2" />
+              <path d="M14.7 4.4a6.5 6.5 0 0 1 0 9.2" />
+            </svg>
+            <svg class="btn-svg icon-sound-off hidden" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9.5 3.75 5.75 6.75H3a1 1 0 0 0-1 1v2.5a1 1 0 0 0 1 1h2.75l3.75 3V3.75Z" />
+              <path d="m12.5 6.75 4 4.5M16.5 6.75l-4 4.5" />
+            </svg>
+          </span>
+          <span id="global-mute-label" class="sr-only">Som</span>
+        </button>
+
+        <span id="divider-game-lives" class="bar-divider hidden" aria-hidden="true"></span>
+
+        <button
+          id="btn-game-load-lives"
+          type="button"
+          class="ctrl-btn ctrl-btn--flat hidden"
+          title="Buscar e abrir automaticamente as lives parceiras ao vivo deste jogo na aba Lives"
+        >
+          <span id="game-load-lives-label" class="btn-label">Lives</span>
+        </button>
+
+        <button
+          id="btn-game-summary"
+          type="button"
+          class="ctrl-btn ctrl-btn--summary hidden"
+        ></button>
+
+        <button
+          id="btn-huntera-eco-all"
+          type="button"
+          class="ctrl-btn ctrl-btn--eco-all hidden"
+          title="Alternar Modo Economia em todos os perfis do Huntera"
+        >
+          <span id="huntera-eco-all-label" class="btn-label">Eco todos</span>
+        </button>
+
+        <button
+          id="btn-huntera-alerts-cfg"
+          type="button"
+          class="ctrl-btn ctrl-btn--flat hidden"
+          title="Configurar alertas do Huntera e Webhook do Discord"
+        >
+          <span id="huntera-alerts-cfg-label" class="btn-label">Alertas & Discord</span>
+        </button>
+
+        <span
+          id="huntera-multi-summary"
+          class="huntera-multi-summary hidden"
+          title="Somatório de XP/h e Profit/h de todas as contas em Modo Economia"
+        ></span>
+      </div>
+
+      <div id="bottom-toast-slot" class="bottom-toast-slot"></div>
+
+      <div class="bar-group bar-group--right">
+        <button
+          id="btn-global-alerts"
+          type="button"
+          class="ctrl-btn ctrl-btn--flat ctrl-btn--icon-only"
+          title="Alertas e Discord"
+          aria-label="Alertas e Discord"
+        >
+          <svg class="btn-svg" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4.5 12.5V8a4.5 4.5 0 0 1 9 0v4.5l1.25 1.5H3.25Z" />
+            <path d="M7.25 15.5a1.9 1.9 0 0 0 3.5 0" />
+          </svg>
+        </button>
+
+        <button
+          id="btn-timers"
+          type="button"
+          class="ctrl-btn ctrl-btn--flat timers-btn"
+          title="Timers e Lembretes — criar alertas de boss, colheita ou drops (PC e Discord)"
+          aria-label="Abrir timers e lembretes"
+        >
+          <svg class="btn-svg" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="9" cy="9.75" r="5.5" />
+            <path d="M9 7v3l2 1.25" />
+            <path d="M3 3.75 4.75 2.5M15 3.75 13.25 2.5" />
+          </svg>
+          <span id="timers-btn-label" class="btn-label hidden"></span>
+        </button>
+
+        <span class="bar-divider" aria-hidden="true"></span>
+
+        <button
+          id="btn-resource-monitor"
+          type="button"
+          class="ctrl-btn ctrl-btn--flat resource-monitor"
+          title="Monitor de CPU, RAM e disco — clique para ver por aba e perfil"
+          aria-label="Monitor de consumo de CPU, RAM e espaço em disco"
+        >
+          <span id="metrics-ram-dot" class="metrics-dot" aria-hidden="true"></span>
+          <span id="metrics-ram-text">RAM —</span>
+        </button>
+
+        <span class="bar-divider" aria-hidden="true"></span>
+
+        <button
+          id="btn-hide-tray"
+          type="button"
+          class="ctrl-btn ctrl-btn--flat ctrl-btn--icon-only"
+          title="Minimizar para a bandeja — esconde a janela mantendo jogos e lives rodando em segundo plano"
+          aria-label="Minimizar para a bandeja"
+        >
+          <svg class="btn-svg" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M9 2.75v7.5" />
+            <path d="m6 7.5 3 3 3-3" />
+            <path d="M2.75 11.75v1.75a1.75 1.75 0 0 0 1.75 1.75h9a1.75 1.75 0 0 0 1.75-1.75v-1.75" />
+          </svg>
+        </button>
+
+        <button
+          id="btn-theme-toggle"
+          type="button"
+          class="ctrl-btn ctrl-btn--flat ctrl-btn--icon-only"
+          title="Alternar tema — mudar para modo claro"
+          aria-label="Alternar tema claro ou escuro"
+        >
+          <span id="theme-toggle-icon" class="btn-icon-svg" aria-hidden="true">
+            <svg class="btn-svg icon-theme-sun" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="9" cy="9" r="3.2" />
+              <path d="M9 2v1.6M9 14.4V16M3.9 3.9l1.15 1.15M12.95 12.95 14.1 14.1M2 9h1.6M14.4 9H16M3.9 14.1l1.15-1.15M12.95 5.05 14.1 3.9" />
+            </svg>
+            <svg class="btn-svg icon-theme-moon hidden" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14.8 11.35A5.9 5.9 0 0 1 6.65 3.2a6.1 6.1 0 1 0 8.15 8.15Z" />
+            </svg>
+          </span>
+        </button>
+
+        <button
+          id="btn-update-app"
+          type="button"
+          class="ctrl-btn ctrl-btn--version"
+          title="Versão atual — clique para verificar atualizações no GitHub"
+          aria-label="Versão e atualizações do aplicativo"
+        >
+          <span id="update-app-label" class="btn-label">v1.4.0</span>
+        </button>
+      </div>
+    </footer>
+
+    <div
+      id="settings-modal"
+      class="modal hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="modal-title"
+    >
+      <div class="modal-backdrop" id="modal-backdrop"></div>
+      <div class="modal-dialog">
+        <div class="modal-header">
+          <h2 id="modal-title">Configurações</h2>
+          <div class="modal-tabs" role="tablist" aria-label="Seções de configuração">
+              <button type="button" id="modal-tab-general" class="modal-tab active" role="tab" aria-selected="true" aria-controls="tab-general">Geral</button>
+              <button type="button" id="modal-tab-games" class="modal-tab" role="tab" aria-selected="false" aria-controls="tab-games">Jogos</button>
+              <button type="button" id="modal-tab-profiles" class="modal-tab" role="tab" aria-selected="false" aria-controls="tab-profiles">Contas</button>
+              <button type="button" id="modal-tab-extensions" class="modal-tab" role="tab" aria-selected="false" aria-controls="tab-extensions">Extensões</button>
+          </div>
+          <button id="btn-modal-close" type="button" class="modal-close-btn" title="Fechar (Esc)" aria-label="Fechar configurações"><svg class="btn-svg" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4.5 4.5 9 9M13.5 4.5l-9 9" /></svg></button>
+        </div>
+
+        <div class="modal-body">
+          <section id="tab-general" class="tab-panel" role="tabpanel" aria-labelledby="modal-tab-general">
+            <div class="set-groups">
+              <section class="set-group set-group--wide" aria-labelledby="set-look">
+                <h3 id="set-look">Aparência</h3>
+                <div class="set-row set-row--stack">
+                  <span id="set-color" class="set-text"><strong>Cor do app</strong></span>
+                  <div id="app-colors" class="app-colors" role="radiogroup" aria-labelledby="set-color">
+                  <label class="app-color">
+                    <input type="radio" name="app-color" value="blue" />
+                    <span class="app-color-sample" data-theme="dark" data-palette="blue" aria-hidden="true"><i></i><i></i></span>
+                    <span class="app-color-name">Azul</span>
+                  </label>
+                  <label class="app-color">
+                    <input type="radio" name="app-color" value="graphite" />
+                    <span class="app-color-sample" data-theme="dark" data-palette="graphite" aria-hidden="true"><i></i><i></i></span>
+                    <span class="app-color-name">Grafite</span>
+                  </label>
+                  <label class="app-color">
+                    <input type="radio" name="app-color" value="black" />
+                    <span class="app-color-sample" data-theme="dark" data-palette="black" aria-hidden="true"><i></i><i></i></span>
+                    <span class="app-color-name">Preto</span>
+                  </label>
+                  <label class="app-color">
+                    <input type="radio" name="app-color" value="plum" />
+                    <span class="app-color-sample" data-theme="dark" data-palette="plum" aria-hidden="true"><i></i><i></i></span>
+                    <span class="app-color-name">Ameixa</span>
+                  </label>
+                  <label class="app-color">
+                    <input type="radio" name="app-color" value="pokedex" />
+                    <span class="app-color-sample" data-theme="dark" data-palette="pokedex" aria-hidden="true"><i></i><i></i></span>
+                    <span class="app-color-name">Pokédex</span>
+                  </label>
+                  <label class="app-color">
+                    <input type="radio" name="app-color" value="light" />
+                    <span class="app-color-sample" data-theme="light" aria-hidden="true"><i></i><i></i></span>
+                    <span class="app-color-name">Claro</span>
+                  </label>
+                  </div>
+                </div>
+                <label class="set-row">
+                  <span class="set-text"><strong>Animações</strong><small>Movimentos curtos ao abrir telas e cartões.</small></span>
+                  <input id="toggle-motion" class="switch" type="checkbox" role="switch" />
+                </label>
+                <div class="set-row">
+                  <span class="set-text"><strong>Idioma</strong></span>
+                  <div id="modal-lang-switcher" class="view-seg" role="group" aria-label="Idioma">
+                    <button type="button" class="view-seg-btn" data-lang-choice="pt-BR" aria-pressed="true">Português</button>
+                    <button type="button" class="view-seg-btn" data-lang-choice="en" aria-pressed="false">English</button>
+                    <button type="button" class="view-seg-btn" data-lang-choice="es" aria-pressed="false">Español</button>
+                  </div>
+                </div>
+              </section>
+
+              <section class="set-group set-group--wide" aria-labelledby="set-auto">
+                <h3 id="set-auto">O que o hub faz sozinho</h3>
+                <label class="set-row">
+                  <span class="set-text"><strong>Voltar para a caça no PokeIdle</strong><small>Se a equipe cair e a conta parar na cidade, cura e volta para o mesmo mapa. Para depois de 3 quedas em 2 horas.</small></span>
+                  <input id="toggle-return-hunt" class="switch" type="checkbox" role="switch" />
+                </label>
+                <label class="set-row">
+                  <span class="set-text"><strong>Recarregar conta parada no PokeIdle</strong><small>Depois de 10 min parada. Se a conta estiver aberta no celular, ela volta para o PC.</small></span>
+                  <input id="toggle-reload-stopped" class="switch" type="checkbox" role="switch" />
+                </label>
+                <label class="set-row">
+                  <span class="set-text"><strong>Ir para o modo simples</strong><small>Depois de 10 min sem usar o hub. Os jogos continuam rodando e o PC trabalha menos.</small></span>
+                  <input id="toggle-auto-simple" class="switch" type="checkbox" role="switch" />
+                </label>
+              </section>
+
+              <section class="set-group" aria-labelledby="set-run">
+                <h3 id="set-run">Abrir e fechar</h3>
+                <label class="set-row">
+                  <span class="set-text"><strong>Fechar para a bandeja</strong><small>O X esconde a janela e os jogos continuam. Para sair de vez, clique com o botão direito no ícone da bandeja.</small></span>
+                  <input id="toggle-minimize-tray" class="switch" type="checkbox" role="switch" />
+                </label>
+                <label class="set-row">
+                  <span class="set-text"><strong>Abrir junto com o computador</strong><small>Começa na bandeja e carrega os jogos marcados para abrir sozinhos.</small></span>
+                  <input id="toggle-launch-login" class="switch" type="checkbox" role="switch" />
+                </label>
+                <label class="set-row">
+                  <span class="set-text"><strong>Não deixar o PC dormir</strong><small>Enquanto o MithHub estiver aberto. A tela ainda pode apagar.</small></span>
+                  <input id="toggle-keep-awake" class="switch" type="checkbox" role="switch" />
+                </label>
+                <label class="set-row">
+                  <span class="set-text"><strong>Reabrir tela que travar</strong><small>Tenta até 3 vezes, com um intervalo maior a cada vez.</small></span>
+                  <input id="toggle-auto-recover" class="switch" type="checkbox" role="switch" />
+                </label>
+              </section>
+
+              <section class="set-group" aria-labelledby="set-show">
+                <h3 id="set-show">Avisos e barra lateral</h3>
+                <label class="set-row">
+                  <span class="set-text"><strong>Avisar quando uma conta precisar de mim</strong><small>Caça parada, suprimento ou espaço acabando, jogo que parou de salvar. Vai também para o Discord, se ele estiver ligado.</small></span>
+                  <input id="toggle-hub-alerts" class="switch" type="checkbox" role="switch" />
+                </label>
+                <label class="set-row">
+                  <span class="set-text"><strong>Mostrar o Catálogo</strong><small>Esconder não tira os jogos que você já adicionou.</small></span>
+                  <input id="toggle-show-catalog" class="switch" type="checkbox" role="switch" />
+                </label>
+                <label class="set-row">
+                  <span class="set-text"><strong>Mostrar as Lives</strong><small>Ao esconder, as lives abertas fecham. Logins e canais fixados continuam salvos.</small></span>
+                  <input id="toggle-show-lives" class="switch" type="checkbox" role="switch" />
+                </label>
+              </section>
+
+              <section class="set-group set-group--wide" aria-labelledby="set-more">
+                <h3 id="set-more">Avançado</h3>
+                <div class="set-row">
+                  <span class="set-text"><strong>Acesso de programas locais</strong><small>Só leitura: outros programas deste PC veem as telas abertas. Controle total: também abrem jogos, clicam e digitam. Automação pode violar as regras do jogo.</small></span>
+                  <select id="select-control-bridge" class="input set-select" aria-label="Acesso de programas locais">
+                    <option value="off">Desligado</option>
+                    <option value="read">Só leitura</option>
+                    <option value="full">Controle total</option>
+                  </select>
+                </div>
+                <div class="set-row">
+                  <span class="set-text"><strong>Cópia das configurações</strong><small>Jogos, contas, telas e alertas em um arquivo. Não leva senhas, cookies nem o endereço do webhook.</small></span>
+                  <span class="set-actions">
+                    <button id="btn-export-config" type="button" class="btn btn-secondary btn-sm">Exportar</button>
+                    <button id="btn-import-config" type="button" class="btn btn-secondary btn-sm">Importar</button>
+                  </span>
+                </div>
+                <div class="set-row">
+                  <span class="set-text"><strong>Versão</strong><small id="modal-app-version">v1.4.0</small></span>
+                  <button id="btn-check-updates" type="button" class="btn btn-secondary btn-sm" title="Verificar se há nova versão disponível no GitHub">Verificar atualizações</button>
+                </div>
+              </section>
+            </div>
+          </section>
+
+          <section id="tab-games" class="tab-panel hidden" role="tabpanel" aria-labelledby="modal-tab-games">
+            <div class="games-layout">
+              <aside class="games-sidebar">
+                <div class="sidebar-header">
+                  <span id="games-sidebar-title" class="sidebar-title">Jogos cadastrados</span>
+                  <button
+                    id="btn-add-game"
+                    type="button"
+                    class="btn btn-secondary btn-sm"
+                  >
+                    Novo jogo
+                  </button>
+                </div>
+                <div id="games-list" class="games-list"></div>
+              </aside>
+
+              <form id="game-editor-form" class="editor-form" novalidate>
+                <div class="form-row two-cols">
+                  <label class="field">
+                    <span id="label-game-name" class="field-label">Nome do jogo</span>
+                    <input
+                      id="game-name-input"
+                      type="text"
+                      required
+                      maxlength="60"
+                      placeholder="Ex.: PokeIdle"
+                    />
+                  </label>
+
+                  <label class="field">
+                    <span id="label-accent-color" class="field-label">Cor de destaque</span>
+                    <div class="color-input-wrap">
+                      <input id="game-color-input" type="color" value="#3b82f6" aria-labelledby="label-accent-color" />
+                      <span id="game-color-hex" class="color-hex">#3b82f6</span>
+                    </div>
+                  </label>
+                </div>
+
+                <label class="field">
+                  <span id="label-game-url" class="field-label">URL do jogo (HTTP/HTTPS)</span>
+                  <input
+                    id="game-url-input"
+                    type="url"
+                    required
+                    placeholder="https://exemplo.com/"
+                  />
+                </label>
+
+                <label class="field">
+                  <span class="field-label">Link de convite (opcional)</span>
+                  <input id="game-invite-input" type="text" autocomplete="off" />
+                  <small class="field-hint">Usado só ao abrir uma conta que ainda não entrou no jogo. No PokeIdle pode ser só o código.</small>
+                </label>
+
+                <div class="form-row two-cols">
+                  <label class="field">
+                    <span id="label-default-layout" class="field-label">Layout padrão</span>
+                    <select id="game-layout-select"></select>
+                  </label>
+
+                  <label class="field">
+                    <span id="label-launch-mode" class="field-label">Modo de abertura</span>
+                    <select id="game-launch-mode-select">
+                      <option id="opt-launch-embedded" value="embedded">Dentro do hub (Electron)</option>
+                      <option id="opt-launch-external" value="external">Chrome/Edge oficial em grade (Google / Ronin)</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div class="field">
+                  <span id="label-participating-profiles" class="field-label">Perfis participantes</span>
+                  <div id="game-max-profiles-warning" class="notice-banner hidden">
+                    Limite de 1 conta (regra oficial do jogo)
+                  </div>
+                  <div id="game-profiles-checkboxes" class="profile-checkbox-grid"></div>
+                </div>
+
+                <label class="set-row">
+                  <span class="set-text"><strong>Abrir sozinho</strong><small>Carrega em segundo plano quando o hub inicia.</small></span>
+                  <input id="game-auto-open-input" class="switch" type="checkbox" role="switch" />
+                </label>
+
+                <div id="game-form-error" class="form-error hidden" role="alert"></div>
+
+                <div class="form-footer">
+                  <button
+                    id="btn-delete-game"
+                    type="button"
+                    class="btn btn-danger"
+                  >
+                    Excluir jogo
+                  </button>
+                  <div class="form-footer-right">
+                    <button
+                      id="btn-cancel-games"
+                      type="button"
+                      class="btn btn-ghost"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      id="btn-save-game"
+                      type="submit"
+                      class="btn btn-primary"
+                    >
+                      Salvar
+                    </button>
+                  </div>
+                </div>
+              </form>
+            </div>
+          </section>
+
+          <section
+            id="tab-profiles"
+            class="tab-panel hidden"
+            role="tabpanel"
+            aria-labelledby="modal-tab-profiles"
+          >
+            <form id="profiles-editor-form" class="editor-form" novalidate>
+              <div class="set-intro">
+                <p>Cada conta guarda o próprio login, separado das outras. Jogos que abrem no Chrome ou Edge usam uma pasta só do hub ou um perfil que você já tem no navegador.</p>
+                <button id="btn-add-profile" type="button" class="btn btn-secondary btn-sm">Adicionar conta</button>
+              </div>
+
+              <div id="profiles-list" class="profiles-editor-list"></div>
+
+              <div id="profiles-form-error" class="form-error hidden" role="alert"></div>
+
+              <div class="form-footer form-footer--end">
+                <button
+                  id="btn-cancel-profiles"
+                  type="button"
+                  class="btn btn-ghost"
+                >
+                  Cancelar
+                </button>
+                <button
+                  id="btn-save-profiles"
+                  type="submit"
+                  class="btn btn-primary"
+                >
+                  Salvar
+                </button>
+              </div>
+            </form>
+          </section>
+
+          <section
+            id="tab-extensions"
+            class="tab-panel hidden"
+            role="tabpanel"
+            aria-labelledby="modal-tab-extensions"
+          >
+            <div class="extensions-tab-layout">
+              <div class="set-intro">
+                <p id="extensions-info-banner">Extensões do Chrome para os jogos que abrem dentro do hub, como carteiras. Algumas só funcionam no Chrome ou Edge de verdade; nesse caso aparece um aviso aqui.</p>
+                <div class="set-actions">
+                  <button id="btn-ext-install-archive" type="button" class="btn btn-primary btn-sm">Instalar .crx ou .zip</button>
+                  <button id="btn-ext-install-folder" type="button" class="btn btn-secondary btn-sm" title="A pasta descompactada, com o arquivo manifest.json">Instalar pasta</button>
+                </div>
+              </div>
+
+              <div id="extensions-list" class="extensions-list"></div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+
+    <div
+      id="confirm-delete-modal"
+      class="modal hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="confirm-delete-title"
+    >
+      <div class="modal-backdrop" id="confirm-delete-backdrop"></div>
+      <div class="modal-dialog confirm-dialog">
+        <div class="modal-header">
+          <h2 id="confirm-delete-title">Remover aba?</h2>
+          <button
+            id="btn-confirm-delete-close"
+            type="button"
+            class="modal-close-btn"
+            title="Fechar (Esc)"
+            aria-label="Fechar confirmação"
+          ><svg class="btn-svg" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4.5 4.5 9 9M13.5 4.5l-9 9" /></svg></button>
+        </div>
+        <div class="modal-body confirm-dialog-body">
+          <p id="confirm-delete-message" class="confirm-dialog-message"></p>
+          <label class="confirm-clear-row">
+            <input id="confirm-delete-clear-data" type="checkbox" />
+            <span id="confirm-delete-clear-label"></span>
+          </label>
+          <div class="form-footer form-footer--end">
+            <button id="btn-confirm-delete-cancel" type="button" class="btn btn-ghost">
+              Cancelar
+            </button>
+            <button id="btn-confirm-delete-ok" type="button" class="btn btn-danger">
+              Sim, remover aba
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div
+      id="metrics-modal"
+      class="modal hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="metrics-modal-title"
+    >
+      <div class="modal-backdrop" id="metrics-modal-backdrop"></div>
+      <div class="modal-dialog metrics-dialog">
+        <div class="modal-header">
+          <div class="metrics-modal-heading">
+            <h2 id="metrics-modal-title">Consumo por Aba e Perfil</h2>
+            <p id="metrics-modal-subtitle" class="metrics-modal-subtitle"></p>
+          </div>
+          <button
+            id="btn-metrics-modal-close"
+            type="button"
+            class="modal-close-btn"
+            title="Fechar (Esc)"
+            aria-label="Fechar monitor de recursos"
+          ><svg class="btn-svg" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4.5 4.5 9 9M13.5 4.5l-9 9" /></svg></button>
+        </div>
+        <div class="modal-body metrics-modal-body">
+          <div id="metrics-modal-summary" class="metrics-summary-grid"></div>
+          <div class="metrics-section-header">
+            <h3 id="metrics-modal-bytab-heading">Consumo separado por aba</h3>
+          </div>
+          <div id="metrics-modal-tabs-list" class="metrics-tabs-list"></div>
+          <div class="form-footer form-footer--between metrics-modal-footer">
+            <div class="metrics-modal-footer-left">
+              <button id="btn-metrics-modal-refresh" type="button" class="btn btn-secondary btn-sm">
+                Atualizar
+              </button>
+              <button id="btn-metrics-modal-clear-cache" type="button" class="btn btn-ghost btn-sm">
+                Limpar Cache
+              </button>
+            </div>
+            <button id="btn-metrics-modal-done" type="button" class="btn btn-primary btn-sm">
+              Fechar
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div
+      id="huntera-alerts-modal"
+      class="modal hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="huntera-alerts-modal-title"
+    >
+      <div class="modal-backdrop" id="huntera-alerts-backdrop"></div>
+      <div class="modal-dialog huntera-alerts-dialog">
+        <div class="modal-header">
+          <h2 id="huntera-alerts-modal-title">Alertas e Discord</h2>
+          <button
+            id="btn-huntera-alerts-close"
+            type="button"
+            class="modal-close-btn"
+            title="Fechar (Esc)"
+            aria-label="Fechar configurações de alertas"
+          ><svg class="btn-svg" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4.5 4.5 9 9M13.5 4.5l-9 9" /></svg></button>
+        </div>
+        <form id="huntera-alerts-form" class="modal-body editor-form" novalidate>
+          <section id="ha-huntera" class="set-group" aria-labelledby="ha-huntera-title">
+            <h3 id="ha-huntera-title">Huntera</h3>
+            <label class="set-row">
+              <span id="ha-enabled-label">Avisar sobre morte, cidade, stamina, prey, imbuement, supplies e mochila</span>
+              <input id="ha-enabled" class="switch" type="checkbox" role="switch" checked />
+            </label>
+            <label class="set-row">
+              <span id="ha-levelup-label">Avisar quando subir de nível</span>
+              <input id="ha-levelup" class="switch" type="checkbox" role="switch" checked />
+            </label>
+
+          <div class="form-row huntera-alerts-grid">
+            <label class="field">
+              <span id="ha-stamina-label" class="field-label">Stamina baixa (min)</span>
+              <input id="ha-stamina" type="number" min="5" max="600" step="5" value="60" />
+            </label>
+            <label class="field">
+              <span id="ha-prey-label" class="field-label">Prey acabando (min)</span>
+              <input id="ha-prey" type="number" min="1" max="120" step="1" value="10" />
+            </label>
+            <label class="field">
+              <span id="ha-imb-label" class="field-label">Imbuement (min)</span>
+              <input id="ha-imb" type="number" min="1" max="240" step="5" value="15" />
+            </label>
+            <label class="field">
+              <span id="ha-supply-label" class="field-label">Supply baixo (unid.)</span>
+              <input id="ha-supply" type="number" min="0" max="500" step="5" value="20" />
+            </label>
+            <label class="field">
+              <span id="ha-rare-label" class="field-label">Loot raro mín. (gp)</span>
+              <input id="ha-rare" type="number" min="0" max="10000000" step="1000" value="25000" />
+            </label>
+          </div>
+
+          </section>
+
+          <section class="set-group" aria-labelledby="ha-discord-enabled-label">
+            <h3>Discord</h3>
+            <label class="set-row">
+              <span id="ha-discord-enabled-label">Mandar os avisos também para o Discord</span>
+              <input id="ha-discord-enabled" class="switch" type="checkbox" role="switch" />
+            </label>
+            <label class="field">
+              <span id="ha-discord-url-label" class="field-label">Endereço do webhook</span>
+              <div class="huntera-webhook-row">
+                <input
+                  id="ha-discord-url"
+                  type="password"
+                  autocomplete="off"
+                  spellcheck="false"
+                  placeholder="https://discord.com/api/webhooks/..."
+                />
+                <button id="btn-ha-discord-toggle-vis" type="button" class="btn btn-ghost btn-sm" title="Mostrar/ocultar URL">
+                  <svg class="btn-svg" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.75 9S4.5 4 9 4s7.25 5 7.25 5-2.75 5-7.25 5S1.75 9 1.75 9Z" /><circle cx="9" cy="9" r="2" /></svg>
+                </button>
+                <button id="btn-ha-discord-test" type="button" class="btn btn-secondary btn-sm">
+                  Testar
+                </button>
+              </div>
+            </label>
+            <label class="field">
+              <span class="field-label">Resumo do Huntera Eco de tempos em tempos</span>
+              <select id="ha-discord-digest">
+                <option value="0">Desligado (só alertas imediatos)</option>
+                <option value="30">A cada 30 minutos</option>
+                <option value="60">A cada 1 hora</option>
+                <option value="120">A cada 2 horas</option>
+                <option value="240">A cada 4 horas</option>
+              </select>
+            </label>
+            <label class="set-row">
+              <span>Avisar quando um jogo travar</span>
+              <input id="ha-discord-crash" class="switch" type="checkbox" role="switch" checked />
+            </label>
+            <label class="set-row">
+              <span>Repassar as notificações dos próprios jogos</span>
+              <input id="ha-discord-game-notif" class="switch" type="checkbox" role="switch" />
+            </label>
+            <p id="ha-discord-hint" class="huntera-discord-hint">
+              Fica salvo só neste PC. No Discord: Configurações do canal, Integrações, Webhooks, Copiar URL.
+            </p>
+          </section>
+
+          <div id="ha-form-error" class="form-error hidden" role="alert"></div>
+
+          <div class="form-footer form-footer--end">
+            <button id="btn-ha-cancel" type="button" class="btn btn-ghost">Cancelar</button>
+            <button id="btn-ha-save" type="submit" class="btn btn-primary">Salvar</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <div
+      id="timers-modal"
+      class="modal hidden"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="timers-modal-title"
+    >
+      <div class="modal-backdrop" id="timers-modal-backdrop"></div>
+      <div class="modal-dialog timers-dialog">
+        <div class="modal-header">
+          <h2 id="timers-modal-title">Timers & Lembretes</h2>
+          <button
+            id="btn-timers-modal-close"
+            type="button"
+            class="modal-close-btn"
+            title="Fechar (Esc)"
+            aria-label="Fechar lembretes"
+          ><svg class="btn-svg" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4.5 4.5 9 9M13.5 4.5l-9 9" /></svg></button>
+        </div>
+        <div class="modal-body editor-form">
+          <form id="timers-add-form" class="timers-add-form" novalidate>
+            <div class="form-row two-cols">
+              <label class="field">
+                <span class="field-label">Lembrete</span>
+                <input
+                  id="timer-label-input"
+                  type="text"
+                  maxlength="80"
+                  required
+                  placeholder="Ex: Boss mundial, Colher fazenda, Checar drops..."
+                />
+              </label>
+              <label class="field">
+                <span class="field-label">Jogo (opcional)</span>
+                <select id="timer-game-select"></select>
+              </label>
+            </div>
+            <div class="timers-presets-row">
+              <label class="field timers-minutes-field">
+                <span class="field-label">Minutos</span>
+                <input id="timer-minutes-input" type="number" min="1" max="1440" value="30" />
+              </label>
+              <div class="timers-preset-btns" id="timers-preset-btns">
+                <button type="button" class="btn btn-ghost btn-sm" data-min="15">15 min</button>
+                <button type="button" class="btn btn-ghost btn-sm" data-min="30">30 min</button>
+                <button type="button" class="btn btn-ghost btn-sm" data-min="60">1 h</button>
+                <button type="button" class="btn btn-ghost btn-sm" data-min="120">2 h</button>
+              </div>
+            </div>
+            <div class="timers-opts-row">
+              <label class="set-row">
+                <span>Repetir automaticamente</span>
+                <input id="timer-recurring-input" class="switch" type="checkbox" role="switch" />
+              </label>
+              <label class="set-row">
+                <span>Mandar também para o Discord</span>
+                <input id="timer-discord-input" class="switch" type="checkbox" role="switch" />
+              </label>
+            </div>
+            <div class="form-footer form-footer--end">
+              <button type="submit" class="btn btn-primary btn-sm">Criar lembrete</button>
+            </div>
+          </form>
+
+          <div id="timers-list" class="timers-list"></div>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

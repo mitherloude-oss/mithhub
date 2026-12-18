@@ -1,0 +1,11 @@
+node_modules/
+dist/
+release*/
+logs/
+*.log
+.DS_Store
+Thumbs.db
+config.json
+control-bridge.json
+.env
+versoes/

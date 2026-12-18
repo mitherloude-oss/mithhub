@@ -1,0 +1,1816 @@
+import { BaseWindow, powerMonitor, shell, WebContentsView, type Rectangle, type Session } from 'electron';
+import { readDataFile, writeDataFile } from '../config/safe-file';
+import {
+  buildLiveChannelId,
+  buildLiveChannelUrl,
+  DEFAULT_MAX_OPEN_LIVE_STREAMS,
+  filterLiveChannelsByEnabledGames,
+  getSupportedLiveGameIds,
+  isAllowedLiveExternalUrl,
+  LIVES_PARTITION,
+  MAX_OPEN_LIVE_STREAMS,
+  parseLiveChannelInput,
+  resolveEnabledLiveGameIds,
+  resolveLiveProfileKey,
+  planLiveLoad,
+  parseChannelPoints,
+  shouldBlockLiveEcoRequest,
+  type LiveAuthStatus,
+  type LiveChannel,
+  type LiveLayoutMode,
+  type LivePanelRect,
+  type LivePanelRuntimeState,
+  type LivePlatform,
+  type LivePlayerStatus,
+  type LivesConfig,
+  type LivesSnapshot,
+  type LiveSourceDiagnostic,
+  type LoadOnlineLivesResult,
+} from '../shared/lives';
+import { addLiveGain, liveActivity, normalizeLiveLog, NOT_EARNING_AFTER_MS, type LiveLog } from '../shared/live-log';
+import {
+  channelLeftFor,
+  DEFAULT_LIVE_CHECK_MINUTES,
+  judgeLook,
+  LIVE_CONFIRM_MS,
+  planLiveSwitch,
+  rankLiveChannels,
+  type LiveCheckMinutes,
+  type LiveCheckReport,
+  type LiveLook,
+} from '../shared/live-rotation';
+import type { AppConfig } from '../shared/types';
+import { BOTTOM_BAR_HEIGHT, PANEL_HEADER_HEIGHT, SIDEBAR_WIDTH, TOP_BAR_HEIGHT } from './layout';
+import { checkAllLiveAuth, getLivesSession, LiveAuthManager } from './live-auth';
+import { checkLiveChannel } from './live-check';
+import { LiveDiscoveryService, type LiveDiscoveryContext } from './live-discovery';
+import { computeLivePanelRects, LIVES_TOOLBAR_HEIGHT } from './live-layout';
+import { CLAIM_CHEST_JS, CLAIM_KICK_DAILY_JS, READ_PLAYER_JS, READ_POINTS_JS } from './live-scripts';
+import { PopupManager, restrictWebNavigation } from './popups';
+import { getCleanChromeUserAgent } from './sessions';
+import { L } from '../shared/messages';
+
+interface LivePanel {
+  view: WebContentsView;
+  state: LivePanelRuntimeState;
+  bounds: Rectangle;
+  displayed: boolean;
+  compactCssKey?: string;
+  /** The chest was clicked; it only counts once the page took it away. */
+  chestClicked?: boolean;
+  /** Clicks in a row on a chest that stays there; after some, it is left alone for a while. */
+  chestTries: number;
+  chestPausedUntil: number;
+  /** The balance was read since the stream opened: only from then on a bigger number is a gain. */
+  pointsRead?: boolean;
+  /** Where the video was at the last look, and for how many looks it has not moved. */
+  videoTime: number | null;
+  frozenLooks: number;
+  /** It was live at some point, so "off" means it ended and not that the player is waiting for it. */
+  seenLive: boolean;
+  /** Last time the balance grew, or when the stream was opened. */
+  earnedAt: number;
+  earnedOnce?: boolean;
+  openedAt: number;
+  /** First look that found the stream off; it only counts as ended when a later one agrees. */
+  offSince?: number;
+}
+
+const MINI_ZOOM = 0.55;
+const FULL_ZOOM = 1.0;
+const PLAYER_POLL_MS = 8000;
+const POINTS_READ_MS = 60_000;
+const SAVE_LOG_MS = 60_000;
+/** After starting, the partners are only known once the game logged in: it tries for this long. */
+const START_WINDOW_MS = 10 * 60_000;
+const START_RETRY_MS = 30_000;
+
+/** Pictures looked up in a row wait this long between them. */
+const AVATAR_GAP_MS = 400;
+/** A live stream that is not playing after this long is loaded again. */
+const STUCK_AFTER_MS = 5 * 60_000;
+const CHEST_TRIES = 5;
+const CHEST_PAUSE_MS = 10 * 60_000;
+/** The video did not move in this many looks in a row: it is stopped, whatever the player says. */
+const FROZEN_LOOKS = 2;
+/** Pictures found are written to disk in groups. */
+const AVATAR_BATCH = 8;
+/** For this long, what a channel's own page said is worth more than the game's list. */
+const LOOK_TRUST_MS = 5 * 60_000;
+/** A longer silence between two looks at the players means the PC was asleep. */
+const SLEPT_AFTER_MS = 90_000;
+const AFTER_SLEEP_MS = 30_000;
+/** Nobody touching the PC for this long is not watching, even with a stream open on the whole screen. */
+const AWAY_AFTER_S = 5 * 60;
+
+/**
+ * Per-Session set of WebContents IDs currently running in Live Eco Mode.
+ * Scoping strictly by `webContentsId` guarantees we NEVER block any request
+ * from game tabs, login windows, or a live focused in "Ver / Chat" mode,
+ * even when Lives shares `persist:profile-1` with game views.
+ */
+const liveEcoBlockedWebContentsBySession = new WeakMap<Session, Set<number>>();
+
+function ensureLiveEcoRequestHook(targetSession: Session): Set<number> {
+  let blockedIds = liveEcoBlockedWebContentsBySession.get(targetSession);
+  if (!blockedIds) {
+    blockedIds = new Set<number>();
+    liveEcoBlockedWebContentsBySession.set(targetSession, blockedIds);
+    const idsRef = blockedIds;
+    targetSession.webRequest.onBeforeRequest((details, callback) => {
+      if (
+        typeof details.webContentsId === 'number' &&
+        idsRef.has(details.webContentsId) &&
+        shouldBlockLiveEcoRequest(details.url, details.resourceType)
+      ) {
+        callback({ cancel: true });
+        return;
+      }
+      callback({});
+    });
+  }
+  return blockedIds;
+}
+
+/**
+ * Lightweight reversible CSS injected ONLY in Mini/Hidden modes (removed
+ * immediately when focused in fullscreen "Ver / Chat" or Grid mode) to hide
+ * heavy Twitch/Kick chat sidebars and navigation chrome so video players stay
+ * active while dramatically reducing DOM/emote RAM and CPU usage.
+ */
+const COMPACT_LIVE_CSS = `
+  /* Twitch: hide chat column, left sidebar and top nav while compact */
+  .right-column,
+  [data-a-target="right-column-chat-bar"],
+  .side-nav,
+  [data-a-target="side-nav-bar"],
+  nav.top-nav,
+  [data-a-target="top-nav-container"] {
+    display: none !important;
+  }
+  /* Kick: hide chatroom sidebar and left navigation while compact */
+  #channel-chatroom,
+  [data-testid="chatroom"],
+  aside[class*="sidebar"],
+  nav[aria-label*="Sidebar"] {
+    display: none !important;
+  }
+`;
+
+export function getDefaultLivesConfig(): LivesConfig {
+  return {
+    layoutMode: 'hidden',
+    muteByDefault: true,
+    lowQualityTwitch: true,
+    maxOpenStreams: DEFAULT_MAX_OPEN_LIVE_STREAMS,
+    sessionProfileId: 'profile-1',
+    pinnedChannels: [],
+  };
+}
+
+export class LiveManager {
+  private readonly panels = new Map<string, LivePanel>();
+  private readonly openOrder: string[] = [];
+  private hibernatedChannels: LiveChannel[] = [];
+  private readonly authManager: LiveAuthManager;
+  private readonly popups: PopupManager;
+  private active = false;
+  private modalOpen = false;
+  private catalogOpen = false;
+  private focusedChannelId: string | null = null;
+  private panelRects: LivePanelRect[] = [];
+  private authStatus: Record<LivePlatform, LiveAuthStatus> = {
+    twitch: 'unknown',
+    kick: 'unknown',
+  };
+  private isDiscovering = false;
+  private lastDiscoveredAt: number | null = null;
+  private discoveredChannels: LiveChannel[] = [];
+  private sources: LiveSourceDiagnostic[] = [];
+  private playerPollTimer: NodeJS.Timeout | null = null;
+  private pointsReadAt = 0;
+  private polledAt = Date.now();
+  private readonly log: LiveLog;
+  private logSavedAt = Date.now();
+  private checkedAt = Date.now();
+  private checking = false;
+  /** Second look at a stream that seemed to have ended. */
+  private recheckAt: number | null = null;
+  /** Until when the hub still tries to open streams by itself after starting. */
+  private startUntil = Date.now() + START_WINDOW_MS;
+  private startTriedAt = 0;
+  private check: LiveCheckReport = { at: null, running: false, offline: false, waiting: [], lastSwitch: null };
+  private readonly looks = new Map<string, { live: boolean; at: number }>();
+  private foundAvatars: Record<string, string> = {};
+  private loadingOnline = false;
+  private readonly avatarTried = new Set<string>();
+  private loadingAvatars = false;
+  private disposed = false;
+  private notificationSeq = 0;
+  private lastNotification: { id: number; message: string; kind: 'info' | 'error' } | null = null;
+
+  constructor(
+    private readonly window: BaseWindow,
+    private readonly discovery: LiveDiscoveryService,
+    private readonly discoveryCtx: LiveDiscoveryContext,
+    private readonly onStateChange: () => void,
+    private readonly updateLivesConfig: (updater: (prev: LivesConfig) => LivesConfig) => AppConfig,
+    private readonly getAppConfig: () => AppConfig,
+    private readonly logFile: string,
+    private readonly onSwitchGameByIndex?: (index: number) => void,
+  ) {
+    this.log = this.loadLog();
+    this.authManager = new LiveAuthManager(window);
+    this.popups = new PopupManager(window);
+    this.syncPinnedToDiscovered();
+    void this.refreshAuth();
+    this.playerPollTimer = setInterval(() => {
+      void this.pollPlayerStatuses();
+    }, PLAYER_POLL_MS);
+    this.window.on('minimize', this.syncLiveEcoRuntime);
+    this.window.on('restore', this.syncLiveEcoRuntime);
+    this.window.on('hide', this.syncLiveEcoRuntime);
+    this.window.on('show', this.syncLiveEcoRuntime);
+  }
+
+  private get livesConfig(): LivesConfig {
+    return this.getAppConfig().lives ?? getDefaultLivesConfig();
+  }
+
+  getLiveProcessIds(): Array<{ channelId: string; pid: number }> {
+    const list: Array<{ channelId: string; pid: number }> = [];
+    for (const [channelId, panel] of this.panels) {
+      if (panel.view.webContents.isDestroyed()) continue;
+      try {
+        const pid = panel.view.webContents.getOSProcessId();
+        if (Number.isInteger(pid) && pid > 0) {
+          list.push({ channelId, pid });
+        }
+      } catch {
+        // ignore if process not ready or destroyed
+      }
+    }
+    return list;
+  }
+
+  private resolveSessionProfileId(): string | null {
+    const raw = this.livesConfig.sessionProfileId;
+    if (raw === null) return null;
+    const profiles = this.getAppConfig().profiles;
+    if (typeof raw === 'string' && profiles.some((p) => p.id === raw)) {
+      return raw;
+    }
+    return profiles[0]?.id ?? null;
+  }
+
+  private currentPartition(): string {
+    const profileId = this.resolveSessionProfileId();
+    if (!profileId) return LIVES_PARTITION;
+    const profile = this.getAppConfig().profiles.find((p) => p.id === profileId);
+    return profile?.partition ?? LIVES_PARTITION;
+  }
+
+  get snapshot(): LivesSnapshot {
+    const cfg = this.livesConfig;
+    const sessionProfileId = this.resolveSessionProfileId();
+    const supportedGameIds = getSupportedLiveGameIds(this.getAppConfig().games);
+    const enabledGameIds = resolveEnabledLiveGameIds(
+      cfg.enabledGamesByProfile,
+      sessionProfileId,
+      supportedGameIds,
+    );
+    const pinnedIds = new Set(
+      cfg.pinnedChannels.map((c) => buildLiveChannelId(c.platform, c.slug)),
+    );
+    return {
+      layoutMode: cfg.layoutMode,
+      muteByDefault: cfg.muteByDefault,
+      lowQualityTwitch: cfg.lowQualityTwitch ?? true,
+      ecoMode: cfg.ecoMode ?? true,
+      hibernatedCount: this.hibernatedChannels.length,
+      maxOpenStreams: cfg.maxOpenStreams,
+      sessionProfileId,
+      supportedGameIds,
+      enabledGameIds,
+      auth: { ...this.authStatus },
+      isDiscovering: this.isDiscovering,
+      lastDiscoveredAt: this.lastDiscoveredAt,
+      points: this.knownPoints(),
+      activity: liveActivity(this.log),
+      autoClaimChests: cfg.autoClaimChests !== false,
+      checkMinutes: cfg.checkMinutes ?? DEFAULT_LIVE_CHECK_MINUTES,
+      openOnStart: cfg.openOnStart !== false,
+      check: { ...this.check, waiting: this.check.waiting.filter((id) => this.panels.has(id)) },
+      avatars: cfg.avatars ?? {},
+      discoveredChannels: this.discoveredChannels.map((ch) => ({
+        ...ch,
+        pinned: pinnedIds.has(ch.id),
+      })),
+      sources: this.sources.map((s) => ({ ...s })),
+      openChannelIds: [...this.openOrder],
+      focusedChannelId: this.focusedChannelId,
+      catalogOpen: this.catalogOpen,
+      toolbarHeight: LIVES_TOOLBAR_HEIGHT,
+      panelRects: this.panelRects,
+      panels: Object.fromEntries(
+        [...this.panels].map(([id, panel]) => [
+          id,
+          { ...panel.state, pinned: pinnedIds.has(id), earning: this.isEarning(panel) },
+        ]),
+      ),
+      lastNotification: this.lastNotification ? { ...this.lastNotification } : null,
+    };
+  }
+
+  private notify(message: string, kind: 'info' | 'error' = 'info'): void {
+    this.notificationSeq += 1;
+    this.lastNotification = { id: this.notificationSeq, message, kind };
+    this.onStateChange();
+  }
+
+  setActive(active: boolean): void {
+    if (this.active === active) return;
+    this.active = active;
+    if (!active) {
+      this.focusedChannelId = null;
+      this.applyZoomForMode();
+    } else {
+      void this.refreshAuth();
+    }
+    this.layout();
+  }
+
+  setModalOpen(open: boolean): void {
+    this.modalOpen = open;
+    this.layout();
+  }
+
+  setCatalogOpen(open: boolean): void {
+    this.catalogOpen = open;
+    if (open) {
+      this.focusedChannelId = null;
+      this.applyZoomForMode();
+    }
+    this.layout();
+  }
+
+  async refreshAuth(): Promise<Record<LivePlatform, LiveAuthStatus>> {
+    this.authStatus = await checkAllLiveAuth(this.currentPartition());
+    this.onStateChange();
+    return this.authStatus;
+  }
+
+  async setSessionProfile(profileId: string | null): Promise<void> {
+    const profiles = this.getAppConfig().profiles;
+    const nextProfileId =
+      profileId === null
+        ? null
+        : profiles.some((p) => p.id === profileId)
+          ? profileId
+          : profiles[0]?.id ?? null;
+
+    if (nextProfileId === this.resolveSessionProfileId()) {
+      await this.refreshAuth();
+      return;
+    }
+
+    this.authManager.dispose();
+    this.updateLivesConfig((prev) => ({
+      ...prev,
+      sessionProfileId: nextProfileId,
+    }));
+
+    // Recreate any open live views so they attach to the newly selected Electron session.
+    const previousChannels: LiveChannel[] = [];
+    const previousFocus = this.focusedChannelId;
+    for (const id of [...this.openOrder]) {
+      const panel = this.panels.get(id);
+      if (!panel) continue;
+      previousChannels.push(this.channelOf(panel));
+      this.removePanel(id, panel);
+    }
+    this.openOrder.length = 0;
+    this.focusedChannelId = null;
+
+    for (const ch of previousChannels) {
+      this.openChannelInternal(ch);
+    }
+    if (previousFocus && this.panels.has(previousFocus)) {
+      this.focusedChannelId = previousFocus;
+      this.applyZoomForMode();
+    }
+
+    await this.refreshAuth();
+    this.layout();
+
+    const label = nextProfileId
+      ? profiles.find((p) => p.id === nextProfileId)?.label ?? nextProfileId
+      : L`Isolada (Lives)`;
+    this.notify(L`Sessão das Lives alterada para ${label}.`, 'info');
+  }
+
+  async openChannelExternal(channelId: string): Promise<void> {
+    const openPanel = this.panels.get(channelId);
+    const discovered = this.discoveredChannels.find((c) => c.id === channelId);
+    const url = openPanel ? this.channelOf(openPanel).url : discovered?.url;
+    if (!url || !isAllowedLiveExternalUrl(url)) {
+      throw new Error(L`Canal inválido para abrir no navegador.`);
+    }
+    await shell.openExternal(url);
+  }
+
+  async openPlatformLogin(platform: LivePlatform): Promise<LiveAuthStatus> {
+    const previousStatus = this.authStatus[platform];
+    const partition = this.currentPartition();
+    const status = await this.authManager.openLoginWindow(
+      platform,
+      partition,
+      () => {
+        this.authStatus[platform] = 'authenticated';
+        this.onStateChange();
+      },
+      () => {
+        this.notify(
+          L`Google bloqueou login novo no app — use e-mail/senha ou selecione um perfil já logado em "Sessão".`,
+          'info',
+        );
+      },
+    );
+    this.authStatus[platform] = status;
+    // Reload open channels of that platform only when transitioning into authenticated state.
+    if (previousStatus !== 'authenticated' && status === 'authenticated') {
+      for (const panel of this.panels.values()) {
+        if (panel.state.platform === platform && !panel.view.webContents.isDestroyed()) {
+          panel.view.webContents.reload();
+        }
+      }
+    }
+    this.onStateChange();
+    return status;
+  }
+
+  /** `quiet` is for the searches the hub does by itself, so the buttons do not blink. */
+  async discoverChannels(force = true, quiet = false): Promise<LiveChannel[]> {
+    if (!quiet) {
+      this.isDiscovering = true;
+      this.onStateChange();
+    }
+    try {
+      const result = await this.discovery.discover(
+        this.discoveryCtx,
+        this.livesConfig.pinnedChannels,
+        force,
+      );
+      for (const channel of result.channels) {
+        const look = this.looks.get(channel.id);
+        if (look && Date.now() - look.at < LOOK_TRUST_MS) channel.live = look.live;
+      }
+      this.discoveredChannels = result.channels;
+      this.sources = result.sources;
+      this.lastDiscoveredAt = result.discoveredAt;
+      return result.channels;
+    } finally {
+      if (!quiet) this.isDiscovering = false;
+      this.onStateChange();
+      void this.loadAvatars();
+    }
+  }
+
+  /**
+   * 1-click flow requested by the user:
+   * 1. Discover online partner lives + check Twitch/Kick auth in parallel.
+   * 2. Open lives whose platform is already authenticated.
+   * 3. For any platform with online lives that is NOT authenticated yet, open the login
+   *    popup first and automatically load those lives once login succeeds.
+   */
+  async loadOnlineLives(filterGameId?: string): Promise<LoadOnlineLivesResult> {
+    this.loadingOnline = true;
+    try {
+      return await this.searchAndOpen(filterGameId);
+    } finally {
+      this.loadingOnline = false;
+    }
+  }
+
+  private async searchAndOpen(filterGameId?: string): Promise<LoadOnlineLivesResult> {
+    const [channels, auth] = await Promise.all([
+      this.discoverChannels(true),
+      this.refreshAuth(),
+    ]);
+
+    const maxOpen = Math.min(
+      MAX_OPEN_LIVE_STREAMS,
+      Math.max(1, this.livesConfig.maxOpenStreams),
+    );
+    const supportedGameIds = getSupportedLiveGameIds(this.getAppConfig().games);
+    const enabledGameIds = resolveEnabledLiveGameIds(
+      this.livesConfig.enabledGamesByProfile,
+      this.resolveSessionProfileId(),
+      supportedGameIds,
+    );
+    if (!filterGameId && enabledGameIds.length === 0) {
+      return {
+        openedCount: 0,
+        liveFoundCount: 0,
+        authPrompted: [],
+        message: L`Nenhum jogo marcado para carregar lives neste perfil. Marque ao menos 1 jogo em "Jogos das lives".`,
+      };
+    }
+    const scopedChannels = filterGameId
+      ? channels.filter((c) => c.gameIds.includes(filterGameId))
+      : filterLiveChannelsByEnabledGames(channels, enabledGameIds);
+    const liveCandidates = rankLiveChannels(
+      scopedChannels.filter((c) => c.live === true),
+      this.knownPoints(),
+    );
+    const fallbackPinned =
+      !filterGameId && liveCandidates.length === 0
+        ? channels.filter((c) => c.pinned)
+        : [];
+    const plan = planLiveLoad(
+      liveCandidates,
+      auth,
+      maxOpen,
+      [...this.panels.keys()],
+      channels.map((channel) => ({ ...channel, live: this.panels.get(channel.id)?.state.live ?? channel.live })),
+    );
+    const { skippedUnauthenticatedPlatforms } = plan;
+    const targetList =
+      liveCandidates.length > 0
+        ? plan.toOpen
+        : fallbackPinned.filter((c) => !this.panels.has(c.id)).slice(0, Math.max(0, maxOpen - plan.occupied.length));
+
+    if (targetList.length === 0 && liveCandidates.length > 0 && plan.occupied.length > 0) {
+      // Same as when something opens: the catalog gives way to the open lives.
+      this.catalogOpen = false;
+      this.layout();
+      const atLimit = plan.occupied.length >= maxOpen && liveCandidates.some((c) => !this.panels.has(c.id));
+      return {
+        openedCount: 0,
+        liveFoundCount: liveCandidates.length,
+        authPrompted: [],
+        message: atLimit
+          ? L`Já há ${plan.occupied.length} live(s) aberta(s), o máximo escolhido. Para abrir outra, feche uma ou aumente em Lives › Máx.`
+          : L`As ${plan.occupied.length} live(s) ao vivo encontradas já estão abertas.${''}`,
+      };
+    }
+    if (targetList.length === 0) {
+      const gameLabel = filterGameId
+        ? this.getAppConfig().games.find((g) => g.id === filterGameId)?.name ?? filterGameId
+        : null;
+      const filteredNotice =
+        !filterGameId && enabledGameIds.length < supportedGameIds.length
+          ? L`Nenhuma live parceira ao vivo nos jogos selecionados para este perfil.`
+          : L`Nenhuma live parceira ao vivo agora. Adicione um canal manual ou abra um dos parceiros abaixo.`;
+      return {
+        openedCount: 0,
+        liveFoundCount: 0,
+        authPrompted: [],
+        message: gameLabel
+          ? L`Nenhuma live parceira de ${gameLabel} ao vivo agora.`
+          : filteredNotice,
+      };
+    }
+
+    const neededPlatforms = [...new Set(targetList.map((c) => c.platform))];
+    const unauthenticatedPlatforms = neededPlatforms.filter(
+      (p) => auth[p] !== 'authenticated',
+    );
+
+    let openedCount = 0;
+    let alreadyOpenCount = 0;
+
+    // Immediately open channels on platforms that are already authenticated
+    for (const ch of targetList) {
+      if (this.panels.has(ch.id)) {
+        alreadyOpenCount += 1;
+      } else if (auth[ch.platform] === 'authenticated') {
+        if (this.openInFreeSlot(ch)) openedCount += 1;
+      }
+    }
+
+    if (openedCount > 0 || alreadyOpenCount > 0) {
+      this.catalogOpen = false;
+      this.layout();
+    }
+
+    // Prompt login for unauthenticated platforms that actually have streams not yet open
+    const authPrompted: LivePlatform[] = [];
+    for (const platform of unauthenticatedPlatforms) {
+      const pendingForPlatform = targetList.filter(
+        (ch) => ch.platform === platform && !this.panels.has(ch.id),
+      );
+      if (pendingForPlatform.length === 0) continue;
+      authPrompted.push(platform);
+      const nextStatus = await this.openPlatformLogin(platform);
+      if (nextStatus === 'authenticated') {
+        let openedNow = 0;
+        for (const ch of pendingForPlatform) {
+          if (this.openInFreeSlot(ch)) {
+            openedCount += 1;
+            openedNow += 1;
+          }
+        }
+        if (openedNow > 0) {
+          this.catalogOpen = false;
+          this.layout();
+        }
+      }
+    }
+
+    this.layout();
+
+    if (liveCandidates.length > 0) {
+      const skippedHint =
+        skippedUnauthenticatedPlatforms.length > 0
+          ? L` (Entre na ${skippedUnauthenticatedPlatforms
+              .map((p) => (p === 'twitch' ? 'Twitch' : 'Kick'))
+              .join(' / ')} se quiser abrir lives de lá também.)`
+          : '';
+      if (openedCount > 0) {
+        return {
+          openedCount,
+          liveFoundCount: liveCandidates.length,
+          authPrompted,
+          message: L`${openedCount} live(s) ao vivo aberta(s) com áudio mutado no app.${skippedHint}`,
+        };
+      }
+      if (alreadyOpenCount > 0) {
+        return {
+          openedCount: 0,
+          liveFoundCount: liveCandidates.length,
+          authPrompted,
+          message: L`As ${alreadyOpenCount} live(s) ao vivo encontradas já estão abertas.${skippedHint}`,
+        };
+      }
+      return {
+        openedCount: 0,
+        liveFoundCount: liveCandidates.length,
+        authPrompted,
+        message: L`Faça login na Twitch ou Kick para abrir as lives encontradas.`,
+      };
+    }
+
+    return {
+      openedCount,
+      liveFoundCount: 0,
+      authPrompted,
+      message:
+        openedCount > 0
+          ? L`Nenhum parceiro ao vivo agora — abertos ${openedCount} canal(is) fixado(s).`
+          : alreadyOpenCount > 0
+            ? L`Os canais fixados já estão abertos.`
+            : L`Nenhuma live aberta.`,
+    };
+  }
+
+  openChannelFromGame(
+    gameId: string,
+    parsed: { platform: LivePlatform; slug: string; url: string },
+  ): boolean {
+    const id = buildLiveChannelId(parsed.platform, parsed.slug);
+    const existing = this.discoveredChannels.find((c) => c.id === id);
+    const gameIds = existing
+      ? existing.gameIds.includes(gameId)
+        ? [...existing.gameIds]
+        : [...existing.gameIds, gameId]
+      : [gameId];
+
+    const channel: LiveChannel = existing
+      ? { ...existing, gameIds }
+      : {
+          id,
+          platform: parsed.platform,
+          slug: parsed.slug,
+          name: parsed.slug,
+          url: parsed.url,
+          gameIds,
+          live: true,
+          pinned: false,
+          source: 'auto',
+          updatedAt: Date.now(),
+        };
+
+    if (!existing) {
+      this.discoveredChannels = [channel, ...this.discoveredChannels];
+    }
+
+    const openedNow = this.openChannelInternal(channel);
+    const existingPanel = this.panels.get(id);
+    if (existingPanel && !existingPanel.state.gameIds.includes(gameId)) {
+      existingPanel.state.gameIds.push(gameId);
+    }
+    this.layout();
+
+    void this.refreshAuth().then((auth) => {
+      if (auth[parsed.platform] !== 'authenticated') {
+        void this.openPlatformLogin(parsed.platform);
+      }
+    });
+
+    this.notify(
+      openedNow
+        ? L`Live ${channel.name} aberta na aba Lives (mudo no app).`
+        : L`Live ${channel.name} já está rodando na aba Lives.`,
+      'info',
+    );
+    return true;
+  }
+
+  openChannel(
+    input: string,
+    fallbackPlatform: LivePlatform = 'twitch',
+    pin = false,
+  ): LiveChannel {
+    const parsed = parseLiveChannelInput(input, fallbackPlatform);
+    if (!parsed) {
+      throw new Error(L`Canal inválido. Use um nome de canal ou link da Twitch/Kick.`);
+    }
+    const id = buildLiveChannelId(parsed.platform, parsed.slug);
+    const existing = this.discoveredChannels.find((c) => c.id === id);
+    const channel: LiveChannel = existing ?? {
+      id,
+      platform: parsed.platform,
+      slug: parsed.slug,
+      name: parsed.slug,
+      url: parsed.url,
+      gameIds: ['manual'],
+      live: null,
+      pinned: pin,
+      source: 'manual',
+      updatedAt: Date.now(),
+    };
+
+    if (pin) {
+      this.setChannelPinned(channel.platform, channel.slug, channel.name, true);
+    } else if (!existing) {
+      this.discoveredChannels = [...this.discoveredChannels, channel];
+    }
+
+    this.openChannelInternal(channel);
+    this.catalogOpen = false;
+    if (this.focusedChannelId !== null) {
+      this.focusedChannelId = null;
+      this.applyZoomForMode();
+    }
+    this.layout();
+    return channel;
+  }
+
+  openChannelById(channelId: string): void {
+    const channel = this.discoveredChannels.find((c) => c.id === channelId);
+    if (!channel) throw new Error(L`Canal não encontrado`);
+    this.openChannelInternal(channel);
+    this.catalogOpen = false;
+    if (this.focusedChannelId !== null) {
+      this.focusedChannelId = null;
+      this.applyZoomForMode();
+    }
+    this.layout();
+  }
+
+  closeChannel(channelId: string): void {
+    const panel = this.panels.get(channelId);
+    if (!panel) return;
+    this.removePanel(channelId, panel);
+    const idx = this.openOrder.indexOf(channelId);
+    if (idx !== -1) this.openOrder.splice(idx, 1);
+    if (this.focusedChannelId === channelId) {
+      this.focusedChannelId = null;
+      this.applyZoomForMode();
+    }
+    this.layout();
+  }
+
+  closeAllChannels(): number {
+    this.startUntil = 0;
+    const count = this.panels.size;
+    for (const [id, panel] of [...this.panels]) {
+      this.removePanel(id, panel);
+    }
+    this.openOrder.length = 0;
+    this.hibernatedChannels = [];
+    this.focusedChannelId = null;
+    this.applyZoomForMode();
+    this.layout();
+    return count;
+  }
+
+  /**
+   * Truly frees 100% of Live RAM (0 MB) by saving open channels and destroying
+   * every live WebContentsView + trimming live caches. Users can restore all
+   * channels in 1 click via `restoreHibernatedChannels()`.
+   */
+  async hibernateAllChannels(): Promise<number> {
+    if (this.openOrder.length === 0) return 0;
+    const saved: LiveChannel[] = [];
+    for (const id of [...this.openOrder]) {
+      const panel = this.panels.get(id);
+      if (!panel) continue;
+      saved.push(this.channelOf(panel));
+      this.removePanel(id, panel);
+    }
+    this.openOrder.length = 0;
+    this.hibernatedChannels = saved;
+    this.focusedChannelId = null;
+    await this.trimMemory();
+    this.applyZoomForMode();
+    this.layout();
+    this.notify(
+      L`${saved.length} live(s) hibernada(s) (0 MB de RAM). Clique em Restaurar para reabrir todas.`,
+      'info',
+    );
+    return saved.length;
+  }
+
+  restoreHibernatedChannels(): number {
+    if (this.hibernatedChannels.length === 0) return 0;
+    const toRestore = [...this.hibernatedChannels];
+    this.hibernatedChannels = [];
+    let opened = 0;
+    for (const ch of toRestore) {
+      if (this.openChannelInternal(ch)) opened += 1;
+    }
+    if (opened > 0) {
+      this.catalogOpen = false;
+    }
+    this.layout();
+    this.notify(`${opened} live(s) restaurada(s).`, 'info');
+    return opened;
+  }
+
+  toggleEcoMode(): void {
+    const nextEco = !(this.livesConfig.ecoMode ?? true);
+    this.updateLivesConfig((prev) => ({ ...prev, ecoMode: nextEco }));
+    this.syncLiveEcoRuntime();
+    // Reload currently open lives so chat WS / emotes cleanly detach or reattach.
+    for (const panel of this.panels.values()) {
+      if (!panel.view.webContents.isDestroyed()) {
+        panel.view.webContents.reload();
+      }
+    }
+    this.notify(
+      nextEco
+        ? L`Modo Eco das Lives ativado: bloqueia chat/emotes/avatares mantendo drops ativos.`
+        : L`Modo Eco das Lives desativado: páginas completas restauradas.`,
+      'info',
+    );
+    this.onStateChange();
+  }
+
+  setLayoutMode(layoutMode: LiveLayoutMode): void {
+    this.updateLivesConfig((prev) => ({ ...prev, layoutMode }));
+    this.focusedChannelId = null;
+    if (this.openOrder.length > 0) {
+      this.catalogOpen = false;
+    }
+    this.applyZoomForMode();
+    this.layout();
+  }
+
+  setMaxOpenStreams(maxOpenStreams: number): void {
+    const clamped = Math.min(
+      MAX_OPEN_LIVE_STREAMS,
+      Math.max(1, Math.round(maxOpenStreams)),
+    );
+    this.updateLivesConfig((prev) => ({ ...prev, maxOpenStreams: clamped, maxOpenStreamsChosen: true }));
+    this.onStateChange();
+  }
+
+  setEnabledGames(gameIds: string[] | null): void {
+    const profileKey = resolveLiveProfileKey(this.resolveSessionProfileId());
+    const supported = getSupportedLiveGameIds(this.getAppConfig().games);
+    const allowed = new Set(supported);
+
+    this.updateLivesConfig((prev) => {
+      const nextMap: Record<string, string[]> = { ...(prev.enabledGamesByProfile ?? {}) };
+      if (gameIds === null) {
+        delete nextMap[profileKey];
+      } else {
+        const clean: string[] = [];
+        const seen = new Set<string>();
+        for (const id of gameIds) {
+          if (typeof id === 'string' && allowed.has(id) && !seen.has(id)) {
+            seen.add(id);
+            clean.push(id);
+          }
+        }
+        if (clean.length === supported.length) {
+          delete nextMap[profileKey];
+        } else {
+          nextMap[profileKey] = clean;
+        }
+      }
+      const next: LivesConfig = { ...prev };
+      if (Object.keys(nextMap).length > 0) {
+        next.enabledGamesByProfile = nextMap;
+      } else {
+        delete next.enabledGamesByProfile;
+      }
+      return next;
+    });
+    this.onStateChange();
+  }
+
+  async toggleLowQualityTwitch(): Promise<void> {
+    const nextLow = !(this.livesConfig.lowQualityTwitch ?? true);
+    this.updateLivesConfig((prev) => ({ ...prev, lowQualityTwitch: nextLow }));
+    for (const panel of this.panels.values()) {
+      if (panel.view.webContents.isDestroyed()) continue;
+      try {
+        if (panel.state.platform === 'twitch') {
+          await panel.view.webContents.executeJavaScript(
+            nextLow
+              ? `localStorage.setItem('video-quality', '{"default":"160p30"}')`
+              : `localStorage.removeItem('video-quality')`,
+          );
+          panel.view.webContents.reload();
+        } else if (panel.state.platform === 'kick') {
+          await panel.view.webContents.executeJavaScript(
+            nextLow
+              ? `sessionStorage.setItem('stream_quality', '160'); localStorage.setItem('stream_quality', '160');`
+              : `sessionStorage.removeItem('stream_quality'); localStorage.removeItem('stream_quality');`,
+          );
+          panel.view.webContents.reload();
+        }
+      } catch {
+        // ignore if page isn't ready
+      }
+    }
+    this.onStateChange();
+  }
+
+  setFocusedChannel(channelId: string | null): void {
+    if (channelId !== null && !this.panels.has(channelId)) return;
+    const left = this.focusedChannelId === channelId ? undefined : this.panels.get(this.focusedChannelId ?? '');
+    // What waited for the person to finish watching is settled now.
+    if (left && (left.state.raidedTo !== null || left.offSince !== undefined)) this.checkSoon(0);
+    this.focusedChannelId = channelId;
+    this.applyZoomForMode();
+    this.layout();
+  }
+
+  toggleChannelMute(channelId: string): void {
+    const panel = this.panels.get(channelId);
+    if (!panel) throw new Error(L`Live não encontrada`);
+    panel.state.isMuted = !panel.state.isMuted;
+    panel.view.webContents.setAudioMuted(panel.state.isMuted);
+    this.onStateChange();
+  }
+
+  muteAllChannels(): void {
+    for (const panel of this.panels.values()) {
+      panel.state.isMuted = true;
+      if (!panel.view.webContents.isDestroyed()) {
+        panel.view.webContents.setAudioMuted(true);
+      }
+    }
+    this.onStateChange();
+  }
+
+  reloadChannel(channelId: string): void {
+    const panel = this.panels.get(channelId);
+    if (!panel) throw new Error(L`Live não encontrada`);
+    this.reloadOnItsChannel(panel);
+  }
+
+  togglePinChannel(channelId: string): void {
+    const panel = this.panels.get(channelId);
+    const disc = this.discoveredChannels.find((c) => c.id === channelId);
+    const platform = panel?.state.platform ?? disc?.platform;
+    const slug = panel?.state.slug ?? disc?.slug;
+    const name = panel?.state.name ?? disc?.name ?? slug;
+    if (!platform || !slug) throw new Error(L`Canal não encontrado`);
+
+    const alreadyPinned = this.livesConfig.pinnedChannels.some(
+      (c) => buildLiveChannelId(c.platform, c.slug) === channelId,
+    );
+    this.setChannelPinned(platform, slug, name, !alreadyPinned);
+    this.onStateChange();
+  }
+
+  layout(): void {
+    const { width, height } = this.window.getContentBounds();
+    const topOffset = TOP_BAR_HEIGHT + LIVES_TOOLBAR_HEIGHT;
+
+    this.panelRects = this.active
+      ? computeLivePanelRects({
+          width,
+          left: SIDEBAR_WIDTH,
+          height,
+          topOffset,
+          bottomOffset: BOTTOM_BAR_HEIGHT,
+          panelHeaderHeight: PANEL_HEADER_HEIGHT,
+          channelIds: this.openOrder,
+          layoutMode: this.livesConfig.layoutMode,
+          focusedChannelId: this.focusedChannelId,
+        })
+      : [];
+
+    const visibleRects = new Map(this.panelRects.map((rect) => [rect.channelId, rect]));
+    for (const [id, panel] of this.panels) {
+      const rect =
+        !this.modalOpen && !this.catalogOpen && this.active
+          ? visibleRects.get(id)
+          : undefined;
+      panel.displayed = rect !== undefined;
+      if (rect) {
+        panel.bounds = {
+          x: rect.x,
+          y: rect.y + rect.headerHeight,
+          width: rect.width,
+          height: Math.max(0, rect.height - rect.headerHeight),
+        };
+      }
+      panel.view.setBounds(panel.bounds);
+      panel.view.setVisible(panel.displayed);
+    }
+    this.syncLiveEcoRuntime();
+
+    this.onStateChange();
+  }
+
+  private readonly syncLiveEcoRuntime = (): void => {
+    const ecoEnabled = this.livesConfig.ecoMode ?? true;
+
+    for (const [id, panel] of this.panels) {
+      const wc = panel.view.webContents;
+      if (wc.isDestroyed()) continue;
+      const blockedSet = ensureLiveEcoRequestHook(wc.session);
+      const isFocusedFull = this.focusedChannelId === id;
+      const shouldBlockBloat =
+        ecoEnabled && !isFocusedFull && this.livesConfig.layoutMode !== 'grid';
+      if (shouldBlockBloat) {
+        blockedSet.add(wc.id);
+      } else {
+        blockedSet.delete(wc.id);
+      }
+
+      try {
+        wc.setBackgroundThrottling(false);
+      } catch {
+        // ignore if the webContents is not ready
+      }
+    }
+  };
+
+  dispose(): void {
+    this.disposed = true;
+    if (!this.window.isDestroyed()) {
+      this.window.removeListener('minimize', this.syncLiveEcoRuntime);
+      this.window.removeListener('restore', this.syncLiveEcoRuntime);
+      this.window.removeListener('hide', this.syncLiveEcoRuntime);
+      this.window.removeListener('show', this.syncLiveEcoRuntime);
+    }
+    if (this.playerPollTimer) {
+      clearInterval(this.playerPollTimer);
+      this.playerPollTimer = null;
+    }
+    this.saveLog();
+    this.authManager.dispose();
+    for (const [id, panel] of [...this.panels]) {
+      this.removePanel(id, panel);
+    }
+    this.openOrder.length = 0;
+  }
+
+  private knownPoints(): Record<string, number> {
+    const key = resolveLiveProfileKey(this.resolveSessionProfileId());
+    return this.livesConfig.pointsByProfile?.[key] ?? {};
+  }
+
+  /** Reads the balance the page already shows; nothing is clicked or redeemed. */
+  private async readPoints(): Promise<void> {
+    const key = resolveLiveProfileKey(this.resolveSessionProfileId());
+    const found: Record<string, number> = {};
+    await Promise.all(
+      [...this.panels.values()].map(async (panel) => {
+        const wc = panel.view.webContents;
+        if (wc.isDestroyed() || panel.state.isCrashed || panel.state.raidedTo !== null) return;
+        const text: unknown = await Promise.race([
+          wc.executeJavaScript(READ_POINTS_JS).catch(() => null),
+          new Promise((resolve) => setTimeout(() => resolve(null), 1500)),
+        ]);
+        const points = typeof text === 'string' ? parseChannelPoints(text) : null;
+        if (points === null) return;
+        // The saved balance can be days old: the first reading is only where the count starts.
+        const first = panel.pointsRead !== true;
+        panel.pointsRead = true;
+        if (points === panel.state.points) return;
+        const gained = first || panel.state.points === null ? 0 : points - panel.state.points;
+        if (gained > 0) {
+          panel.earnedAt = Date.now();
+          panel.earnedOnce = true;
+          addLiveGain(this.log, 'points', panel.state.channelId, gained, Date.now());
+        }
+        panel.state.points = points;
+        found[panel.state.channelId] = points;
+      }),
+    );
+    if (Object.keys(found).length === 0) return;
+    this.updateLivesConfig((prev) => ({
+      ...prev,
+      pointsByProfile: { ...prev.pointsByProfile, [key]: { ...prev.pointsByProfile?.[key], ...found } },
+    }));
+    this.onStateChange();
+  }
+
+  /** Whether the balance is growing while it plays; null until there is something to say. */
+  private isEarning(panel: LivePanel): boolean | null {
+    if (panel.state.points === null || panel.state.playerStatus === 'paused') return null;
+    if (Date.now() - panel.earnedAt < NOT_EARNING_AFTER_MS) return panel.earnedOnce === true ? true : null;
+    return false;
+  }
+
+  /** One claim counts when the chest that was clicked is gone at the next look. */
+  private async claimChest(panel: LivePanel): Promise<void> {
+    if (this.livesConfig.autoClaimChests === false || panel.state.raidedTo !== null || Date.now() < panel.chestPausedUntil) return;
+    const present: unknown = await Promise.race([
+      panel.view.webContents.executeJavaScript(panel.state.platform === 'twitch' ? CLAIM_CHEST_JS : CLAIM_KICK_DAILY_JS).catch(() => null),
+      new Promise((resolve) => setTimeout(() => resolve(null), 1500)),
+    ]);
+    if (present === true) {
+      panel.chestClicked = true;
+      panel.chestTries += 1;
+      if (panel.chestTries < CHEST_TRIES) return;
+      panel.chestClicked = false;
+      panel.chestTries = 0;
+      panel.chestPausedUntil = Date.now() + CHEST_PAUSE_MS;
+    } else if (present === false) {
+      panel.chestTries = 0;
+      if (!panel.chestClicked) return;
+      panel.chestClicked = false;
+      addLiveGain(this.log, 'chests', panel.state.channelId, 1, Date.now());
+    }
+  }
+
+  private loadLog(): LiveLog {
+    return normalizeLiveLog(readDataFile(this.logFile));
+  }
+
+  private saveLog(): void {
+    try {
+      writeDataFile(this.logFile, JSON.stringify(this.log));
+    } catch {
+      // Tried again at the next save.
+    }
+    this.logSavedAt = Date.now();
+  }
+
+  setAutoClaimChests(enabled: boolean): void {
+    this.updateLivesConfig(({ autoClaimChests: _old, ...prev }) => (enabled ? prev : { ...prev, autoClaimChests: false }));
+    this.onStateChange();
+  }
+
+  setCheckMinutes(minutes: LiveCheckMinutes): void {
+    this.updateLivesConfig((prev) => ({ ...prev, checkMinutes: minutes }));
+    if (minutes === 0) this.recheckAt = null;
+    this.onStateChange();
+  }
+
+  setOpenOnStart(enabled: boolean): void {
+    this.updateLivesConfig((prev) => ({ ...prev, openOnStart: enabled }));
+    this.onStateChange();
+  }
+
+  /** Pictures of the channels on the list, one at a time. One without a picture is asked only once. */
+  private async loadAvatars(): Promise<void> {
+    if (this.loadingAvatars) return;
+    this.loadingAvatars = true;
+    try {
+      for (;;) {
+        const channel = this.discoveredChannels.find(({ id }) => !this.livesConfig.avatars?.[id] && !this.foundAvatars[id] && !this.avatarTried.has(id));
+        if (!channel || this.disposed) return;
+        const { reached } = await this.look(channel.platform, channel.slug);
+        // Without internet it stops here and starts again at the next search.
+        if (!reached) return;
+        this.avatarTried.add(channel.id);
+        if (Object.keys(this.foundAvatars).length >= AVATAR_BATCH) this.saveAvatars();
+        await new Promise((resolve) => setTimeout(resolve, AVATAR_GAP_MS));
+      }
+    } finally {
+      this.loadingAvatars = false;
+      this.saveAvatars();
+    }
+  }
+
+  private saveAvatars(): void {
+    const found = this.foundAvatars;
+    if (this.disposed || Object.keys(found).length === 0) return;
+    this.foundAvatars = {};
+    this.updateLivesConfig((prev) => ({ ...prev, avatars: { ...prev.avatars, ...found } }));
+    this.onStateChange();
+  }
+
+  /** Asks the channel's own page and keeps what it said: live or not, and the picture when it changed. */
+  private async look(platform: LivePlatform, slug: string): Promise<LiveLook> {
+    const id = buildLiveChannelId(platform, slug);
+    const seen = await checkLiveChannel(platform, slug, this.userAgent());
+    if (seen.live !== null) {
+      this.looks.set(id, { live: seen.live, at: Date.now() });
+      const known = this.discoveredChannels.find((channel) => channel.id === id);
+      if (known) known.live = seen.live;
+    }
+    if (seen.avatar && this.livesConfig.avatars?.[id] !== seen.avatar) this.foundAvatars[id] = seen.avatar;
+    return seen;
+  }
+
+  private userAgent(): string {
+    return getLivesSession(this.currentPartition()).getUserAgent();
+  }
+
+  private checkSoon(afterMs: number): void {
+    if (this.checkEveryMs() > 0) this.recheckAt = Math.min(this.recheckAt ?? Infinity, Date.now() + afterMs);
+  }
+
+  /** Someone is on this stream right now: it is not changed under them. */
+  private isWatching(panel: LivePanel): boolean {
+    return this.active && this.focusedChannelId === panel.state.channelId && this.window.isFocused() && powerMonitor.getSystemIdleTime() < AWAY_AFTER_S;
+  }
+
+  private channelOf(panel: LivePanel): LiveChannel {
+    const { channelId, platform, slug, name, gameIds, pinned, live } = panel.state;
+    return (
+      this.discoveredChannels.find((channel) => channel.id === channelId) ?? {
+        id: channelId,
+        platform,
+        slug,
+        name,
+        url: buildLiveChannelUrl(platform, slug),
+        gameIds: [...gameIds],
+        live,
+        pinned,
+        source: 'manual',
+        updatedAt: Date.now(),
+      }
+    );
+  }
+
+  /**
+   * Looks at the open streams: one that ended gives its place to another one live, and one that is live
+   * but not playing is loaded again. Without anything live to open, it stays and is looked at next time.
+   */
+  async checkOpenLives(): Promise<void> {
+    if (this.checking || this.panels.size === 0) return;
+    this.checking = true;
+    this.checkedAt = Date.now();
+    this.recheckAt = null;
+    this.onStateChange();
+    try {
+      const looks = await Promise.all(
+        [...this.panels.values()].map(async (panel) => ({ panel, seen: await this.look(panel.state.platform, panel.state.slug) })),
+      );
+      if (this.disposed) return;
+      if (looks.every(({ seen }) => !seen.reached)) {
+        // No internet: nothing was learned, so nothing changes.
+        this.check = { ...this.check, offline: true };
+        this.checkSoon(LIVE_CONFIRM_MS);
+        return;
+      }
+      const ended: LivePanel[] = [];
+      for (const { panel, seen } of looks) {
+        // Closed, hibernated or moved to another session while the pages answered.
+        if (this.panels.get(panel.state.channelId) !== panel) continue;
+        const listed = this.discoveredChannels.find((channel) => channel.id === panel.state.channelId)?.live;
+        const live = judgeLook(seen, listed, panel.state.playerStatus === 'playing');
+        if (live === null) continue;
+        panel.state.live = live;
+        if (live) {
+          panel.offSince = undefined;
+          panel.seenLive = true;
+          this.reviveIfStuck(panel);
+        } else if (panel.seenLive) {
+          panel.offSince ??= Date.now();
+          if (Date.now() - panel.offSince >= LIVE_CONFIRM_MS * 0.75 && !this.isWatching(panel)) ended.push(panel);
+          else this.recheckAt = Date.now() + LIVE_CONFIRM_MS;
+        }
+      }
+      this.check = { ...this.check, at: Date.now(), offline: false };
+      const waiting = ended.length > 0 ? await this.replaceEnded(ended) : [];
+      this.check = { ...this.check, waiting };
+    } catch {
+      // The next look tries again.
+    } finally {
+      this.checking = false;
+      this.saveAvatars();
+      if (!this.disposed) this.onStateChange();
+    }
+  }
+
+  /** "Abrir as lives ao iniciar": only where there is a login, so no window ever pops up. */
+  private async openAtStart(): Promise<void> {
+    if (this.livesConfig.openOnStart === false || this.loadingOnline || this.getAppConfig().hiddenTabs?.includes('lives') || Date.now() > this.startUntil || Date.now() - this.startTriedAt < START_RETRY_MS) return;
+    this.startTriedAt = Date.now();
+    const auth = await this.refreshAuth();
+    if (auth.twitch !== 'authenticated' && auth.kick !== 'authenticated') return;
+    const channels = await this.discoverChannels(false, true);
+    if (this.disposed || this.loadingOnline || this.panels.size > 0 || Date.now() > this.startUntil) return;
+    const enabled = resolveEnabledLiveGameIds(
+      this.livesConfig.enabledGamesByProfile,
+      this.resolveSessionProfileId(),
+      getSupportedLiveGameIds(this.getAppConfig().games),
+    );
+    const live = rankLiveChannels(
+      filterLiveChannelsByEnabledGames(channels, enabled).filter((channel) => channel.live === true && auth[channel.platform] === 'authenticated'),
+      this.knownPoints(),
+    );
+    const { toOpen } = planLiveLoad(live, auth, Math.min(MAX_OPEN_LIVE_STREAMS, this.livesConfig.maxOpenStreams), [], channels);
+    for (const channel of toOpen) this.openChannelInternal(channel);
+    if (toOpen.length > 0) this.layout();
+  }
+
+  private checkEveryMs(): number {
+    return (this.livesConfig.checkMinutes ?? DEFAULT_LIVE_CHECK_MINUTES) * 60_000;
+  }
+
+  private reloadOnItsChannel(panel: LivePanel): void {
+    const { state, view } = panel;
+    state.isCrashed = false;
+    if (state.raidedTo === null) view.webContents.reload();
+    else void view.webContents.loadURL(this.channelOf(panel).url).catch(() => {});
+  }
+
+  /** A live stream that is not playing, or a page that went to another channel, is loaded again. */
+  private reviveIfStuck(panel: LivePanel): void {
+    const { state, view } = panel;
+    if (view.webContents.isDestroyed() || state.isLoading || this.focusedChannelId === state.channelId) return;
+    const playing = state.playerStatus === 'playing' || state.playerStatus === 'player-muted';
+    if (state.raidedTo === null && (playing || Date.now() - panel.openedAt < STUCK_AFTER_MS)) return;
+    this.reloadOnItsChannel(panel);
+  }
+
+  /** Puts another live stream in the place of each one that ended; answers which found none. */
+  private async replaceEnded(ended: LivePanel[]): Promise<string[]> {
+    const [auth, channels] = await Promise.all([this.refreshAuth(), this.discoverChannels(true, true)]);
+    // Favorites can be outside the games' lists: their own page tells whether they are live right now.
+    const asked = (id: string): boolean => Date.now() - (this.looks.get(id)?.at ?? 0) < LIVE_CONFIRM_MS / 2;
+    await Promise.all(
+      channels
+        .filter((channel) => channel.pinned && channel.live !== true && !this.panels.has(channel.id) && !asked(channel.id))
+        .map((channel) => this.look(channel.platform, channel.slug)),
+    );
+    const enabled = resolveEnabledLiveGameIds(
+      this.livesConfig.enabledGamesByProfile,
+      this.resolveSessionProfileId(),
+      getSupportedLiveGameIds(this.getAppConfig().games),
+    );
+    const stillThere = (panel: LivePanel): boolean => this.panels.get(panel.state.channelId) === panel;
+    let candidates = rankLiveChannels(
+      channels.filter((channel) => channel.live === true && !this.panels.has(channel.id) && (channel.pinned || channel.gameIds.some((id) => enabled.includes(id)))),
+      this.knownPoints(),
+    );
+    let switched = false;
+    for (const panel of ended) {
+      const from = panel.state;
+      while (stillThere(panel) && !this.isWatching(panel)) {
+        const next = planLiveSwitch([{ id: from.channelId, platform: from.platform }], [...this.panels.keys()], candidates, auth)[0]?.to;
+        if (!next) break;
+        candidates = candidates.filter((channel) => channel.id !== next.id);
+        // The game's list can be some minutes behind: the channel itself has the last word.
+        const seen = await this.look(next.platform, next.slug);
+        if (!seen.reached) candidates = [];
+        if (!seen.reached || seen.live === false || this.panels.has(next.id) || !stillThere(panel)) continue;
+        this.swapPanel(panel, next);
+        switched = true;
+        this.check = { ...this.check, lastSwitch: { at: Date.now(), fromName: from.name, toName: next.name, toId: next.id } };
+        this.notify(L`A live de ${from.name} acabou. Abri ${next.name} no lugar.`);
+      }
+    }
+    if (switched) this.layout();
+    return ended.filter(stillThere).map((panel) => panel.state.channelId);
+  }
+
+  /** Opens a stream in the place of one that ended, when there is one, so the limit still holds. */
+  private openInFreeSlot(channel: LiveChannel): boolean {
+    const ended = [...this.panels.values()].find((panel) => panel.offSince !== undefined && !this.isWatching(panel));
+    return ended ? this.swapPanel(ended, channel) : this.openChannelInternal(channel);
+  }
+
+  /** The new stream takes the same position, and the screen when the old one was open on it. */
+  private swapPanel(old: LivePanel, next: LiveChannel): boolean {
+    const oldId = old.state.channelId;
+    const index = this.openOrder.indexOf(oldId);
+    const focused = this.focusedChannelId === oldId;
+    this.removePanel(oldId, old);
+    if (index !== -1) this.openOrder.splice(index, 1);
+    if (focused) this.focusedChannelId = null;
+    if (!this.openChannelInternal(next)) return false;
+    this.openOrder.splice(this.openOrder.indexOf(next.id), 1);
+    this.openOrder.splice(index === -1 ? this.openOrder.length : index, 0, next.id);
+    if (focused) {
+      this.focusedChannelId = next.id;
+      this.applyZoomForMode();
+    }
+    return true;
+  }
+
+  private async pollPlayerStatuses(): Promise<void> {
+    if (this.disposed) return;
+    const gap = Date.now() - this.polledAt;
+    const elapsed = Math.min(gap, PLAYER_POLL_MS * 3);
+    this.polledAt = Date.now();
+    if (gap > SLEPT_AFTER_MS) {
+      // The PC slept: that time earned nothing, and the network needs a moment before the first look.
+      for (const panel of this.panels.values()) panel.earnedAt += gap;
+      this.checkedAt = Date.now();
+      this.recheckAt = null;
+      this.checkSoon(AFTER_SLEEP_MS);
+    }
+    if (this.panels.size === 0) {
+      this.checkedAt = Date.now();
+      void this.openAtStart();
+      return;
+    }
+    this.startUntil = 0;
+    const due = this.checkEveryMs() > 0 && Date.now() - this.checkedAt >= this.checkEveryMs();
+    if (due || (this.recheckAt !== null && Date.now() >= this.recheckAt)) void this.checkOpenLives();
+    let changed = false;
+    await Promise.all(
+      [...this.panels.values()].map(async (panel) => {
+        const wc = panel.view.webContents;
+        if (wc.isDestroyed() || panel.state.isCrashed) return;
+        try {
+          const [seen, videoTime] = (await Promise.race([
+            wc.executeJavaScript(READ_PLAYER_JS),
+            new Promise((resolve) => setTimeout(() => resolve([panel.state.playerStatus, null]), 1500)),
+          ])) as [LivePlayerStatus, number | null];
+          const frozen = seen === 'playing' && videoTime !== null && videoTime === panel.videoTime;
+          if (!frozen) panel.frozenLooks = 0;
+          else if (elapsed > PLAYER_POLL_MS / 2) panel.frozenLooks += 1;
+          panel.videoTime = videoTime;
+          const status = frozen && panel.frozenLooks >= FROZEN_LOOKS ? 'paused' : seen;
+          if (status !== panel.state.playerStatus) {
+            panel.state.playerStatus = status;
+            changed = true;
+          }
+          if (panel.state.raidedTo === null && (status === 'playing' || status === 'player-muted')) addLiveGain(this.log, 'watchedMs', panel.state.channelId, elapsed, Date.now());
+          await this.claimChest(panel);
+        } catch {
+          // ignore transient navigation errors
+        }
+      }),
+    );
+    if (changed) this.onStateChange();
+    if (Date.now() - this.logSavedAt >= SAVE_LOG_MS) this.saveLog();
+    if (Date.now() - this.pointsReadAt >= POINTS_READ_MS) {
+      this.pointsReadAt = Date.now();
+      await this.readPoints();
+    }
+  }
+
+  private setChannelPinned(
+    platform: LivePlatform,
+    slug: string,
+    name: string | undefined,
+    pinned: boolean,
+  ): void {
+    const id = buildLiveChannelId(platform, slug);
+    this.updateLivesConfig((prev) => {
+      const filtered = prev.pinnedChannels.filter(
+        (c) => buildLiveChannelId(c.platform, c.slug) !== id,
+      );
+      if (pinned) {
+        filtered.push({ platform, slug, name: name?.trim() || slug });
+      }
+      return { ...prev, pinnedChannels: filtered };
+    });
+    const openPanel = this.panels.get(id);
+    if (openPanel) {
+      openPanel.state.pinned = pinned;
+    }
+    this.syncPinnedToDiscovered();
+  }
+
+  private syncPinnedToDiscovered(): void {
+    const pinned = this.livesConfig.pinnedChannels;
+    const pinnedIds = new Set(pinned.map((c) => buildLiveChannelId(c.platform, c.slug)));
+    const byId = new Map<string, LiveChannel>();
+    for (const ch of this.discoveredChannels) {
+      if (ch.source === 'manual' && !pinnedIds.has(ch.id) && !this.panels.has(ch.id)) {
+        continue;
+      }
+      byId.set(ch.id, { ...ch, pinned: pinnedIds.has(ch.id) });
+    }
+    for (const pin of pinned) {
+      const id = buildLiveChannelId(pin.platform, pin.slug);
+      if (!byId.has(id)) {
+        byId.set(id, {
+          id,
+          platform: pin.platform,
+          slug: pin.slug,
+          name: pin.name?.trim() || pin.slug,
+          url: buildLiveChannelUrl(pin.platform, pin.slug),
+          gameIds: ['manual'],
+          live: null,
+          pinned: true,
+          source: 'manual',
+          updatedAt: Date.now(),
+        });
+      }
+    }
+    this.discoveredChannels = [...byId.values()];
+  }
+
+  /**
+   * Chromium shares zoomFactor across WebContents in the same session + origin,
+   * so keep one consistent zoom across live tiles based on focus/layout mode.
+   */
+  private currentTargetZoom(): number {
+    if (this.focusedChannelId !== null) return FULL_ZOOM;
+    return this.livesConfig.layoutMode === 'mini' ? MINI_ZOOM : FULL_ZOOM;
+  }
+
+  async trimMemory(): Promise<number> {
+    const liveSession = getLivesSession(this.currentPartition());
+    await liveSession.clearCache().catch(() => {});
+    await liveSession.clearCodeCaches({}).catch(() => {});
+    return 1;
+  }
+
+  private async syncCompactCss(panel: LivePanel): Promise<void> {
+    const wc = panel.view.webContents;
+    if (wc.isDestroyed()) return;
+    const shouldBeCompact =
+      this.focusedChannelId !== panel.state.channelId &&
+      this.livesConfig.layoutMode !== 'grid';
+    if (shouldBeCompact && !panel.compactCssKey) {
+      try {
+        panel.compactCssKey = await wc.insertCSS(COMPACT_LIVE_CSS);
+      } catch {
+        // ignore if frame not ready yet
+      }
+    } else if (!shouldBeCompact && panel.compactCssKey) {
+      const key = panel.compactCssKey;
+      panel.compactCssKey = undefined;
+      await wc.removeInsertedCSS(key).catch(() => {});
+    }
+  }
+
+  private applyZoomForMode(): void {
+    const zoom = this.currentTargetZoom();
+    for (const panel of this.panels.values()) {
+      if (panel.view.webContents.isDestroyed()) continue;
+      panel.view.webContents.setZoomFactor(zoom);
+      panel.state.zoomFactor = zoom;
+      void this.syncCompactCss(panel);
+    }
+  }
+
+  private openChannelInternal(channel: LiveChannel): boolean {
+    if (this.panels.has(channel.id)) {
+      return false;
+    }
+
+    if (this.openOrder.length >= MAX_OPEN_LIVE_STREAMS) {
+      // Evict the oldest unpinned stream, or oldest overall
+      const evictId =
+        this.openOrder.find((id) => !this.panels.get(id)?.state.pinned) ??
+        this.openOrder[0];
+      if (evictId) {
+        const old = this.panels.get(evictId);
+        if (old) this.removePanel(evictId, old);
+        const idx = this.openOrder.indexOf(evictId);
+        if (idx !== -1) this.openOrder.splice(idx, 1);
+      }
+    }
+
+    const activePartition = this.currentPartition();
+    const liveSession = getLivesSession(activePartition);
+    const blockedSet = ensureLiveEcoRequestHook(liveSession);
+    const view = new WebContentsView({
+      webPreferences: {
+        session: liveSession,
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        backgroundThrottling: false,
+      },
+    });
+    const { webContents } = view;
+    if ((this.livesConfig.ecoMode ?? true) && this.livesConfig.layoutMode !== 'grid') {
+      blockedSet.add(webContents.id);
+    }
+    this.hibernatedChannels = this.hibernatedChannels.filter((c) => c.id !== channel.id);
+    webContents.setUserAgent(getCleanChromeUserAgent(webContents.getUserAgent()));
+
+    const initialMuted = this.livesConfig.muteByDefault;
+    const initialZoom = this.currentTargetZoom();
+
+    const state: LivePanelRuntimeState = {
+      channelId: channel.id,
+      platform: channel.platform,
+      slug: channel.slug,
+      name: channel.name,
+      url: channel.url,
+      title: channel.name,
+      gameIds: [...channel.gameIds],
+      isLoading: true,
+      isCrashed: false,
+      errorText: null,
+      isMuted: initialMuted,
+      playerStatus: 'unknown',
+      points: this.knownPoints()[channel.id] ?? null,
+      zoomFactor: initialZoom,
+      hasPopup: false,
+      pinned: channel.pinned,
+      live: channel.live,
+      raidedTo: null,
+    };
+
+    const panel: LivePanel = {
+      view,
+      state,
+      bounds: { x: 0, y: 0, width: 640, height: 380 },
+      displayed: false,
+      earnedAt: Date.now(),
+      openedAt: Date.now(),
+      chestTries: 0,
+      chestPausedUntil: 0,
+      videoTime: null,
+      frozenLooks: 0,
+      seenLive: channel.live === true,
+    };
+
+    const update = (changes: Partial<LivePanelRuntimeState>) => {
+      if (this.panels.get(channel.id) !== panel) return;
+      Object.assign(state, changes);
+      this.onStateChange();
+    };
+
+    view.setVisible(false);
+    view.setBounds(panel.bounds);
+    this.window.contentView.addChildView(view);
+    this.panels.set(channel.id, panel);
+    this.openOrder.push(channel.id);
+    // The list that said it was live can be late: its own page is asked soon.
+    if (channel.live === true) this.checkSoon(LIVE_CONFIRM_MS);
+    void this.loadAvatars();
+
+    // CRITICAL: Mute at Electron WebContents level so Twitch/Kick player stays unmuted internally!
+    webContents.setAudioMuted(initialMuted);
+    webContents.setZoomFactor(initialZoom);
+
+    restrictWebNavigation(webContents);
+    this.popups.watch(`live:${channel.id}`, webContents, activePartition, (hasPopup) =>
+      update({ hasPopup }),
+    );
+
+    // Refresh platform auth if the user signs in directly inside a live channel view.
+    webContents.on('did-navigate', () => {
+      if (this.authStatus[channel.platform] !== 'authenticated') {
+        void this.refreshAuth();
+      }
+    });
+
+    const followChannel = (url: string): void => {
+      const raidedTo = channelLeftFor(url, channel.platform, channel.slug);
+      if (raidedTo === state.raidedTo) return;
+      update({ raidedTo });
+      if (raidedTo !== null) this.checkSoon(PLAYER_POLL_MS);
+    };
+    webContents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
+      if (isMainFrame) followChannel(url);
+    });
+    webContents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
+      // The chest is gone because the page is, not because it was claimed.
+      if (isMainFrame && !isSameDocument) panel.chestClicked = false;
+    });
+
+    webContents.on('did-start-loading', () => update({ isLoading: true, errorText: null }));
+    let appliedInitialQuality = false;
+    webContents.on('dom-ready', () => {
+      panel.compactCssKey = undefined;
+      void this.syncCompactCss(panel);
+      if (
+        channel.platform === 'twitch' &&
+        !appliedInitialQuality &&
+        !webContents.isDestroyed()
+      ) {
+        appliedInitialQuality = true;
+        const enforceLowQuality = this.livesConfig.lowQualityTwitch ?? true;
+        void webContents
+          .executeJavaScript(
+            `(() => {
+              let changed = false;
+              if (${enforceLowQuality ? 'true' : 'false'}) {
+                if (localStorage.getItem('video-quality') !== '{"default":"160p30"}') {
+                  localStorage.setItem('video-quality', '{"default":"160p30"}');
+                  changed = true;
+                }
+              }
+              if (localStorage.getItem('video-muted') !== '{"default":false}') {
+                localStorage.setItem('video-muted', '{"default":false}');
+                changed = true;
+              }
+              const vol = Number(localStorage.getItem('volume'));
+              if (!Number.isFinite(vol) || vol <= 0) {
+                localStorage.setItem('volume', '0.5');
+                changed = true;
+              }
+              return changed;
+            })()`,
+          )
+          .then((needsReload) => {
+            if (needsReload && !webContents.isDestroyed()) {
+              webContents.reload();
+            }
+          })
+          .catch(() => {});
+      } else if (
+        channel.platform === 'kick' &&
+        (this.livesConfig.lowQualityTwitch ?? true) &&
+        !appliedInitialQuality &&
+        !webContents.isDestroyed()
+      ) {
+        appliedInitialQuality = true;
+        void webContents
+          .executeJavaScript(
+            `(() => {
+              let changed = false;
+              if (sessionStorage.getItem('stream_quality') !== '160') {
+                sessionStorage.setItem('stream_quality', '160');
+                changed = true;
+              }
+              if (localStorage.getItem('stream_quality') !== '160') {
+                localStorage.setItem('stream_quality', '160');
+                changed = true;
+              }
+              return changed;
+            })()`,
+          )
+          .then((needsReload) => {
+            if (needsReload && !webContents.isDestroyed()) {
+              webContents.reload();
+            }
+          })
+          .catch(() => {});
+      }
+    });
+    webContents.on('did-stop-loading', () => {
+      update({ isLoading: false });
+      const targetZoom = this.currentTargetZoom();
+      if (!webContents.isDestroyed() && webContents.getZoomFactor() !== targetZoom) {
+        webContents.setZoomFactor(targetZoom);
+        state.zoomFactor = targetZoom;
+      }
+      void this.syncCompactCss(panel);
+      setTimeout(() => {
+        void this.pollPlayerStatuses();
+      }, 2500);
+    });
+    webContents.on('did-fail-load', (_event, code, description, _url, isMainFrame) => {
+      if (isMainFrame && code !== -3) update({ isLoading: false, errorText: description });
+    });
+    webContents.on('page-title-updated', (_event, title) => update({ title }));
+    webContents.on('did-navigate', (_event, url) => {
+      update({ url, isCrashed: false });
+      followChannel(url);
+      const targetZoom = this.currentTargetZoom();
+      if (!webContents.isDestroyed()) webContents.setZoomFactor(targetZoom);
+    });
+    webContents.on('render-process-gone', (_event, details) => {
+      update({ isCrashed: true, isLoading: false, errorText: details.reason, playerStatus: 'unknown' });
+    });
+    webContents.on('before-input-event', (event, input) => {
+      if (input.type !== 'keyDown' || this.modalOpen) return;
+      if (
+        input.key === 'Escape' &&
+        !input.control &&
+        !input.meta &&
+        !input.alt &&
+        !input.shift &&
+        this.focusedChannelId !== null
+      ) {
+        event.preventDefault();
+        this.setFocusedChannel(null);
+        return;
+      }
+      if ((input.control || input.meta) && !input.alt && !input.shift && /^[1-9]$/.test(input.key)) {
+        event.preventDefault();
+        this.onSwitchGameByIndex?.(Number(input.key) - 1);
+      }
+    });
+
+    void webContents.loadURL(channel.url).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ERR_ABORTED' && !state.isCrashed && state.errorText === null) {
+        update({ isLoading: false, errorText: error.message });
+      }
+    });
+
+    return true;
+  }
+
+  private removePanel(channelId: string, panel: LivePanel): void {
+    this.panels.delete(channelId);
+    this.popups.closePopup(`live:${channelId}`);
+    if (!this.window.isDestroyed()) {
+      this.window.contentView.removeChildView(panel.view);
+    }
+    if (!panel.view.webContents.isDestroyed()) {
+      liveEcoBlockedWebContentsBySession.get(panel.view.webContents.session)?.delete(
+        panel.view.webContents.id,
+      );
+      panel.view.webContents.close();
+    }
+  }
+}
