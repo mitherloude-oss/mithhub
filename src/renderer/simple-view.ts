@@ -1178,10 +1178,7 @@ export class SimpleView {
           ]
         : [h('p', 'sv-dim', L`Entre na conta do ValorIdle aqui no hub. A primeira leitura leva até 1 minuto.`)];
     });
-    // The analysis needs a tool most people do not have: without it, nothing about it shows.
-    const rightCol = parts.right.parentElement;
-    if (rightCol) rightCol.hidden = !analysis.available;
-    if (!analysis.available || !parts.actionBtn) return;
+    if (!parts.actionBtn) return;
     setText(parts.actionBtn, analysis.running ? L`Analisando…` : L`Analisar novos`);
     parts.actionBtn.disabled = analysis.running;
     const pending = save ? save.newItems + save.newHeroes : 0;
@@ -1190,11 +1187,8 @@ export class SimpleView {
       const pct = (value: number): string => `${Math.round(value * 100)}%`;
       const fact = (label: string, value: string): HTMLElement => h('div', 'sv-fact', span('', label), span(''), span('sv-num', value));
       return [
-        analysis.outdated
-          ? h('p', 'sv-note sv-text--warn', L`O jogo tem uma versão mais nova que o simulador. Atualize a ferramenta de análise antes de confiar no resultado.`)
-          : null,
         analysis.running
-          ? h('p', 'sv-dim', L`Simulando as lutas. Costuma levar de 20 segundos a 2 minutos.`)
+          ? h('p', 'sv-dim', L`Simulando as lutas. Costuma levar de 20 segundos a 2 minutos; em PC com poucos núcleos, até 15.`)
           : analysis.error
             ? h('p', 'sv-note sv-text--warn', analysis.error)
             : !result

@@ -296,7 +296,6 @@ export const MESSAGES: Readonly<Record<string, readonly [en: string, es: string]
   "O VIP acaba em menos de 24 horas.": ["VIP ends in less than 24 hours.", "El VIP termina en menos de 24 horas."],
   "O jogo não salva há mais de 15 minutos: pode ter caído ou aberto em outro lugar.": ["The game has not saved for over 15 minutes: it may have disconnected or be open elsewhere.", "El juego no guarda desde hace más de 15 minutos: puede haberse caído o estar abierto en otro lugar."],
   "A análise já está rodando.": ["The analysis is already running.", "El análisis ya está en curso."],
-  "A ferramenta de análise não foi encontrada neste PC.": ["The analysis tool was not found on this PC.", "No se encontró la herramienta de análisis en esta PC."],
   "Não achei o save: abra o ValorIdle no hub e entre na conta.": ["Save not found: open ValorIdle in the hub and log in.", "No encontré la partida: abre ValorIdle en el hub e inicia sesión."],
   "A análise parou antes do fim.": ["The analysis stopped before finishing.", "El análisis se detuvo antes de terminar."],
   // MithHub 2026-12 round
@@ -326,4 +325,5 @@ export const MESSAGES: Readonly<Record<string, readonly [en: string, es: string]
   "A conta mudou desde a análise: analise de novo antes de aplicar.": ["The account changed since the analysis: analyze again before applying.", "La cuenta cambió desde el análisis: analiza de nuevo antes de aplicar."],
   "O jogo fechou no meio das trocas.": ["The game closed in the middle of the swaps.", "El juego se cerró en medio de los cambios."],
   "Nenhum anúncio na tela: abra o Mercado no jogo, filtre o que quer ver e toque em \"Ver mais anúncios\".": ["No listing on the screen: open the Market in the game, filter what you want to see and tap \"Ver mais anúncios\".", "Ningún anuncio en pantalla: abre el Mercado en el juego, filtra lo que quieras ver y toca \"Ver mais anúncios\"."],
+  "Não consegui baixar o código do jogo para simular. Confira a internet e tente de novo.": ["I could not download the game's code to simulate. Check your internet and try again.", "No pude descargar el código del juego para simular. Revisa tu internet e inténtalo de nuevo."],
 };

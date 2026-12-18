@@ -1,11 +1,10 @@
-import { spawn, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import { clipboard, type WebContents } from 'electron';
 import { gameSaveRule, readSaveFromStorage } from '../shared/game-saves';
 import { L } from '../shared/messages';
 import { VALOR_GAME_ID } from '../shared/summary';
+import { loadValorGame, startValorLab, type ValorLabJob } from './valor-lab';
 import {
   parseValorAnalysis,
   parseValorStages,
@@ -15,13 +14,15 @@ import {
   type ValorIdleSnapshot,
   type ValorIdleSummary,
 } from '../shared/valoridle';
-import { readValorMarket, valorContext, type ValorCopyReport, type ValorMarketRow } from '../shared/valoridle-export';
+import { readValorMarket, useValorData, valorContext, valorDataBuild, type ValorCopyReport, type ValorMarketRow } from '../shared/valoridle-export';
 import { parseValorSetup, pressValorAction, setupOfSave, valorActions, type ValorAction, type ValorSetup } from '../shared/valoridle-swaps';
 
 const POLL_INTERVAL_MS = 60_000;
 const FIRST_READ_MS = 8_000;
 const READ_TIMEOUT_MS = 5_000;
-const ANALYSIS_TIMEOUT_MS = 6 * 60_000;
+/** A PC with few cores takes several times longer than a fast one. */
+const ANALYSIS_TIMEOUT_MS = 25 * 60_000;
+const DATA_TIMEOUT_MS = 60_000;
 const ISOLATED_WORLD_ID = 1003;
 // A new account's save is small: the content is what is checked.
 const MIN_SAVE_CHARS = 200;
@@ -46,9 +47,8 @@ export class ValorIdleManager {
   private readonly panels = new Map<string, WebContents>();
   private readonly summaries = new Map<string, ValorIdleSummary>();
   private readonly timers = new Set<NodeJS.Timeout>();
-  private readonly tool: string;
   private readonly interval: NodeJS.Timeout;
-  private child: ChildProcess | null = null;
+  private stopLab: (() => void) | null = null;
   private disposed = false;
   private analysis: ValorAnalysisState;
   /** Team of the analysis on screen, and the setup to go back to after applying it. */
@@ -56,16 +56,15 @@ export class ValorIdleManager {
   private before: ValorSetup | null = null;
 
   constructor(
-    private readonly toolDir: string,
+    private readonly labDir: string,
+    /** Where a copy of each analyzed save goes; null keeps none. */
+    private readonly savesDir: string | null,
     private readonly onStateChange: () => void,
   ) {
-    this.tool = path.join(toolDir, 'ferramentas', 'sim', 'triagem.js');
     this.analysis = {
-      available: fs.existsSync(this.tool),
       running: false,
       startedAt: null,
       error: null,
-      outdated: false,
       kind: 'new',
       profileId: null,
       result: null,
@@ -96,12 +95,11 @@ export class ValorIdleManager {
     });
   }
 
-  /** Copies the current save to the tool's folder and runs it with Electron's own Node. */
+  /** Reads the account and fights with it in the isolated simulator. */
   async analyze(profileId: string, kind: ValorAnalysisKind = 'new'): Promise<void> {
     if (this.analysis.swaps.status === 'running') throw new Error(L`Espere as trocas terminarem.`);
     if (this.analysis.running) throw new Error(L`A análise já está rodando.`);
-    if (!fs.existsSync(this.tool)) throw new Error(L`A ferramenta de análise não foi encontrada neste PC.`);
-    this.analysis = { ...this.analysis, available: true, running: true, startedAt: Date.now(), error: null, kind, profileId, result: null, stages: null, swaps: { ...IDLE_SWAPS } };
+    this.analysis = { ...this.analysis, running: true, startedAt: Date.now(), error: null, kind, profileId, result: null, stages: null, swaps: { ...IDLE_SWAPS } };
     this.wanted = null;
     this.before = null;
     this.onStateChange();
@@ -110,24 +108,21 @@ export class ValorIdleManager {
       if (!page?.save || page.save.length < MIN_SAVE_CHARS || !summarizeValorSave(page.save)) {
         throw new Error(L`Não achei o save: abra o ValorIdle no hub e entre na conta.`);
       }
-      this.noteBuild(page.build);
       if (kind === 'market' && page.market.length === 0) {
         throw new Error(L`Nenhum anúncio na tela: abra o Mercado no jogo, filtre o que quer ver e toque em "Ver mais anúncios".`);
       }
-      const saves = path.join(this.toolDir, 'dados', 'saves');
-      await fs.promises.mkdir(saves, { recursive: true });
-      const file = path.join(saves, `save-${stamp(new Date())}.json`);
-      await fs.promises.writeFile(file, page.save, 'utf8');
-      await fs.promises.copyFile(file, path.join(saves, 'save-atual.json'));
-      const marketFile = path.join(os.tmpdir(), `mithhub-mercado-${process.pid}.json`);
-      if (kind === 'market') await fs.promises.writeFile(marketFile, JSON.stringify(page.market), 'utf8');
+      await this.keepSave(page.save);
       const options: Record<ValorAnalysisKind, string[]> = {
         new: [],
         all: ['--itens', 'todos', '--herois', 'todos'],
-        market: ['--mercado', marketFile],
+        market: ['--mercado', 'market'],
         stages: [],
       };
-      void this.run(file, kind, options[kind]);
+      void this.run(page.save, kind, {
+        entry: kind === 'stages' ? 'fases.js' : 'triagem.js',
+        args: ['save', ...options[kind]],
+        files: { save: page.save, market: JSON.stringify(page.market) },
+      });
     } catch (error) {
       this.finish({ error: error instanceof Error ? error.message : String(error) });
     }
@@ -137,7 +132,7 @@ export class ValorIdleManager {
     this.disposed = true;
     clearInterval(this.interval);
     for (const timer of this.timers) clearTimeout(timer);
-    this.child?.kill();
+    this.stopLab?.();
     this.panels.clear();
     this.summaries.clear();
   }
@@ -147,31 +142,45 @@ export class ValorIdleManager {
     if (!this.disposed) this.onStateChange();
   }
 
-  private async run(saveFile: string, kind: ValorAnalysisKind, options: string[]): Promise<void> {
-    const startedAt = Date.now();
-    const output = path.join(os.tmpdir(), `mithhub-analise-${process.pid}.json`);
+  private async keepSave(save: string): Promise<void> {
+    if (!this.savesDir || !fs.existsSync(this.savesDir)) return;
     try {
-      const code = await new Promise<number | null>((resolve, reject) => {
-        const child = spawn(process.execPath, [kind === 'stages' ? path.join(path.dirname(this.tool), 'fases.js') : this.tool, saveFile, ...options, '--saida', output], {
-          cwd: path.dirname(this.tool),
-          env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
-          stdio: 'ignore',
-          windowsHide: true,
-          timeout: ANALYSIS_TIMEOUT_MS,
-        });
-        this.child = child;
-        child.once('spawn', () => {
-          // The games keep priority: the analysis only uses what is left of the CPU.
-          try {
-            if (child.pid) os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL);
-          } catch {
-            // Not allowed on this system; it still runs.
-          }
-        });
-        child.once('error', reject);
-        child.once('exit', resolve);
-      });
-      const text = code === 0 ? await fs.promises.readFile(output, 'utf8') : '';
+      const file = path.join(this.savesDir, `save-${stamp(new Date())}.json`);
+      await fs.promises.writeFile(file, save, 'utf8');
+      await fs.promises.copyFile(file, path.join(this.savesDir, 'save-atual.json'));
+    } catch {
+      // The copy is a convenience: the analysis does not need it.
+    }
+  }
+
+  /** New heroes, items and skills come with a game update: the names are read again from its own code. */
+  private async refreshNames(save: string, build: string | null): Promise<void> {
+    if (!build || build === valorDataBuild()) return;
+    const file = path.join(this.labDir, 'nomes.json');
+    try {
+      const kept = await fs.promises.readFile(file, 'utf8').catch(() => '');
+      if (kept.includes(`"build":"${build}"`) && useValorData(kept)) return;
+      const game = await loadValorGame(this.labDir);
+      if (game.build === valorDataBuild()) return;
+      const text = await startValorLab(game, { entry: 'dados.js', args: [], files: { save } }, DATA_TIMEOUT_MS).result;
+      if (useValorData(text)) await fs.promises.writeFile(file, text, 'utf8');
+    } catch (error) {
+      console.error('[valoridle] names not refreshed:', error instanceof Error ? error.message : error);
+    }
+  }
+
+  private async run(save: string, kind: ValorAnalysisKind, job: ValorLabJob): Promise<void> {
+    const startedAt = Date.now();
+    try {
+      const game = await loadValorGame(this.labDir).catch(() => null);
+      if (this.disposed) return;
+      if (!game) {
+        this.finish({ error: L`Não consegui baixar o código do jogo para simular. Confira a internet e tente de novo.` });
+        return;
+      }
+      const lab = startValorLab(game, job, ANALYSIS_TIMEOUT_MS);
+      this.stopLab = lab.stop;
+      const text = await lab.result;
       if (kind === 'stages') {
         const stages = parseValorStages(text);
         this.finish(stages ? { stages } : { error: L`A análise parou antes do fim.` });
@@ -180,24 +189,13 @@ export class ValorIdleManager {
       const result = parseValorAnalysis(text, Date.now(), Math.round((Date.now() - startedAt) / 1000));
       // What is on the Market is not in the account yet: there is nothing to put on.
       if (result && kind !== 'market' && result.steps.length > 0) this.wanted = parseValorSetup(text);
-      const actions = this.wanted ? valorActions(await fs.promises.readFile(saveFile, 'utf8'), this.wanted) : null;
+      const actions = this.wanted ? valorActions(save, this.wanted) : null;
       this.finish(result ? { result, swaps: { ...IDLE_SWAPS, total: actions?.length ?? 0, left: actions?.length ?? 0 } } : { error: L`A análise parou antes do fim.` });
-    } catch {
+    } catch (error) {
+      console.error('[valoridle] analysis stopped:', error instanceof Error ? error.message : error);
       this.finish({ error: L`A análise parou antes do fim.` });
     } finally {
-      this.child = null;
-      void fs.promises.rm(output, { force: true }).catch(() => {});
-    }
-  }
-
-  private noteBuild(build: string | null): void {
-    if (!build) return;
-    try {
-      const engine = fs.readFileSync(path.join(path.dirname(this.tool), 'motor.js'), 'utf8');
-      const known = /VER = process\.env\.BUILD \|\| '(\w+)'/.exec(engine)?.[1];
-      this.analysis = { ...this.analysis, outdated: known !== undefined && known !== build };
-    } catch {
-      // Tool not installed: nothing to compare.
+      this.stopLab = null;
     }
   }
 
@@ -230,6 +228,7 @@ export class ValorIdleManager {
   /** Puts the account, with the context another AI needs, in the clipboard. */
   async copyContext(profileId: string): Promise<ValorCopyReport> {
     const page = await this.read(profileId, true);
+    if (page?.save) await this.refreshNames(page.save, page.build);
     const context = page?.save ? valorContext(page.save, page.market, Date.now(), page.build) : null;
     if (!context) throw new Error(L`Não achei o save: abra o ValorIdle no hub e entre na conta.`);
     clipboard.writeText(context.text);
@@ -285,7 +284,6 @@ export class ValorIdleManager {
       [...this.panels.keys()].map(async (profileId) => {
         const page = await this.read(profileId);
         if (!page || this.disposed || !this.panels.has(profileId)) return;
-        this.noteBuild(page.build);
         const summary = page.save ? summarizeValorSave(page.save) : null;
         if (summary) this.summaries.set(profileId, summary);
         else this.summaries.delete(profileId);

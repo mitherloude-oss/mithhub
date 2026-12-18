@@ -218,7 +218,11 @@ export function createMainWindow(): BaseWindow {
     () => emitState(),
     path.join(app.getPath('userData'), 'pokeidle-ritmo.json'),
   );
-  const valorIdle = new ValorIdleManager(path.join(app.getPath('home'), 'ValorIdle'), () => emitState());
+  const valorIdle = new ValorIdleManager(
+    path.join(app.getPath('userData'), 'valoridle-jogo'),
+    path.join(app.getPath('home'), 'ValorIdle', 'dados', 'saves'),
+    () => emitState(),
+  );
 
   panels = new PanelManager(
     window,

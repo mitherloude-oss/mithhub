@@ -242,7 +242,6 @@ export const MESSAGES: Readonly<Record<string, readonly [en: string, es: string]
   "Analisar novos": ["Analyze new ones", "Analizar nuevos"],
   "Testa em luta os itens e heróis novos. Nada é trocado no jogo.": ["Tests the new items and heroes in battle. Nothing changes in the game.", "Prueba en combate los objetos y héroes nuevos. Nada cambia en el juego."],
   "Melhor time com o que chegou": ["Best team with the new arrivals", "Mejor equipo con lo que llegó"],
-  "Simulando as lutas. Costuma levar de 20 segundos a 2 minutos.": ["Simulating the battles. It usually takes 20 seconds to 2 minutes.", "Simulando los combates. Suele tardar de 20 segundos a 2 minutos."],
   "{0} item(ns) e herói(s) novos esperando análise.": ["{0} new item(s) and hero(es) waiting for analysis.", "{0} objeto(s) y héroe(s) nuevos esperando análisis."],
   "XP/min no farm": ["XP/min while farming", "XP/min en el farmeo"],
   "Vitória no chefe {0}": ["Win rate on boss {0}", "Victoria contra el jefe {0}"],
@@ -325,7 +324,6 @@ export const MESSAGES: Readonly<Record<string, readonly [en: string, es: string]
   "Comece uma caça para ver a sessão.": ["Start a hunt to see the session.", "Empieza una caza para ver la sesión."],
   "Ver todos os {0} mapas": ["See all {0} maps", "Ver los {0} mapas"],
   "Conta": ["Account", "Cuenta"],
-  "O jogo tem uma versão mais nova que o simulador. Atualize a ferramenta de análise antes de confiar no resultado.": ["The game is newer than the simulator. Update the analysis tool before trusting the result.", "El juego es más nuevo que el simulador. Actualiza la herramienta de análisis antes de confiar en el resultado."],
   "Melhor mapa": ["Best map", "Mejor mapa"],
   "Mapa atual e os melhores de cada conta": ["Current map and the best ones for each account", "Mapa actual y los mejores de cada cuenta"],
   "Auto XP ligado": ["Auto XP on", "Auto XP activado"],
@@ -780,4 +778,5 @@ export const MESSAGES: Readonly<Record<string, readonly [en: string, es: string]
   "Desfeito: o time voltou a ser como era.": ["Undone: the team is back to how it was.", "Deshecho: el equipo volvió a ser como era."],
   "Aplicar trocas no jogo": ["Apply swaps in the game", "Aplicar cambios en el juego"],
   "Desfazer": ["Undo", "Deshacer"],
+  "Simulando as lutas. Costuma levar de 20 segundos a 2 minutos; em PC com poucos núcleos, até 15.": ["Simulating the battles. It usually takes 20 seconds to 2 minutes; on a PC with few cores, up to 15.", "Simulando los combates. Suele tardar de 20 segundos a 2 minutos; en una PC con pocos núcleos, hasta 15."],
 };

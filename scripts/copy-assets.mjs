@@ -24,9 +24,9 @@ for (const filename of STATIC_ASSETS) {
   }
 }
 
-fs.cpSync(path.join(rendererSrcDir, 'covers'), path.join(rendererDistDir, 'covers'), {
-  recursive: true,
-});
+for (const folder of ['covers', 'logos']) {
+  fs.cpSync(path.join(rendererSrcDir, folder), path.join(rendererDistDir, folder), { recursive: true });
+}
 
 for (const icon of ['icon.png', 'tray.png']) {
   const iconSrc = path.join(rootDir, 'build', icon);
@@ -34,3 +34,6 @@ for (const icon of ['icon.png', 'tray.png']) {
     fs.copyFileSync(iconSrc, path.join(assetsDistDir, icon));
   }
 }
+
+// Plain scripts that run inside the isolated ValorIdle page.
+fs.cpSync(path.join(rootDir, 'src', 'sim'), path.join(rootDir, 'dist', 'sim'), { recursive: true });

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { summarizeValorSave, parseValorStages } from '../shared/valoridle';
-import { valorContext, valorStageName, type ValorMarketRow } from '../shared/valoridle-export';
+import { parseValorBuild, summarizeValorSave, parseValorStages } from '../shared/valoridle';
+import { valorContext, valorStageName, type ValorMarketRow, useValorData, valorDataBuild } from '../shared/valoridle-export';
+import { VALOR_DATA } from '../shared/valoridle-data';
 import { parseValorSetup, setupOfSave, valorActions } from '../shared/valoridle-swaps';
 
 const save = {
@@ -82,5 +83,20 @@ describe('valoridle swaps', () => {
     assert.equal(valorActions(JSON.stringify({ ...save, items: save.items.slice(0, 1) }), setup), null);
     assert.equal(valorActions(JSON.stringify({ ...save, heroes: save.heroes.slice(0, 2) }), setup), null);
     assert.equal(parseValorSetup('{}'), null);
+  });
+
+  it('takes the game code only from the game site', () => {
+    const page = (url: string): string => `SITE_BUILD = "bfd29042f0"; var M = [{"n":"a","u":"${url}"},{"n":"b","u":"b.js","l":1}];`;
+    assert.deepEqual(parseValorBuild(page('js/a.js')), { build: 'bfd29042f0', urls: ['https://valoridle.com.br/js/a.js'] });
+    assert.equal(parseValorBuild(page('https://outro.site/a.js')), null);
+    assert.equal(parseValorBuild('<html></html>'), null);
+  });
+
+  it('takes the list of a newer game version, and refuses a broken one', () => {
+    assert.equal(useValorData('{"build":"x","agents":[]}'), false);
+    assert.equal(valorDataBuild(), VALOR_DATA.build);
+    assert.equal(useValorData(JSON.stringify({ ...VALOR_DATA, build: 'nova' })), true);
+    assert.equal(valorDataBuild(), 'nova');
+    assert.equal(useValorData(JSON.stringify(VALOR_DATA)), true);
   });
 });

@@ -1,0 +1,107 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { session, WebContentsView } from 'electron';
+import { parseValorBuild, VALOR_SITE } from '../shared/valoridle';
+
+const SOURCES = ['boot.js', 'motor.js', 'sim.js', 'trab.js', 'triagem.js', 'fases.js', 'mercado-tela.js', 'dados.js'];
+const DOWNLOAD_TIMEOUT_MS = 60_000;
+const MAX_FILE_CHARS = 8_000_000;
+
+export interface ValorGameCode {
+  build: string;
+  arquivos: string[];
+}
+
+async function download(url: string): Promise<string> {
+  const response = await fetch(url, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
+  if (!response.ok) throw new Error(`${response.status} ${url}`);
+  const text = await response.text();
+  if (text.length > MAX_FILE_CHARS) throw new Error(`too big: ${url}`);
+  return text;
+}
+
+/** The public code of the build on air, kept on this PC; offline, the last one that worked. */
+export async function loadValorGame(folder: string): Promise<ValorGameCode> {
+  const file = path.join(folder, 'jogo.json');
+  let kept: ValorGameCode | null = null;
+  try {
+    kept = JSON.parse(await fs.promises.readFile(file, 'utf8')) as ValorGameCode;
+  } catch {
+    // First time on this PC.
+  }
+  try {
+    const live = parseValorBuild(await download(VALOR_SITE));
+    if (!live) throw new Error('build not found');
+    if (kept?.build === live.build) return kept;
+    const game = { build: live.build, arquivos: await Promise.all(live.urls.map(download)) };
+    await fs.promises.mkdir(folder, { recursive: true });
+    await fs.promises.writeFile(`${file}.tmp`, JSON.stringify(game), 'utf8');
+    await fs.promises.rename(`${file}.tmp`, file);
+    return game;
+  } catch (error) {
+    if (kept) return kept;
+    throw error;
+  }
+}
+
+export interface ValorLabJob {
+  entry: 'triagem.js' | 'fases.js' | 'dados.js';
+  args: string[];
+  files: Record<string, string>;
+}
+
+const running = new Set<WebContentsView>();
+
+/**
+ * Fights with the game's own code in a page of its own: sandboxed by the system, without Node, files,
+ * logins or network. Only the text of the result comes out.
+ */
+export function startValorLab(game: ValorGameCode, job: ValorLabJob, timeoutMs: number): { result: Promise<string>; stop: () => void } {
+  const ses = session.fromPartition('valor-lab');
+  ses.enableNetworkEmulation({ offline: true });
+  ses.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !/^(about|blob):/.test(details.url) }));
+  ses.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  const view = new WebContentsView({ webPreferences: { session: ses, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
+  const contents = view.webContents;
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  contents.on('will-navigate', (event) => event.preventDefault());
+  // Nothing else holds the view: without this, a long analysis loses its page to the garbage collector.
+  running.add(view);
+  const stop = (): void => {
+    running.delete(view);
+    if (!contents.isDestroyed()) contents.close();
+  };
+  const run = async (): Promise<string> => {
+    const folder = path.join(__dirname, '..', 'sim');
+    const sources = Object.fromEntries(await Promise.all(SOURCES.map(async (name) => [name, await fs.promises.readFile(path.join(folder, name), 'utf8')] as const)));
+    await contents.loadURL('about:blank');
+    try {
+      // The games keep priority: the analysis only uses what is left of the CPU.
+      os.setPriority(contents.getOSProcessId(), os.constants.priority.PRIORITY_BELOW_NORMAL);
+    } catch {
+      // Not allowed on this system; it still runs.
+    }
+    const setup = { ...job, args: [...job.args, '--saida', 'output'], sources, game, cores: os.cpus().length };
+    const output: unknown = await contents.executeJavaScript(`new Promise((resolve, reject) => {
+      const setup = ${JSON.stringify(setup)};
+      const worker = new Worker(URL.createObjectURL(new Blob([setup.sources['boot.js']])));
+      let problem = '';
+      worker.onerror = (event) => reject(new Error(event.message));
+      worker.onmessage = ({ data }) => {
+        if (data.problem) problem = data.problem;
+        else if (data.exit === 0) resolve(data.output);
+        else if ('exit' in data) reject(new Error(problem || 'stopped'));
+      };
+      worker.postMessage(setup);
+    })`);
+    if (typeof output !== 'string') throw new Error('no result');
+    return output;
+  };
+  const ended = new Promise<never>((_resolve, reject) => {
+    contents.once('render-process-gone', () => reject(new Error('renderer gone')));
+    contents.once('destroyed', () => reject(new Error('stopped')));
+    setTimeout(() => reject(new Error('timeout')), timeoutMs).unref();
+  });
+  return { result: Promise.race([run(), ended]).finally(stop), stop };
+}

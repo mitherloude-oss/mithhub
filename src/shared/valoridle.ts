@@ -97,13 +97,9 @@ export interface ValorSwapState {
 }
 
 export interface ValorAnalysisState {
-  /** False when the analysis tool is not on this PC. */
-  available: boolean;
   running: boolean;
   startedAt: number | null;
   error: string | null;
-  /** The game has a newer version than the analysis tool knows. */
-  outdated: boolean;
   kind: ValorAnalysisKind;
   /** Account of the analysis running or shown. */
   profileId: string | null;
@@ -227,4 +223,24 @@ export function parseValorAnalysis(text: string, finishedAt: number, seconds: nu
     steps: lines(raw.passos),
     rejected: lines(raw.fora),
   };
+}
+
+export const VALOR_SITE = 'https://valoridle.com.br/';
+const MAX_GAME_FILES = 200;
+
+/** Reads, from the game's own page, which build is on air and the scripts it is made of. */
+export function parseValorBuild(html: string): { build: string; urls: string[] } | null {
+  const build = /SITE_BUILD = "([0-9a-f]{6,40})"/.exec(html)?.[1];
+  const start = html.indexOf('var M = [');
+  const end = html.indexOf('}]', start);
+  if (!build || start < 0 || end < 0) return null;
+  try {
+    const list: unknown = JSON.parse(html.slice(start + 8, end + 2));
+    if (!Array.isArray(list)) return null;
+    const urls = list.filter((file: { l?: unknown }) => !file.l).map((file: { u?: unknown }) => new URL(String(file.u), VALOR_SITE));
+    if (urls.length === 0 || urls.length > MAX_GAME_FILES || urls.some((url) => url.origin !== new URL(VALOR_SITE).origin)) return null;
+    return { build, urls: urls.map(String) };
+  } catch {
+    return null;
+  }
 }

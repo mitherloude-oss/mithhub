@@ -30,7 +30,8 @@ Hub de jogos idle e lives para Windows, feito em Electron 45 + TypeScript. Quem 
 
 ## ValorIdle
 - O hub lê o save que o jogo guarda no navegador e os anúncios desenhados no Mercado.
-- `src/shared/valoridle-data.ts` é gerado. A simulação de lutas usa uma ferramenta à parte, que não vai neste repositório; sem ela, o app mostra só "Melhor fase para XP" (medida pelo jogo) e "Copiar para a IA".
+- `src/shared/valoridle-data.ts` é gerado a partir do código do jogo.
+- `src/sim` simula as lutas. `src/main/valor-lab.ts` baixa o código público do jogo no PC da pessoa e roda tudo numa página isolada, sem Node, arquivos nem internet. Mantenha esse isolamento. O código do jogo não vai neste repositório.
 
 ## Créditos
 Versão modificada do [Idle Multi-Viewer](https://github.com/muinoscaio/idle-multi-viewer), de Caio Muinos, licença MIT. Mantenha o arquivo LICENSE.

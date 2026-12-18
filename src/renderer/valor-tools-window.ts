@@ -30,11 +30,6 @@ export function valorToolName(tool: ValorTool): string {
   }
 }
 
-/** Without the analysis tool on this PC, what is left is what the game itself measured and the text for an AI. */
-export function valorToolsFor(available: boolean): ValorTool[] {
-  return VALOR_TOOLS.filter((tool) => available || tool === 'stages' || tool === 'copy');
-}
-
 /** ValorIdle's panel beside the game: one tool at a time, always about one account. */
 export class ValorToolsWindow {
   private readonly root = h('aside', 'bm-side hidden');
@@ -124,7 +119,6 @@ export class ValorToolsWindow {
 
     const mine = this.tool !== 'copy' && analysis.profileId === pid && analysis.kind === this.tool;
     const busy = analysis.running || analysis.swaps.status === 'running';
-    this.action.hidden = this.tool === 'stages' && !analysis.available;
     this.action.disabled = !save || (this.tool !== 'copy' && busy);
     this.action.textContent = this.tool === 'copy' ? L`Copiar tudo` : busy ? L`Analisando…` : this.tool === 'stages' ? L`Simular as fases` : L`Analisar`;
     patch(this.body, [this.tool, pid, mine ? analysis : busy, save?.stages, this.copied, Boolean(save), language], () => this.result(save, analysis, mine, busy));
@@ -189,8 +183,7 @@ export class ValorToolsWindow {
   private result(save: ValorIdleSummary | undefined, analysis: ValorAnalysisState, mine: boolean, busy: boolean): Array<HTMLElement | null> {
     if (this.tool === 'copy') return this.copied.split('\n').filter(Boolean).map((line, i) => h('p', i === 0 ? 'vt-strong' : '', line));
     const out: Array<HTMLElement | null> = [];
-    if (analysis.outdated && analysis.available) out.push(h('p', 'sv-text--warn', L`O jogo tem uma versão mais nova que o simulador. Atualize a ferramenta de análise antes de confiar no resultado.`));
-    if (mine && analysis.running) out.push(h('p', 'sv-dim', L`Simulando as lutas. Costuma levar de 20 segundos a 2 minutos.`));
+    if (mine && analysis.running) out.push(h('p', 'sv-dim', L`Simulando as lutas. Costuma levar de 20 segundos a 2 minutos; em PC com poucos núcleos, até 15.`));
     else if (busy && !mine) out.push(h('p', 'sv-dim', L`Outra análise está rodando. Espere ela terminar.`));
     if (mine && analysis.error) out.push(h('p', 'sv-text--warn', analysis.error));
     const fact = (label: string, value: string): HTMLElement => h('div', 'vt-row', h('span', '', label), h('span', 'sv-num', value));

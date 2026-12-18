@@ -1,4 +1,4 @@
-import { VALOR_DATA as D } from './valoridle-data';
+import { VALOR_DATA, type ValorData } from './valoridle-data';
 
 /** One listing read from the game's Market screen. The seller is never read. */
 export interface ValorMarketRow {
@@ -63,6 +63,27 @@ export function readValorMarket(root: ParentNode): ValorMarketRow[] {
         mine: card.classList.contains('mine'),
       };
     });
+}
+
+/** Names and texts of the game in use: the ones that came with the app, or newer ones read from the game. */
+let D: ValorData = VALOR_DATA;
+
+export const valorDataBuild = (): string => D.build;
+
+/** Takes a list read from a newer game version; false, and nothing changes, when it is not complete. */
+export function useValorData(text: string): boolean {
+  try {
+    const data = JSON.parse(text) as ValorData;
+    const same = (Object.keys(VALOR_DATA) as Array<keyof ValorData>).every((key) => {
+      const [now, then] = [data[key], VALOR_DATA[key]];
+      return typeof now === typeof then && Array.isArray(now) === Array.isArray(then) && Object.keys(now).length > 0;
+    });
+    if (!same || !data.agents.every((hero) => typeof hero.name === 'string' && Array.isArray(hero.abilities))) return false;
+    D = data;
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function valorStageName(stage: number): string {

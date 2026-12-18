@@ -29,7 +29,7 @@ import { SimpleView } from './simple-view.js';
 import { EconomyPanel } from './economy-panel.js';
 import { confirmRenamed, openRenameField } from './profile-rename.js';
 import { autoXpAccounts, BestMapWindow } from './best-map-window.js';
-import { VALOR_TOOLS, valorToolName, valorToolsFor, ValorToolsWindow } from './valor-tools-window.js';
+import { VALOR_TOOLS, valorToolName, ValorToolsWindow } from './valor-tools-window.js';
 import { AddGameWindow } from './add-game-window.js';
 import { HomeView } from './home-view.js';
 import { livesPageShown, LivesView } from './lives-view.js';
@@ -584,13 +584,13 @@ class IdleViewerController {
   private renderGameTools(state: ViewerStateSnapshot): void {
     const game = state.activeSection === 'games' ? findActiveGame(state) : undefined;
     const poke = game?.id === 'pokeidle';
-    const valor = game?.id === 'valoridle' ? valorToolsFor(state.valorIdle.analysis.available) : [];
-    getRequiredElement('game-tools').classList.toggle('hidden', !poke && valor.length === 0);
+    const valor = game?.id === 'valoridle';
+    getRequiredElement('game-tools').classList.toggle('hidden', !poke && !valor);
     if (game) getRequiredElement('game-tools-title').textContent = L`Ferramentas do ${game.name}`;
     this.btnBestMap.classList.toggle('hidden', !poke);
     this.btnBestMap.classList.toggle('active', poke && this.bestMap.isOpen);
     for (const { tool, btn } of this.valorToolBtns) {
-      btn.classList.toggle('hidden', !valor.includes(tool));
+      btn.classList.toggle('hidden', !valor);
       btn.classList.toggle('active', this.valorTools.isShowing(tool));
       btn.textContent = valorToolName(tool);
     }
@@ -2370,6 +2370,26 @@ class IdleViewerController {
     this.runAction(this.api.switchGame(gameId, profileId));
   }
 
+  /** The game's own logo; a game added by link, or one without a logo here, gets its first letter. */
+  private gameLogo(game: GameConfig): HTMLElement {
+    const letter = document.createElement('span');
+    letter.className = 'game-tab-logo';
+    letter.setAttribute('aria-hidden', 'true');
+    letter.textContent = game.name.trim().charAt(0).toLocaleUpperCase();
+    if (/^[a-z0-9]+$/.test(game.id)) {
+      const img = document.createElement('img');
+      img.alt = '';
+      img.draggable = false;
+      img.addEventListener('load', () => {
+        letter.textContent = '';
+        letter.classList.add('has-image');
+        letter.append(img);
+      });
+      img.src = `./logos/${game.id}.webp`;
+    }
+    return letter;
+  }
+
   /** An account row holds two buttons: open the account, and rename it (pencil or F2). */
   private createAccountTab(state: ViewerStateSnapshot, game: GameConfig, profileId: ProfileId, gameActive: boolean): HTMLElement {
     const row = document.createElement('div');
@@ -2489,7 +2509,7 @@ class IdleViewerController {
         endSlot.appendChild(closeBtn);
       }
 
-      tab.append(name, endSlot);
+      tab.append(this.gameLogo(game), name, endSlot);
 
       tab.addEventListener('click', () => {
         this.openGame(game.id, null);
