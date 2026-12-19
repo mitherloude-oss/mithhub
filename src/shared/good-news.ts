@@ -17,7 +17,7 @@ export interface GoodNews {
 export interface GoodNewsInput {
   pokeidle: Record<string, PokeIdleProfileSummary>;
   valoridle: Record<string, ValorIdleSummary>;
-  analyses: Record<string, Pick<ValorAnalysisState, 'timing' | 'error' | 'kind'>>;
+  analyses: Record<string, Pick<ValorAnalysisState, 'timing' | 'error' | 'kind' | 'status'>>;
 }
 
 /** What was seen in the last check, to tell what is new. */
@@ -26,6 +26,8 @@ export interface GoodNewsMemory {
   finished: Record<string, number>;
   toCollect: Record<string, number>;
   stuck: Record<string, number>;
+  /** Accounts done while others still ran: told together when the last one ends. */
+  done?: Array<{ profileId: string; kind: ValorAnalysisKind; from: number; to: number }>;
 }
 
 export const goodNewsOn = (config: GoodNewsConfig | undefined, kind: GoodNewsKind): boolean => config?.[kind] !== false;
@@ -66,6 +68,8 @@ export function goodNews(before: GoodNewsMemory | null, input: GoodNewsInput): {
     // A new session starts from zero: that is not a capture.
     if (was !== undefined && caught > was) add('shiny', 'pokeidle', profileId, caught - was > 1 ? L`${caught - was} shinies capturados! ${caught} nesta sessão.` : L`Shiny capturado! ${caught} nesta sessão.`);
   }
+  // One notification when the whole round ends, not one per account.
+  const done = [...(before?.done ?? [])];
   for (const [profileId, analysis] of Object.entries(input.analyses)) {
     let last = 0;
     let lastKind: ValorAnalysisKind | null = null;
@@ -75,10 +79,16 @@ export function goodNews(before: GoodNewsMemory | null, input: GoodNewsInput): {
     memory.finished[profileId] = last;
     const time = lastKind && analysis.timing[lastKind];
     // An analysis that failed already shows its error on the screen.
-    if (time && lastKind && last > (before?.finished[profileId] ?? 0) && !(analysis.kind === lastKind && analysis.error)) {
-      add('analysis', 'valoridle', profileId, L`${analysisName(lastKind)} em ${minutes(last - (time.startedAt ?? time.queuedAt))}.`);
+    if (before && time && lastKind && last > (before.finished[profileId] ?? 0) && !(analysis.kind === lastKind && analysis.error)) {
+      done.push({ profileId, kind: lastKind, from: time.queuedAt, to: last });
     }
   }
+  const running = Object.values(input.analyses).some((analysis) => analysis.status !== 'idle');
+  if (done.length > 0 && !running) {
+    const spent = Math.max(...done.map((one) => one.to)) - Math.min(...done.map((one) => one.from));
+    const last = done[done.length - 1];
+    add('analysis', 'valoridle', last.profileId, done.length > 1 ? L`Análises prontas em ${done.length} contas, em ${minutes(spent)}.` : L`${analysisName(last.kind)} em ${minutes(spent)}.`);
+  } else if (done.length > 0) memory.done = done;
   for (const [profileId, save] of Object.entries(input.valoridle)) {
     const collect = save.toCollect ?? 0;
     memory.toCollect[profileId] = collect;

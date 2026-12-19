@@ -9,7 +9,7 @@ const valor = (frontier: number, stuck: number | null, toCollect = 0): ValorIdle
 const input = (shinies: number, frontier: number, stuck: number | null, toCollect: number, finishedAt: number | null): GoodNewsInput => ({
   pokeidle: { p: poke(shinies) },
   valoridle: { v: valor(frontier, stuck, toCollect) },
-  analyses: { v: { kind: 'new', error: null, timing: { new: { queuedAt: 0, startedAt: 1_000, finishedAt } } } },
+  analyses: { v: { kind: 'new', error: null, status: 'idle', timing: { new: { queuedAt: 0, startedAt: 1_000, finishedAt } } } },
 });
 
 describe('good news', () => {
@@ -20,10 +20,26 @@ describe('good news', () => {
     assert.deepEqual(second.news.map((one) => one.kind), ['shiny', 'sale']);
     const third = goodNews(second.memory, input(3, 199, null, 1, 200_000));
     assert.deepEqual(third.news.map((one) => one.kind), ['analysis']);
-    assert.match(third.news[0].message, /3 min 19 s/);
+    assert.match(third.news[0].message, /3 min 20 s/);
     const fourth = goodNews(third.memory, input(0, 201, null, 0, 200_000));
     assert.deepEqual(fourth.news.map((one) => [one.kind, one.message.includes('199')]), [['boss', true]]);
     assert.deepEqual(goodNews(fourth.memory, input(0, 202, null, 0, 200_000)).news, []);
+  });
+
+  it('tells the analyses once, when the last account ends', () => {
+    const state = (a: number | null, b: number | null, running: boolean): GoodNewsInput => ({
+      pokeidle: {},
+      valoridle: {},
+      analyses: {
+        a: { kind: 'new', error: null, status: 'idle', timing: { new: { queuedAt: 0, startedAt: 0, finishedAt: a } } },
+        b: { kind: 'new', error: null, status: running ? 'running' : 'idle', timing: { new: { queuedAt: 0, startedAt: 0, finishedAt: b } } },
+      },
+    });
+    const first = goodNews(null, state(null, null, true));
+    const second = goodNews(first.memory, state(60_000, null, true));
+    assert.deepEqual(second.news, []);
+    const third = goodNews(second.memory, state(60_000, 120_000, false));
+    assert.deepEqual(third.news.map((one) => one.message), ['Análises prontas em 2 contas, em 2 min 0 s.']);
   });
 
   it('starts every kind on', () => {

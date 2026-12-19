@@ -444,4 +444,5 @@ export const MESSAGES: Readonly<Record<string, readonly [en: string, es: string]
   "{0} em {1}.": ["{0} in {1}.", "{0} en {1}."],
   "Novidade no Mercado: {0} para receber (venda feita ou lance coberto).": ["News in the Market: {0} to collect (a sale, or a bid someone passed).", "Novedad en el Mercado: {0} para recibir (venta hecha o puja superada)."],
   "Passou do chefe {0}! Agora está na fase {1}.": ["Beat boss {0}! Now at stage {1}.", "¡Pasó del jefe {0}! Ahora está en la fase {1}."],
+  "Análises prontas em {0} contas, em {1}.": ["Analyses done in {0} accounts, in {1}.", "Análisis listos en {0} cuentas, en {1}."],
 };
