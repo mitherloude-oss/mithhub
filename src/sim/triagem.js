@@ -14,10 +14,9 @@ const CHEIO = args.includes('--cheio'), ESFORCO = +opt('esforco', 1), RF = +opt(
 const SLOTN = { arma: 'Arma', habilidade: 'Capacete', mouse: 'Peitoral', mousepad: 'Calça', teclado: 'Bota', idolo: 'Acessório' };
 const RAR = ['Comum', 'Incomum', 'Raro', 'Épico', 'Lendário', 'Mítico', 'Supremo'];
 // Cortes tirados do histórico (59 análises, 166 trocas aceitas até 17/12). --sem-cortes desliga todos, para auditar.
-//  Herói entra na vaga da própria função (cura e amplificador valem como uma). EXCEÇÃO: Mítico+ e personagem sem
-//     histórico testam todas as vagas, porque a Karen Suprema empatou no lugar do Aeron (lição 26).
+//  Herói luta em TODAS as vagas. Até 19/12 entrava só na da própria função, e um time sem tanque nunca testava um: o Brax
+//     no lugar do Elyon levou o chefe 259 de 45% para 95%.
 const CORTES = !args.includes('--sem-cortes');
-const COM_HISTORICO = new Set(['Isa', 'Mirelle', 'Raga', 'Rey', 'Aeron', 'Brax', 'Kael', 'Thorum', 'Elyon', 'Seraphine', 'Corrupt', 'Karen', 'Koda', 'Naja']);
 // PC ocupado luta devagar: passado este tempo, a busca para de procurar mais e fica com o melhor que já confirmou.
 const LIMITE = +opt('minutos', 8) * 60000, haTempo = () => Date.now() - T0 < LIMITE;
 const seg = () => `${((Date.now() - T0) / 1000).toFixed(0)}s, ${lutas} lutas`;
@@ -111,10 +110,9 @@ function comPeca(st, p, iid) {
 // duplas: só estas (vaga > habilidades) em vez de todas; a melhor dupla é do personagem, não da cópia.
 function opcoesHeroi(st, ids, duplas) {
   const out = [];
-  const cabe = (hid, sai) => !CORTES || H.get(hid).r >= 5 || !COM_HISTORICO.has(AG[H.get(hid).a].n) || AG[H.get(hid).a].fn === AG[H.get(sai).a].fn;
   for (const hid of ids) { const a = H.get(hid).a, n = AG[a].ab.length; if (st.party.includes(hid)) continue;
     const igual = st.party.find(p => H.get(p).a === a); // a equipe só aceita um de cada personagem
-    for (const sai of igual ? [igual] : st.party.filter(p => cabe(hid, p))) for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) { if (i === j || (CORTES && !duplas && i > j) || (duplas && !duplas.has(a + '>' + sai + '>' + i + j))) continue;
+    for (const sai of igual ? [igual] : st.party) for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) { if (i === j || (CORTES && !duplas && i > j) || (duplas && !duplas.has(a + '>' + sai + '>' + i + j))) continue;
       const z = clone(st); z.party[z.party.indexOf(sai)] = hid; z.heroes[hid] = { ab: [i, j], eq: z.heroes[sai].eq, pt: z.heroes[sai].pt }; delete z.heroes[sai];
       z.saiu = z.saiu.filter(x => x !== hid).concat(sai);
       out.push(novo(z, `${nomeH(hid)} no lugar de ${nomeH(sai)}, com ${AG[a].ab[i]} + ${AG[a].ab[j]}`, { hid, dupla: a + '>' + sai + '>' + i + j })); } }
@@ -171,10 +169,11 @@ confirmar.n = 0;
     const r = await Promise.all(fs9.map(async f => xpm(await lutar(s0, f, 0, 6, 5)) * g.ev(`typeof xpFrontMul==='function'?xpFrontMul(${f},${mx}):1`))); FARM = fs9[r.indexOf(Math.max(...r))]; }
   // O chefe que separa um time do outro é o primeiro que o time ainda não vence sempre. Com todos a 100% (ou a 0% de dano)
   // toda troca parecia empate: metade das contas era analisada só pelo farm.
+  // Vai até 120 fases acima e pede menos de 70% de vitória: perto de 100% não sobra espaço para a troca boa aparecer (Brax, 19/12).
   const pedido = PUSH;
   const acharParede = async () => {
-    if (!pedido) { const bs = [-40, -30, -20, -10, 0, 10, 20, 30, 40].map(d => base9(mx + d - 1)).filter(x => x > 0), s = setup(atual.st);
-      const r = await Promise.all(bs.map(f => lutar(s, f, 0, 16, 5))); let k = r.findIndex(v => med(v.map(x => x.win)) < .9); if (k < 0) k = bs.length - 1;
+    if (!pedido) { const bs = Array.from({ length: 17 }, (_, i) => -40 + i * 10).map(d => base9(mx + d - 1)).filter(x => x > 0), s = setup(atual.st);
+      const r = await Promise.all(bs.map(f => lutar(s, f, 0, 16, 5))); let k = r.findIndex(v => med(v.map(x => x.win)) < .7); if (k < 0) k = bs.length - 1;
       if (k > 0 && med(r[k].map(x => 1 - (x.bf || 0))) < .1) k--; // nem arranha: o anterior ainda diz mais
       PUSH = bs[k]; }
     if (PUSH2 !== PUSH + 10) { PUSH2 = PUSH + 10; atual.L = {}; console.log(`  chefes ${PUSH} e ${PUSH2} (${seg()})`); }

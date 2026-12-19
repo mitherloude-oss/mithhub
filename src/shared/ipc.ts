@@ -18,6 +18,7 @@ import type { GameLinkInfo } from './game-link';
 import type { AutoHuntEntry } from './pokeidle-autohunt';
 import type { BestHuntReport } from './pokeidle-hunts';
 import type { UpdateSnapshot } from './updater';
+import type { ValorPetGoal } from './valoridle';
 import type { ValorMarketFilters } from './valor-market';
 import type { ValorAnalysisKind } from './valoridle';
 import type { ValorPlan, ValorPlanRequest, ValorRefineTarget } from './valoridle-actions';
@@ -79,6 +80,7 @@ export const IPC_CHANNELS = {
   valorStopJob: 'idle-viewer:valor-stop-job',
   setValorFarm: 'idle-viewer:set-valor-farm',
   valorFarmNow: 'idle-viewer:valor-farm-now',
+  valorPets: 'idle-viewer:valor-pets',
   setValorMarket: 'idle-viewer:set-valor-market',
   valorListing: 'idle-viewer:valor-listing',
   hideToTray: 'idle-viewer:hide-to-tray',
@@ -221,6 +223,7 @@ export interface IdleViewerApi {
   valorStopJob(profileId: ProfileId): Promise<ViewerStateSnapshot>;
   setValorFarm(profileId: ProfileId, enabled: boolean): Promise<ViewerStateSnapshot>;
   valorFarmNow(profileId: ProfileId): Promise<ViewerStateSnapshot>;
+  valorPets(profileId: ProfileId, goal: ValorPetGoal): Promise<ViewerStateSnapshot>;
   setValorMarket(filters: ValorMarketFilters): Promise<ViewerStateSnapshot>;
   /** Shows a listing of the last Market analysis in the game: 'gone' when it was sold or expired. */
   valorListing(profileId: ProfileId, listing: string): Promise<'found' | 'gone' | 'unseen'>;

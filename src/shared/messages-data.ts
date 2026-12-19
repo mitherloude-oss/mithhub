@@ -432,4 +432,5 @@ export const MESSAGES: Readonly<Record<string, readonly [en: string, es: string]
   "O jogo parou de responder: recarregue a conta e tente de novo.": ["The game stopped answering: reload the account and try again.", "El juego dejó de responder: recarga la cuenta e inténtalo de nuevo."],
   "A página passou de 2 GB de memória e deixa o PC lento. Recarregue a conta para liberar.": ["The page passed 2 GB of memory and slows the PC. Reload the account to free it.", "La página pasó de 2 GB de memoria y hace lento el PC. Recarga la cuenta para liberarla."],
   "Não há 4 livres da mesma raridade para combinar.": ["There are not 4 free ones of the same rarity to combine.", "No hay 4 libres de la misma rareza para combinar."],
+  "Esta conta ainda não tem pets.": ["This account has no pets yet.", "Esta cuenta aún no tiene mascotas."],
 };

@@ -18,12 +18,12 @@ const lang = (): string => document.documentElement.lang || 'pt-BR';
 const short = (value: number): string => compactNumber(value, lang());
 const percent = (value: number): string => `${Math.round(value * 100)}%`;
 
-export const VALOR_TOOLS = ['new', 'all', 'stages', 'market', 'copy', ...VALOR_ACTION_TOOLS] as const;
+export const VALOR_TOOLS = ['new', 'all', 'pets', 'stages', 'market', 'copy', ...VALOR_ACTION_TOOLS] as const;
 export type ValorTool = (typeof VALOR_TOOLS)[number];
 
 const isAction = (tool: ValorTool): tool is ValorActionTool => (VALOR_ACTION_TOOLS as readonly string[]).includes(tool);
 
-export const VALOR_TOOL_ICONS: Record<ValorTool, IconName> = { new: 'search', all: 'shield', stages: 'trend', market: 'tag', copy: 'copy', refine: 'edit', fuse: 'plus', farm: 'play' };
+export const VALOR_TOOL_ICONS: Record<ValorTool, IconName> = { new: 'search', all: 'shield', pets: 'people', stages: 'trend', market: 'tag', copy: 'copy', refine: 'edit', fuse: 'plus', farm: 'play' };
 
 export function valorToolName(tool: ValorTool): string {
   if (isAction(tool)) return valorActionName(tool);
@@ -32,6 +32,8 @@ export function valorToolName(tool: ValorTool): string {
       return L`Analisar itens e heróis`;
     case 'all':
       return L`Melhores itens PvE`;
+    case 'pets':
+      return L`Melhores pets`;
     case 'stages':
       return L`Melhor fase para XP`;
     case 'market':
@@ -154,7 +156,7 @@ export class ValorToolsWindow {
     this.intro.textContent = acting && save ? '' : this.introText(save);
     this.actions.root.hidden = !acting || !save;
     this.action.hidden = this.body.hidden = this.swaps.hidden = acting;
-    this.raritiesRow.hidden = acting || this.tool === 'copy' || this.tool === 'stages' || this.tool === 'market';
+    this.raritiesRow.hidden = acting || this.tool === 'copy' || this.tool === 'stages' || this.tool === 'market' || this.tool === 'pets';
     this.market.root.hidden = this.tool !== 'market' || !save;
     if (this.tool === 'market') this.market.update(state);
     this.raritiesText.textContent = L`Testar também as raridades baixas (demora mais)`;
@@ -166,7 +168,7 @@ export class ValorToolsWindow {
     this.action.disabled = !save || (this.tool !== 'copy' && !this.isFree(analysis));
     this.action.textContent = this.tool === 'copy' ? L`Copiar tudo` : analysis?.status === 'queued' ? L`Na fila…` : analysis?.status === 'running' ? L`Analisando…` : this.tool === 'stages' ? L`Simular as fases` : L`Analisar`;
     const copied = this.copied.get(pid) ?? '';
-    patch(this.body, [this.tool, pid, analysis, save?.stages, save?.chestStage, save?.power, save?.stage, save?.advancing, save?.stuck, copied, Boolean(save), language, this.farms(pid), this.farmOff.has(pid), ...(this.tool === 'market' ? [save?.gold, state.valorIdle.readingMarket, [...this.market.seen]] : [])], () => [
+    patch(this.body, [this.tool, pid, this.confirming.has(`${pid}:xp`), this.confirming.has(`${pid}:boss`), analysis, save?.stages, save?.chestStage, save?.power, save?.stage, save?.advancing, save?.stuck, copied, Boolean(save), language, this.farms(pid), this.farmOff.has(pid), ...(this.tool === 'market' ? [save?.gold, state.valorIdle.readingMarket, [...this.market.seen]] : [])], () => [
       ...(this.tool === 'copy' ? copied.split('\n').filter(Boolean).map((line, i) => h('p', i === 0 ? 'vt-strong' : '', line)) : this.result(save, analysis)),
     ]);
     const list = analysis !== null && analysis.status === 'idle' && analysis.resultKind === this.tool && analysis.swaps.total > 0 ? analysis.swaps : null;
@@ -258,6 +260,7 @@ export class ValorToolsWindow {
     if (analysis.kind === tool && analysis.status === 'queued') return L`na fila`;
     if (analysis.kind === tool && analysis.status === 'running') return L`analisando`;
     if (analysis.kind === tool && analysis.error) return analysis.error;
+    if (tool === 'pets') return L`pronto · toque na conta para ver`;
     if (tool === 'stages') return analysis.stages?.chest ? L`pronto · fica na fase ${analysis.stages.chest.stage}, ${short(analysis.stages.chest.xpPerMinute)}/min` : L`pronto · nenhum chefe com baú que o time vença`;
     const { result, swaps } = analysis;
     if (!result) return '';
@@ -267,6 +270,42 @@ export class ValorToolsWindow {
     if (swaps.status === 'partial') return [L`faltaram ${swaps.left} de ${swaps.total}`, swaps.error].filter(Boolean).join(' · ');
     if (result.steps.length === 0) return tool === 'market' ? L`pronto · nada para comprar` : L`pronto · nenhuma troca`;
     return L`pronto · ${result.steps.length} mudanças · XP ${short(result.before.farm)} → ${short(result.after.farm)}/min · chefe ${result.bossStage}: ${percent(result.before.boss)} → ${percent(result.after.boss)}`;
+  }
+
+  private petsResult(analysis: ValorAnalysisState | null): HTMLElement[] {
+    const pid = this.profileId;
+    const pets = analysis?.pets;
+    if (!pid || !pets) return [];
+    const { swaps } = analysis;
+    const busy = !this.isFree(analysis);
+    const goals = [['xp', L`Para ganhar XP`], ['boss', L`Para passar de fase`]] as const;
+    return goals.flatMap(([goal, title]) => {
+      const { stage, before, after, rows } = pets[goal];
+      const changes = rows.some((row) => row.changes);
+      const key = `${pid}:${goal}`;
+      const done = pets.applied === goal && swaps.status === 'done';
+      const status =
+        pets.applied !== goal ? '' : swaps.status === 'queued' ? L`As trocas desta conta estão na fila.` : swaps.status === 'running' ? L`Aplicando no jogo: faltam ${swaps.left} de ${swaps.total}. Não mexa no jogo agora.` : done ? L`Pronto: o jogo confirmou todas as trocas.` : swaps.status === 'undone' ? L`Desfeito: o time voltou a ser como era.` : (swaps.error ?? '');
+      const gain = goal === 'xp' ? L`XP/min: ${short(before.xp)} → ${short(after.xp)}` : L`Vitórias: ${percent(before.wins)} → ${percent(after.wins)} · vida tirada do chefe: ${percent(before.damage)} → ${percent(after.damage)}`;
+      return [
+        h('h3', '', title),
+        h('p', 'bm-note', L`Testado em ${stage}.`),
+        ...(changes ? [h('p', 'vt-strong', gain)] : [h('p', '', L`Os pets de hoje já são os melhores: nenhuma troca rende 1% ou mais.`)]),
+        ...rows.map((row) => h('p', row.changes ? '' : 'sv-dim', h('strong', '', `${row.hero}: `), row.to || L`sem pet`, row.changes ? L` (hoje: ${row.from || L`sem pet`})` : '')),
+        ...(status ? [h('p', swaps.status === 'partial' ? 'sv-text--warn' : 'vt-strong', status)] : []),
+        ...(this.confirming.has(key) && !busy
+          ? this.riskQuestion(key, '', () => this.runFor(pid, this.api.valorPets(pid, goal)))
+          : [
+              h(
+                'div',
+                'vt-buttons',
+                // Asked again after the other goal was put on: "no change" was measured against the pets of before.
+                (changes || (pets.applied !== null && pets.applied !== goal)) && !busy && !done ? this.button(L`Usar estes pets`, 'btn-primary', () => this.setConfirming(key, true)) : null,
+                pets.applied === goal && swaps.canUndo && !busy ? this.button(L`Desfazer`, 'btn-secondary', () => this.runFor(pid, this.api.valorApply([pid], true, 'all'))) : null,
+              ),
+            ]),
+      ];
+    });
   }
 
   private goTo(stage: number | null): void {
@@ -371,6 +410,8 @@ export class ValorToolsWindow {
         return L`Testa em luta todos os heróis fora do time, os ${save.newItems} itens novos e as peças livres do nível das que o time usa.`;
       case 'all':
         return L`Testa em luta tudo que está na mochila, não só o que é novo. Compara vitórias e XP, não o Poder.`;
+      case 'pets':
+        return L`Luta com cada pet em cada herói do time de hoje e mostra quem fica com qual, para ganhar XP e para passar de fase. Bônus de EXP, ouro e movimento valem para o time todo, mas só o maior conta.`;
       case 'stages':
         return L`O chefe com baú onde o seu time ganha mais XP por minuto.`;
       case 'market':
@@ -392,6 +433,7 @@ export class ValorToolsWindow {
       if (analysis.status === 'running') out.push(h('p', 'sv-dim', L`Simulando as lutas. Costuma levar de 1 a 4 minutos; em PC com poucos núcleos, até 20.`));
       if (analysis.error) out.push(h('p', 'sv-text--warn', analysis.error));
     }
+    if (this.tool === 'pets') return [...out, ...this.petsResult(analysis)];
     if (this.tool === 'stages') return [...out, ...this.stagesResult(save, analysis)];
     if (!analysis?.result || analysis.resultKind !== this.tool) return out;
     return [...out, ...this.teamResult(analysis.result, save, analysis)];

@@ -6,9 +6,9 @@ function abrir(savePath) {
   const g = M.carregar(savePath);
   g.ev(`globalThis.__base = JSON.stringify(S);
   globalThis.__reset = function(){ S = JSON.parse(__base); rebuildMaps(); };
-  // aplica um setup: {party:[ids], heroes:{id:{ab:[i,j], eq:{slot:itemId|0}}}, pets:{heroId:petKey}}
+  // aplica um setup: {party:[ids], heroes:{id:{ab:[i,j], eq:{slot:itemId|0}}}, pets:{chave:pet de teste}}
   globalThis.__aplica = function(st){
-    __reset();
+    __reset(); globalThis.__eq = st && st.equipe ? {xpGain:1,goldGain:1,petXp:1,petGold:1,petMs:1} : undefined;
     if(!st) return;
     if(st.heroes) for(const id in st.heroes){
       const h = heroMap.get(+id), d = st.heroes[id];
@@ -23,12 +23,16 @@ function abrir(savePath) {
       }
       if(d.pt !== undefined) h.pt = d.pt;
     }
+    if(st.pets){ S.pets = Object.assign({}, S.pets, st.pets); }
     if(st.party) S.party = st.party.slice();
     // só para medir: soma atributo ou efeito numa peça do herói {heroi:{atk:30}} (pesos.js)
     if(st.bonus) for(const id in st.bonus){ const h=heroMap.get(+id); for(const k in st.bonus[id]){ const m=/^(cdr|abilPow|buffDur)$/.test(k), it=itemMap.get(h.eq[m?'habilidade':'arma']); if(!it) continue; const c=m?'md':'st'; it[c]=Object.assign({},it[c]); it[c][k]=(it[c][k]||0)+st.bonus[id][k]; } }
     if(st.rf) for(const id in st.rf){ const it = itemMap.get(+id); if(it) it.rf = st.rf[id]; }
   };
-  globalThis.__fotos = function(ids){ return (ids||S.party).map(id=>tpSnap(heroMap.get(id))); };
+  // Pet de medir (pets.js): um bônus só, no tamanho de um Supremo. O jogo recusa, porque um Supremo de verdade tem mais.
+  if (__ev('typeof petBad')==='function') __ev('petBad=(function(o){return function(p){return p&&p.medir?null:o(p)}})(petBad)');
+  // equipe: conta também EXP, ouro e movimento, que a foto do jogo deixa de fora (pets.js).
+  globalThis.__fotos = function(ids){ return (ids||S.party).map(id=>tpSnap(heroMap.get(id),1,__eq)); };
   globalThis.__luta = function(A, stage, seed){
     const r = campSim(A, seed, stage);
     return r;

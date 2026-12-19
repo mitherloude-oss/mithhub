@@ -20,6 +20,7 @@ import type { GameLinkInfo } from '../shared/game-link';
 import type { AutoHuntEntry } from '../shared/pokeidle-autohunt';
 import type { BestHuntReport } from '../shared/pokeidle-hunts';
 import type { UpdateSnapshot } from '../shared/updater';
+import type { ValorPetGoal } from '../shared/valoridle';
 import type { ValorMarketFilters } from '../shared/valor-market';
 import type { ValorAnalysisKind } from '../shared/valoridle';
 import type { ValorPlan, ValorPlanRequest, ValorRefineTarget } from '../shared/valoridle-actions';
@@ -82,6 +83,7 @@ const IPC_CHANNELS: typeof SharedIpcChannels = {
   valorStopJob: 'idle-viewer:valor-stop-job',
   setValorFarm: 'idle-viewer:set-valor-farm',
   valorFarmNow: 'idle-viewer:valor-farm-now',
+  valorPets: 'idle-viewer:valor-pets',
   setValorMarket: 'idle-viewer:set-valor-market',
   valorListing: 'idle-viewer:valor-listing',
   hideToTray: 'idle-viewer:hide-to-tray',
@@ -323,6 +325,9 @@ const api: IdleViewerApi = {
   },
   valorFarmNow(profileId: ProfileId): Promise<ViewerStateSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.valorFarmNow, profileId);
+  },
+  valorPets(profileId: ProfileId, goal: ValorPetGoal): Promise<ViewerStateSnapshot> {
+    return ipcRenderer.invoke(IPC_CHANNELS.valorPets, profileId, goal);
   },
   setValorMarket(filters: ValorMarketFilters): Promise<ViewerStateSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.setValorMarket, filters);

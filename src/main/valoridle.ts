@@ -13,11 +13,11 @@ import { loadValorGame, startValorLab, type ValorLabJob } from './valor-lab';
 import {
   emptyValorAnalysis,
   parseValorAnalysis,
-  parseValorStages,
+  parseValorPets, parseValorStages,
   simulatedBoss,
   summarizeValorSave,
   type ValorAnalysisKind,
-  type ValorAnalysisState,
+  type ValorAnalysisState, type ValorPetGoal,
   type ValorIdleSnapshot,
   type ValorIdleSummary,
 } from '../shared/valoridle';
@@ -170,7 +170,7 @@ export class ValorIdleManager {
     const free = profileIds.filter((id) => this.stateOf(id).status === 'idle' && !this.isApplying(id));
     if (free.length === 0) throw new Error(profileIds.some((id) => this.isApplying(id)) ? L`Espere as trocas terminarem.` : L`A análise já está rodando.`);
     for (const id of free) {
-      this.change(id, { status: 'queued', startedAt: null, kind, error: null, ...(kind === 'stages' ? { stages: null } : { result: null, resultKind: null, market: null, swaps: { ...IDLE_SWAPS } }) });
+      this.change(id, { status: 'queued', startedAt: null, kind, error: null, ...(kind === 'stages' ? { stages: null } : { result: null, resultKind: null, market: null, pets: null, swaps: { ...IDLE_SWAPS } }) });
       if (kind === 'stages') continue;
       this.wanted.delete(id);
       this.before.delete(id);
@@ -330,16 +330,18 @@ export class ValorIdleManager {
       { gold: summary.gold, dia: page.dia },
     );
     if (kind === 'market' && offers.length === 0) throw new Error(L`Nenhum anúncio com esses filtros. Mude os filtros e tente de novo.`);
+    if (kind === 'pets' && summary.pets === 0) throw new Error(L`Esta conta ainda não tem pets.`);
     await this.keepSave(save);
     const options: Record<ValorAnalysisKind, string[]> = {
       new: [],
       all: ['--itens', 'todos', '--herois', 'todos'],
       market: ['--mercado', 'market'],
       stages: [],
+      pets: [],
     };
     const job: ValorLabJob = {
-      entry: kind === 'stages' ? 'fases.js' : 'triagem.js',
-      args: ['save', ...options[kind], ...(allRarities && kind !== 'stages' ? ['--minr', '0'] : [])],
+      entry: kind === 'stages' ? 'fases.js' : kind === 'pets' ? 'pets.js' : 'triagem.js',
+      args: ['save', ...options[kind], ...(allRarities && kind !== 'stages' && kind !== 'pets' ? ['--minr', '0'] : [])],
       files: { save, market: JSON.stringify(offers) },
     };
     const startedAt = Date.now();
@@ -361,6 +363,12 @@ export class ValorIdleManager {
       const stages = parseValorStages(text);
       if (!stages) throw new Error(L`A análise parou antes do fim.`);
       return { stages, boss: stages.wall && { stage: stages.wall.stage, wins: stages.wall.wins } };
+    }
+    if (kind === 'pets') {
+      const pets = parseValorPets(text, save);
+      if (!pets) throw new Error(L`A análise parou antes do fim.`);
+      this.analyzed.set(profileId, save);
+      return { pets, resultKind: kind, swaps: { ...IDLE_SWAPS } };
     }
     const result = parseValorAnalysis(text, Date.now(), Math.round((Date.now() - startedAt) / 1000), save);
     if (!result) throw new Error(L`A análise parou antes do fim.`);
@@ -435,6 +443,19 @@ export class ValorIdleManager {
         }
       }),
     );
+  }
+
+  /** Puts on the pets of one goal of the last pet analysis; heroes, items and skills stay as they are. */
+  async applyPets(profileId: string, goal: ValorPetGoal): Promise<void> {
+    const { pets, resultKind } = this.stateOf(profileId);
+    const save = this.analyzed.get(profileId);
+    const now = save && resultKind === 'pets' ? setupOfSave(save) : null;
+    if (!pets || !now) throw new Error(L`Analise esta conta primeiro.`);
+    if (this.isApplying(profileId)) throw new Error(L`Espere as trocas terminarem.`);
+    const setup: ValorSetup = { party: now.party, heroes: Object.fromEntries(pets[goal].rows.filter((row) => row.key).map((row) => [row.heroId, { pt: row.key }])) };
+    this.wanted.set(profileId, setup);
+    this.change(profileId, { pets: { ...pets, applied: goal } });
+    await this.applySwaps([profileId], false);
   }
 
   private async applyTo(profileId: string, whole: ValorSetup, undo: boolean, part: ValorPart): Promise<void> {

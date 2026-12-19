@@ -36,7 +36,7 @@ import {
 } from '../shared/types';
 import { VALOR_GAME_ID } from '../shared/summary';
 import { cleanValorMarket } from '../shared/valor-market';
-import { VALOR_ANALYSES } from '../shared/valoridle';
+import { VALOR_ANALYSES, VALOR_PET_GOALS } from '../shared/valoridle';
 import type { ValorPlanRequest, ValorRefineTarget } from '../shared/valoridle-actions';
 import type { ExtensionManager } from './extensions';
 import { VALOR_PARTS } from '../shared/valoridle-swaps';
@@ -334,6 +334,11 @@ export function registerIpc(
     await valorIdle.analyze(valorProfiles(profileIds), known, allRarities === true);
   });
   handle(IPC_CHANNELS.valorCopy, (profileId) => valorIdle.copyContext(valorProfile(profileId)));
+  state(IPC_CHANNELS.valorPets, (profileId, goal) => {
+    const known = VALOR_PET_GOALS.find((name) => name === goal);
+    requireValid(known !== undefined, L`Valor inválido`);
+    return valorIdle.applyPets(valorProfile(profileId), known);
+  });
   state(IPC_CHANNELS.setValorMarket, (filters) => save({ ...config(), valorMarket: cleanValorMarket(filters) }));
   handle(IPC_CHANNELS.valorListing, (profileId, listing) => {
     requireValid(isText(listing), L`Valor inválido`);

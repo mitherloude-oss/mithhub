@@ -1,5 +1,5 @@
 import { bestChestStage, chestPowerLimit, chestStillDrops, isValorBoss } from './valor-stages';
-import { valorStageName } from './valoridle-export';
+import { valorStageName, valorHeroName, valorPetText } from './valoridle-export';
 
 /** Read-only overview of a ValorIdle save: counters only, never the account id. */
 export interface ValorIdleSummary {
@@ -162,8 +162,20 @@ export interface ValorDuel {
 }
 
 /** What the analysis looks at: the new things, the whole bag, the Market on the screen or the stages. */
-export const VALOR_ANALYSES = ['new', 'all', 'market', 'stages'] as const;
+export const VALOR_ANALYSES = ['new', 'all', 'pets', 'market', 'stages'] as const;
 export type ValorAnalysisKind = (typeof VALOR_ANALYSES)[number];
+
+export const VALOR_PET_GOALS = ['xp', 'boss'] as const;
+export type ValorPetGoal = (typeof VALOR_PET_GOALS)[number];
+
+/** Fights of the team of today, with the pets it has and with the ones suggested. */
+export interface ValorPetPlan {
+  stage: string;
+  before: { xp: number; wins: number; damage: number };
+  after: { xp: number; wins: number; damage: number };
+  /** One row for each hero of the team; `key` is the pet in the save, empty for none. */
+  rows: Array<{ heroId: number; hero: string; from: string; to: string; key: string; changes: boolean }>;
+}
 
 export interface ValorStageResult {
   stage: number;
@@ -212,6 +224,8 @@ export interface ValorAnalysisState {
   /** What the Market search had and what was left to fight; null in the other analyses. */
   market: { readAt: number; read: number; tested: number; dia: number | null } | null;
   stages: ValorStagesResult | null;
+  /** Best pets for each goal; `applied` is the goal whose pets were last asked for. */
+  pets: (Record<ValorPetGoal, ValorPetPlan> & { applied: ValorPetGoal | null }) | null;
   /** Simulated chance of the team of today against the boss of the frontier. */
   boss: { stage: number; wins: number } | null;
   swaps: ValorSwapState;
@@ -237,6 +251,7 @@ export function emptyValorAnalysis(): ValorAnalysisState {
     resultKind: null,
     market: null,
     stages: null,
+    pets: null,
     boss: null,
     swaps: { status: 'idle', left: 0, total: 0, canUndo: false, error: null },
     moving: null,
@@ -359,6 +374,34 @@ function score(value: unknown): ValorAnalysisScore {
 }
 
 /** Reads the file written by the stage tool (`fases.js`). */
+export function parseValorPets(text: string, saveText: string): ValorAnalysisState['pets'] {
+  let raw: Dict;
+  let save: Dict;
+  try {
+    [raw, save] = [dict(JSON.parse(text)), dict(JSON.parse(saveText))];
+  } catch {
+    return null;
+  }
+  const heroes = new Map((Array.isArray(save.heroes) ? save.heroes : []).map((hero) => [num(dict(hero).id), dict(hero).a]));
+  const plan = (value: unknown): ValorPetPlan | null => {
+    const { fase, antes, depois, pets } = dict(value);
+    if (!antes || !depois || !Array.isArray(pets) || pets.length === 0) return null;
+    const score = (one: unknown): ValorPetPlan['before'] => ({ xp: num(dict(one).xp), wins: num(dict(one).vit), damage: num(dict(one).dano) });
+    return {
+      stage: valorStageName(num(fase)),
+      before: score(antes),
+      after: score(depois),
+      rows: pets.slice(0, 5).map((one) => {
+        const { heroi, de, para } = dict(one);
+        const key = typeof para === 'string' ? para : '';
+        return { heroId: num(heroi), hero: valorHeroName(heroes.get(num(heroi))), from: valorPetText(dict(save.pets)[String(de)]), to: valorPetText(dict(save.pets)[key]), key, changes: de !== para };
+      }),
+    };
+  };
+  const [xp, boss] = [plan(raw.xp), plan(raw.chefe)];
+  return xp && boss ? { xp, boss, applied: null } : null;
+}
+
 export function parseValorStages(text: string): ValorStagesResult | null {
   let raw: Dict;
   try {
