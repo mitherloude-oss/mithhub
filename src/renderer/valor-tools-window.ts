@@ -1,6 +1,6 @@
 import type { IdleViewerApi } from '../shared/ipc.js';
 import type { GameConfig, ProfileId, ViewerStateSnapshot } from '../shared/types.js';
-import type { ValorAnalysisKind, ValorAnalysisResult, ValorAnalysisState, ValorIdleSummary } from '../shared/valoridle.js';
+import type { ValorAnalysisKind, ValorAnalysisResult, ValorAnalysisState, ValorIdleSummary, ValorTiming } from '../shared/valoridle.js';
 import { h } from './eco-views.js';
 import { compactNumber } from './format.js';
 import { L } from './messages.js';
@@ -16,6 +16,13 @@ const ALL = '*';
 
 const lang = (): string => document.documentElement.lang || 'pt-BR';
 const short = (value: number): string => compactNumber(value, lang());
+/** 45 s, 3 min 12 s, 1 h 4 min: the same in every language of the app. */
+const duration = (ms: number): string => {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return `${s} s`;
+  if (s < 3600) return `${Math.floor(s / 60)} min ${s % 60} s`;
+  return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
+};
 const percent = (value: number): string => `${Math.round(value * 100)}%`;
 
 export const VALOR_TOOLS = ['new', 'all', 'pets', 'stages', 'market', 'copy', ...VALOR_ACTION_TOOLS] as const;
@@ -83,6 +90,9 @@ export class ValorToolsWindow {
     this.actions = new ValorActionsView(api, run, (state, id) => state.valorIdle.analyses[id]?.result ?? null);
     this.market = new ValorMarketView(api, run, () => this.refresh());
     this.root.id = 'valor-tools';
+    setInterval(() => {
+      if (this.open && this.state && this.tick(this.state)) this.refresh();
+    }, 1000);
     this.title.id = 'valor-tools-title';
     this.root.setAttribute('aria-labelledby', this.title.id);
     this.tabs.setAttribute('role', 'tablist');
@@ -168,7 +178,7 @@ export class ValorToolsWindow {
     this.action.disabled = !save || (this.tool !== 'copy' && !this.isFree(analysis));
     this.action.textContent = this.tool === 'copy' ? L`Copiar tudo` : analysis?.status === 'queued' ? L`Na fila…` : analysis?.status === 'running' ? L`Analisando…` : this.tool === 'stages' ? L`Simular as fases` : this.tool === 'market' && this.market.mode === 'worth' ? L`Ver os preços` : L`Analisar`;
     const copied = this.copied.get(pid) ?? '';
-    patch(this.body, [this.tool, this.market.mode, pid, this.confirming.has(`${pid}:xp`), this.confirming.has(`${pid}:boss`), analysis, save?.stages, save?.chestStage, save?.power, save?.stage, save?.advancing, save?.stuck, copied, Boolean(save), language, this.farms(pid), this.farmOff.has(pid), ...(this.tool === 'market' ? [save?.gold, state.valorIdle.readingMarket, [...this.market.seen]] : [])], () => [
+    patch(this.body, [analysis && analysis.status !== 'idle' ? Math.floor(Date.now() / 1000) : 0, this.tool, this.market.mode, pid, this.confirming.has(`${pid}:xp`), this.confirming.has(`${pid}:boss`), analysis, save?.stages, save?.chestStage, save?.power, save?.stage, save?.advancing, save?.stuck, copied, Boolean(save), language, this.farms(pid), this.farmOff.has(pid), ...(this.tool === 'market' ? [save?.gold, state.valorIdle.readingMarket, [...this.market.seen]] : [])], () => [
       ...(this.tool === 'copy' ? copied.split('\n').filter(Boolean).map((line, i) => h('p', i === 0 ? 'vt-strong' : '', line)) : this.result(save, analysis)),
     ]);
     const list = analysis !== null && analysis.status === 'idle' && analysis.resultKind === this.tool && analysis.swaps.total > 0 ? analysis.swaps : null;
@@ -212,6 +222,18 @@ export class ValorToolsWindow {
     );
   }
 
+  /** Changes every second while an account waits or fights, so the clocks on screen go on. */
+  private tick(state: ViewerStateSnapshot): number {
+    return Object.values(state.valorIdle.analyses).some((one) => one.status !== 'idle') ? Math.floor(Date.now() / 1000) : 0;
+  }
+
+  /** The accounts of the last round of this kind: asked within a minute of each other. */
+  private round(analyses: ValorAnalysisState[], tool: ValorAnalysisKind): ValorTiming[] {
+    const times = analyses.flatMap((one) => (one.timing[tool] ? [one.timing[tool]!] : []));
+    const last = Math.max(0, ...times.map((time) => time.queuedAt));
+    return times.filter((time) => last - time.queuedAt < 60_000);
+  }
+
   /** The Market tool has two analyses. */
   private kind(tool: ValorAnalysisKind): ValorAnalysisKind {
     return tool === 'market' ? this.market.mode : tool;
@@ -245,13 +267,14 @@ export class ValorToolsWindow {
     const shown = tool !== 'copy' && read.length > 1;
     const ready = tool === 'stages' ? [] : rows.filter(({ analysis }) => analysis?.resultKind === tool && this.isFree(analysis) && analysis.swaps.left > 0).map(({ id }) => id);
     if (ready.length === 0) this.confirming.delete(ALL);
-    patch(this.all, [shown, tool, tool === 'worth' ? this.profileId : null, rows, ready, this.confirming.has(ALL), state.config.language], () => {
+    patch(this.all, [this.tick(state), shown, tool, tool === 'worth' ? this.profileId : null, rows, ready, this.confirming.has(ALL), state.config.language], () => {
       if (!shown) return [];
       const start = this.button(tool === 'worth' ? L`Ver os preços em todas as contas` : L`Analisar todas as contas`, 'btn-secondary', () => this.run(this.api.valorAnalyze(read, tool, this.rarities.checked)));
       start.disabled = !rows.some(({ analysis }) => this.isFree(analysis));
       const started = rows.filter(({ analysis }) => analysis !== null && (analysis.kind === tool || (tool === 'stages' ? analysis.stages : tool === 'worth' ? analysis.worth : analysis.resultKind === tool)));
       return [
         h('h3', '', L`Todas as contas`),
+        this.totalLine(this.round(started.map(({ analysis }) => analysis!), tool)),
         ...started.map(({ id, label, analysis }) => {
           const line = h('p', '', h('strong', '', `${label}: `), this.accountLine(analysis!, tool));
           // The whole list of the other accounts, one touch away; the one on screen is already above.
@@ -266,7 +289,32 @@ export class ValorToolsWindow {
   }
 
   /** One account in one line: where it is in the queue, or what came out. */
+  /** How long one account took, and how long it waited for the others before that. */
+  private tookText({ queuedAt, startedAt, finishedAt }: ValorTiming): string {
+    const ran = duration((finishedAt ?? Date.now()) - (startedAt ?? queuedAt));
+    const waited = (startedAt ?? queuedAt) - queuedAt;
+    return waited >= 1000 ? L`Levou ${ran} (mais ${duration(waited)} na fila).` : L`Levou ${ran}.`;
+  }
+
+  /** The whole round of accounts asked together: from the first asked to the last done, and the sum of each one. */
+  private totalLine(times: ValorTiming[]): HTMLElement | null {
+    if (times.length < 2) return null;
+    const begin = Math.min(...times.map((time) => time.queuedAt));
+    const done = times.every((time) => time.finishedAt);
+    const end = done ? Math.max(...times.map((time) => time.finishedAt!)) : Date.now();
+    const sum = times.reduce((total, time) => total + ((time.finishedAt ?? (time.startedAt ? Date.now() : 0)) - (time.startedAt ?? time.finishedAt ?? 0)), 0);
+    return h('p', 'vt-strong', done ? L`Todas: ${duration(end - begin)} do início ao fim · soma das análises: ${duration(sum)} · média por conta: ${duration(sum / times.length)}` : L`Todas: ${duration(end - begin)} até agora`);
+  }
+
   private accountLine(analysis: ValorAnalysisState, tool: ValorAnalysisKind): string {
+    const line = this.accountState(analysis, tool);
+    const time = analysis.timing[tool];
+    if (!time) return line;
+    if (analysis.kind === tool && analysis.status === 'running' && time.startedAt) return `${line} · ${duration(Date.now() - time.startedAt)}`;
+    return analysis.status === 'idle' && time.finishedAt ? `${line} · ${duration(time.finishedAt - (time.startedAt ?? time.queuedAt))}` : line;
+  }
+
+  private accountState(analysis: ValorAnalysisState, tool: ValorAnalysisKind): string {
     if (analysis.kind === tool && analysis.status === 'queued') return L`na fila`;
     if (analysis.kind === tool && analysis.status === 'running') return L`analisando`;
     if (analysis.kind === tool && analysis.error) return analysis.error;
@@ -441,8 +489,10 @@ export class ValorToolsWindow {
     const worth = this.tool === 'market' && this.market.mode === 'worth';
     if (analysis?.kind === (worth ? 'worth' : this.tool)) {
       const reading = this.tool === 'market' && this.state ? this.market.reading(this.state) : '';
-      if (analysis.status === 'queued') out.push(h('p', 'sv-dim', reading || L`Na fila: o hub simula uma conta por vez.`));
-      if (analysis.status === 'running') out.push(h('p', 'sv-dim', L`Simulando as lutas. Costuma levar de 1 a 4 minutos; em PC com poucos núcleos, até 20.`));
+      const time = analysis.timing[analysis.kind];
+      if (analysis.status === 'queued') out.push(h('p', 'sv-dim', reading || L`Na fila: o hub simula uma conta por vez.`), ...(time ? [h('p', 'sv-num', L`Na fila há ${duration(Date.now() - time.queuedAt)}`)] : []));
+      if (analysis.status === 'running') out.push(h('p', 'sv-dim', L`Simulando as lutas. Costuma levar de 1 a 4 minutos; em PC com poucos núcleos, até 20.`), ...(time?.startedAt ? [h('p', 'vt-strong', L`Analisando há ${duration(Date.now() - time.startedAt)}`)] : []));
+      if (analysis.status === 'idle' && time?.finishedAt) out.push(h('p', 'bm-note', this.tookText(time)));
       if (analysis.error) out.push(h('p', 'sv-text--warn', analysis.error));
     }
     if (worth) return [...out, ...(analysis?.worth ? this.market.worth(analysis.worth) : [])];

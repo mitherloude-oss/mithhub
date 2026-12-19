@@ -213,11 +213,20 @@ export interface ValorSwapState {
   error: string | null;
 }
 
+/** When the last analysis of one kind was asked, began to fight and ended, in ms. */
+export interface ValorTiming {
+  queuedAt: number;
+  startedAt: number | null;
+  finishedAt: number | null;
+}
+
 /** What each account has: its last result and its stages stay until the next analysis of the same account. */
 export interface ValorAnalysisState {
   /** Only one fights at a time; the others wait. */
   status: 'idle' | 'queued' | 'running';
   startedAt: number | null;
+  /** By kind of analysis, so each tool shows how long its own last run took. */
+  timing: Partial<Record<ValorAnalysisKind, ValorTiming>>;
   /** Of the last analysis asked for. */
   kind: ValorAnalysisKind;
   error: string | null;
@@ -250,6 +259,7 @@ export function emptyValorAnalysis(): ValorAnalysisState {
   return {
     status: 'idle',
     startedAt: null,
+    timing: {},
     kind: 'new',
     error: null,
     result: null,

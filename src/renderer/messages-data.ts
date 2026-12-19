@@ -1042,4 +1042,10 @@ export const MESSAGES: Readonly<Record<string, readonly [en: string, es: string]
   "Ver os preços em todas as contas": ["See the prices in all accounts", "Ver los precios en todas las cuentas"],
   "Ver {0}": ["See {0}", "Ver {0}"],
   "Mostra por quanto estão vendendo coisas parecidas com os seus 5 heróis do time, 5 do banco, 5 itens em uso e 5 parados. Não simula lutas: leva cerca de 1 minuto.": ["Shows what things like your 5 team heroes, 5 bench heroes, 5 items in use and 5 not in use are selling for. It does not simulate fights: takes about 1 minute.", "Muestra a cuánto se venden cosas parecidas a tus 5 héroes del equipo, 5 del banco, 5 objetos en uso y 5 sin usar. No simula luchas: tarda cerca de 1 minuto."],
+  "Na fila há {0}": ["Waiting for {0}", "En la fila hace {0}"],
+  "Analisando há {0}": ["Analyzing for {0}", "Analizando hace {0}"],
+  "Levou {0} (mais {1} na fila).": ["Took {0} (plus {1} waiting).", "Tardó {0} (más {1} en la fila)."],
+  "Levou {0}.": ["Took {0}.", "Tardó {0}."],
+  "Todas: {0} do início ao fim · soma das análises: {1} · média por conta: {2}": ["All: {0} from start to end · sum of the analyses: {1} · average per account: {2}", "Todas: {0} de principio a fin · suma de los análisis: {1} · media por cuenta: {2}"],
+  "Todas: {0} até agora": ["All: {0} so far", "Todas: {0} hasta ahora"],
 };

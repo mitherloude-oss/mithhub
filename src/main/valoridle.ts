@@ -171,7 +171,7 @@ export class ValorIdleManager {
     const free = profileIds.filter((id) => this.stateOf(id).status === 'idle' && !this.isApplying(id));
     if (free.length === 0) throw new Error(profileIds.some((id) => this.isApplying(id)) ? L`Espere as trocas terminarem.` : L`A análise já está rodando.`);
     for (const id of free) {
-      this.change(id, { status: 'queued', startedAt: null, kind, error: null, ...(kind === 'stages' ? { stages: null } : kind === 'worth' ? { worth: null } : { result: null, resultKind: null, market: null, pets: null, swaps: { ...IDLE_SWAPS } }) });
+      this.change(id, { status: 'queued', startedAt: null, kind, error: null, timing: { ...this.stateOf(id).timing, [kind]: { queuedAt: Date.now(), startedAt: null, finishedAt: null } }, ...(kind === 'stages' ? { stages: null } : kind === 'worth' ? { worth: null } : { result: null, resultKind: null, market: null, pets: null, swaps: { ...IDLE_SWAPS } }) });
       if (kind === 'stages' || kind === 'worth') continue;
       this.wanted.delete(id);
       this.before.delete(id);
@@ -185,7 +185,7 @@ export class ValorIdleManager {
       try {
         market = await turn;
       } catch (error) {
-        for (const id of free) this.change(id, { status: 'idle', error: messageOf(error) });
+        for (const id of free) this.change(id, { status: 'idle', error: messageOf(error), ...this.timed(id, kind, true) });
         return;
       }
     }
@@ -195,7 +195,7 @@ export class ValorIdleManager {
         free.map(async (id) => {
           const page = await this.read(id).catch(() => null);
           const worth = page?.save && market ? valorWorth(page.save, market.rows, market.at) : null;
-          this.change(id, worth ? { status: 'idle', worth } : { status: 'idle', error: L`Não achei o save: abra o ValorIdle no hub e entre na conta.` });
+          this.change(id, { status: 'idle', ...this.timed(id, kind, true), ...(worth ? { worth } : { error: L`Não achei o save: abra o ValorIdle no hub e entre na conta.` }) });
         }),
       );
       return;
@@ -234,18 +234,26 @@ export class ValorIdleManager {
     return status === 'queued' || status === 'running';
   }
 
+  /** Marks the start of the fights, or the end, of the last analysis of this kind. */
+  private timed(profileId: string, kind: ValorAnalysisKind, end: boolean): Pick<ValorAnalysisState, 'timing'> {
+    const { timing } = this.stateOf(profileId);
+    const now = Date.now();
+    const was = timing[kind] ?? { queuedAt: now, startedAt: null, finishedAt: null };
+    return { timing: { ...timing, [kind]: end ? { ...was, startedAt: was.startedAt ?? was.queuedAt, finishedAt: now } : { ...was, startedAt: now } } };
+  }
+
   private async simulateAll(): Promise<void> {
     if (this.simulating) return;
     this.simulating = true;
     for (let job = this.waiting.shift(); job && !this.disposed; job = this.waiting.shift()) {
-      this.change(job.profileId, { status: 'running', startedAt: Date.now() });
+      this.change(job.profileId, { status: 'running', startedAt: Date.now(), ...this.timed(job.profileId, job.kind, false) });
       let changes: Partial<ValorAnalysisState>;
       try {
         changes = await this.simulate(job);
       } catch (error) {
         changes = { error: messageOf(error) };
       }
-      this.change(job.profileId, { status: 'idle', ...changes });
+      this.change(job.profileId, { status: 'idle', ...changes, ...this.timed(job.profileId, job.kind, true) });
     }
     this.simulating = false;
   }
