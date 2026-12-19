@@ -9,6 +9,7 @@ import { applyLaunchAtLogin } from './startup';
 import { IPC_CHANNELS, type IpcChannel } from '../shared/ipc';
 import {
   LIVES_PARTITION,
+  MAX_LIVES_PER_ACCOUNT,
   MAX_OPEN_LIVE_STREAMS,
   OPTIONAL_TABS,
   type ActiveSection,
@@ -275,9 +276,9 @@ export function registerIpc(
   });
   state(IPC_CHANNELS.setPanelZoom, (id, pid, value) => {
     const target = game(id);
-    panels.setPanelZoom(target.id, profile(target, pid), zoom(value));
+    panels.setPanelZoom(target.id, profile(target, pid), value === null ? null : zoom(value));
   });
-  state(IPC_CHANNELS.setGameZoom, (id, value) => panels.setGameZoom(game(id).id, zoom(value)));
+  state(IPC_CHANNELS.setGameZoom, (id, value) => panels.setGameZoom(game(id).id, value === null ? null : zoom(value)));
   state(IPC_CHANNELS.togglePanelMute, panelAction((id, pid) => panels.togglePanelMute(id, pid)));
   state(IPC_CHANNELS.toggleGlobalMute, () => {
     panels.toggleGlobalMute(persist);
@@ -317,6 +318,10 @@ export function registerIpc(
     await valorIdle.analyze(valorProfile(profileId), known);
   });
   handle(IPC_CHANNELS.valorCopy, (profileId) => valorIdle.copyContext(valorProfile(profileId)));
+  state(IPC_CHANNELS.valorStage, (profileId, stage) => {
+    requireValid(stage === null || (Number.isSafeInteger(stage) && (stage as number) >= 0), L`Fase inválida`);
+    return valorIdle.goToStage(valorProfile(profileId), stage as number | null);
+  });
   state(IPC_CHANNELS.valorApply, (profileId, undo) => valorIdle.applySwaps(valorProfile(profileId), undo === true));
   handle(IPC_CHANNELS.hideToTray, () => {
     tray.hideToTray(true);
@@ -498,18 +503,24 @@ export function registerIpc(
     const validGameId = isText(gameId) ? game(gameId).id : undefined;
     return lives.loadOnlineLives(validGameId);
   });
-  state(IPC_CHANNELS.livesOpenLogin, async (platform) => {
+  state(IPC_CHANNELS.livesOpenLogin, async (platform, accountId) => {
     requireValid(isLivePlatform(platform), L`Plataforma inválida`);
-    await lives.openPlatformLogin(platform);
+    requireValid(accountId === undefined || (isText(accountId) && config().profiles.some((p) => p.id === accountId)), L`Perfil inválido`);
+    await lives.openPlatformLogin(platform, accountId);
   });
-  state(IPC_CHANNELS.livesOpenChannel, (input, fallbackPlatform, pin) => {
+  state(IPC_CHANNELS.livesSetAccount, async (profileId, count) => {
+    requireValid(isText(profileId) && config().profiles.some((p) => p.id === profileId), L`Perfil inválido`);
+    requireValid(typeof count === 'number' && Number.isInteger(count) && count >= 0 && count <= MAX_LIVES_PER_ACCOUNT, L`Limite de lives inválido`);
+    await lives.setAccountLives(profileId, count);
+  });
+  state(IPC_CHANNELS.livesOpenChannel, (input, fallbackPlatform, pin, accountId) => {
     requireValid(isText(input), L`Canal inválido`);
     const platform: LivePlatform = isLivePlatform(fallbackPlatform) ? fallbackPlatform : 'twitch';
-    lives.openChannel(input, platform, pin === true);
+    lives.openChannel(input, platform, pin === true, isText(accountId) ? accountId : undefined);
   });
-  state(IPC_CHANNELS.livesOpenChannelById, (channelId) => {
+  state(IPC_CHANNELS.livesOpenChannelById, (channelId, accountId) => {
     requireValid(isText(channelId), L`Canal inválido`);
-    lives.openChannelById(channelId);
+    lives.openChannelById(channelId, isText(accountId) ? accountId : undefined);
   });
   state(IPC_CHANNELS.livesCloseChannel, (channelId) => {
     requireValid(isText(channelId), L`Canal inválido`);

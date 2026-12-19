@@ -13,6 +13,7 @@ function abrir(savePath) {
     if(st.heroes) for(const id in st.heroes){
       const h = heroMap.get(+id), d = st.heroes[id];
       if(d.ab) h.ab = d.ab.slice();
+      if(d.lv) h.lv = d.lv;
       if(d.eq) for(const s in d.eq){
         const nv = d.eq[s];
         const old = h.eq[s]; if(old){ const it = itemMap.get(old); if(it) it.eq = 0; delete h.eq[s]; }

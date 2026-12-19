@@ -247,6 +247,64 @@
   gap: 32px;
 }
 
+.home-extra {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.home-extra dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 10px 24px;
+  margin: 4px 0 0;
+}
+
+.home-extra table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.home-extra th,
+.home-extra td {
+  padding: 6px 14px 6px 0;
+  text-align: left;
+  vertical-align: baseline;
+}
+
+.home-extra thead th {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.home-extra tbody tr {
+  border-top: 1px solid var(--border);
+}
+
+.home-extra tbody th {
+  max-width: 130px;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.home-extra dt {
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.home-extra dd {
+  margin: 0;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
 .home-note {
   margin: 0;
   color: var(--text-muted);

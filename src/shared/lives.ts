@@ -19,7 +19,12 @@ export type LiveAuthStatus = 'authenticated' | 'anonymous' | 'unknown';
 export const LIVES_PARTITION = 'persist:lives';
 export const LIVES_ISOLATED_PROFILE_KEY = '__isolated__';
 
-export const MAX_OPEN_LIVE_STREAMS = 12;
+/** Of all accounts together. */
+export const MAX_OPEN_LIVE_STREAMS = 16;
+/** Streams each extra account can keep open. */
+export const MAX_LIVES_PER_ACCOUNT = 4;
+/** Twitch credits points in this many streams of an account at the same time. */
+const TWITCH_AT_ONCE = 2;
 /** One Twitch and one Kick: most of the bonus for a fraction of the memory. */
 export const DEFAULT_MAX_OPEN_LIVE_STREAMS = 2;
 /** Older versions saved their default even when the player never picked a number. */
@@ -52,6 +57,8 @@ export interface LivesConfig {
   maxOpenStreamsChosen?: boolean;
   /** Profile ID whose Electron partition is shared by Lives (`null` = isolated `persist:lives`). */
   sessionProfileId?: string | null;
+  /** Other accounts that also keep streams open, each with its own login: profile ID and how many (1 to 4). */
+  livesByAccount?: Record<string, number>;
   /** Per-profile game IDs selected for loading online lives (key = profileId or '__isolated__'; omitted = all supported games). */
   enabledGamesByProfile?: Record<string, string[]>;
   /** Last channel points seen, per session profile and channel id. */
@@ -107,7 +114,20 @@ export function sortByChannelPoints<T extends { id: string }>(channels: readonly
   return [...channels].sort((a, b) => (points[b.id] ?? 0) - (points[a.id] ?? 0));
 }
 
+/** One account that can keep streams open. */
+export interface LiveAccountState {
+  /** Profile ID, or '__isolated__' for the login kept apart from the games. */
+  id: string;
+  main: boolean;
+  /** How many streams it may keep open; 0 is off. */
+  max: number;
+  open: number;
+  auth: Record<LivePlatform, LiveAuthStatus>;
+}
+
 export interface LivePanelRuntimeState {
+  /** Account whose login this stream uses. */
+  accountId: string;
   /** Last known channel points of the logged-in account. */
   points: number | null;
   /** The balance is growing (true), stuck while it plays (false), or not known yet. */
@@ -370,6 +390,8 @@ export interface LivesSnapshot {
   hibernatedCount: number;
   maxOpenStreams: number;
   sessionProfileId: string | null;
+  /** The main account first, then every other profile of the hub. */
+  accounts: LiveAccountState[];
   /** Game IDs with live discovery that exist in the user's hub. */
   supportedGameIds: string[];
   /** Effective game IDs selected to load online lives for the active session profile. */
@@ -570,7 +592,11 @@ export function planLiveLoad(
     .filter((platform) => !covered.has(platform))
     .map((platform) => selected.find((channel) => channel.platform === platform))
     .filter((channel): channel is LiveChannel => channel !== undefined);
-  const ordered = [...first, ...selected.filter((channel) => !first.includes(channel))];
+  const ranked = [...first, ...selected.filter((channel) => !first.includes(channel))];
+  // Past what Twitch credits at once, another Twitch stream only comes when there is no Kick one left.
+  let twitch = occupied.filter((id) => id.startsWith('twitch:')).length;
+  const late = new Set(ranked.filter((channel) => channel.platform === 'twitch' && (twitch += 1) > TWITCH_AT_ONCE));
+  const ordered = [...ranked.filter((channel) => !late.has(channel)), ...late];
   return { toOpen: ordered.slice(0, Math.max(0, limit - occupied.length)), occupied, skippedUnauthenticatedPlatforms };
 }
 

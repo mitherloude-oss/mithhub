@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 import { parseValorBuild, summarizeValorSave, parseValorStages } from '../shared/valoridle';
 import { valorContext, valorStageName, type ValorMarketRow, useValorData, valorDataBuild } from '../shared/valoridle-export';
 import { VALOR_DATA } from '../shared/valoridle-data';
-import { parseValorSetup, setupOfSave, valorActions } from '../shared/valoridle-swaps';
+import { parseValorSetup, setupOfSave, valorActions, isOnValorStage, valorStageActions } from '../shared/valoridle-swaps';
 
 const save = {
   party: [1, 2, null, null, null],
@@ -98,5 +98,14 @@ describe('valoridle swaps', () => {
     assert.equal(useValorData(JSON.stringify({ ...VALOR_DATA, build: 'nova' })), true);
     assert.equal(valorDataBuild(), 'nova');
     assert.equal(useValorData(JSON.stringify(VALOR_DATA)), true);
+  });
+
+  it('goes to a stage and stays there, or goes back to moving on', () => {
+    assert.deepEqual(valorStageActions(44), [{ chg: 'auto', on: 0 }, { act: 'goStage', s: 44 }]);
+    assert.deepEqual(valorStageActions(null), [{ chg: 'auto', on: 1 }, { act: 'goFront' }]);
+    const at = (cur: number, auto: boolean): string => JSON.stringify({ prog: { cur, auto, max: 60 } });
+    assert.equal(isOnValorStage(at(44, false), 44), true);
+    assert.equal(isOnValorStage(at(44, true), 44), false);
+    assert.equal(isOnValorStage(at(60, true), null), true);
   });
 });

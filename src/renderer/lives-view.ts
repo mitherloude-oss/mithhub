@@ -1,6 +1,6 @@
 import type { IdleViewerApi } from '../shared/ipc.js';
 import type { LiveDay } from '../shared/live-log.js';
-import type { LiveChannel, LiveLayoutMode, LivePanelRuntimeState, LivePlatform, LivesSnapshot } from '../shared/lives.js';
+import type { LiveAccountState, LiveChannel, LiveLayoutMode, LivePanelRuntimeState, LivePlatform, LivesSnapshot } from '../shared/lives.js';
 import type { GameConfig, ViewerStateSnapshot } from '../shared/types.js';
 import { button, formatCompactNumber, h, type Tone } from './eco-views.js';
 import { lastDays } from './home-math.js';
@@ -15,6 +15,11 @@ const PLATFORMS: readonly LivePlatform[] = ['twitch', 'kick'];
 const ISOLATED = '__isolated__';
 /** Twitch credits points in this many streams of an account at the same time. */
 const TWITCH_AT_ONCE = 2;
+/** Same values as MAX_LIVES_PER_ACCOUNT and MAX_OPEN_LIVE_STREAMS in shared. */
+const PER_ACCOUNT: readonly number[] = [0, 1, 2, 3, 4];
+const LIVES_AT_ONCE = 16;
+/** Memory of one stream, measured with the hub open. */
+const GB_PER_LIVE = 0.4;
 
 const platformName = (platform: LivePlatform): string => (platform === 'twitch' ? 'Twitch' : 'Kick');
 const lang = (): string => document.documentElement.lang || 'pt-BR';
@@ -24,6 +29,8 @@ export interface LivesViewHost {
   api: IdleViewerApi;
   run: (action: Promise<unknown>, errorMessage?: string) => void;
   loadOnline: () => void;
+  /** Account picked for the channels opened by hand. */
+  openAs?: () => string | undefined;
   /** Memory and processor of one stream; the app keeps it up to date. */
   metricsPill: (channelId: string, name: string) => HTMLElement;
 }
@@ -65,7 +72,7 @@ function panelStatus(panel: LivePanelRuntimeState, lives: LivesSnapshot): { text
   if (panel.live === false) return { text: L`Fora do ar`, tone: 'warn' };
   if (panel.playerStatus === 'paused') return { text: L`Parada`, tone: 'warn', hint: L`O vídeo não está andando. Recarregue ou abra para ver.` };
   if (panel.playerStatus === 'unknown') return { text: L`Carregando`, tone: 'neutral' };
-  if (lives.auth[panel.platform] === 'anonymous') return { text: L`Tocando sem login`, tone: 'warn', hint: L`Sem entrar na ${platformName(panel.platform)} não se ganha ponto.` };
+  if ((lives.accounts.find(({ id }) => id === panel.accountId)?.auth ?? lives.auth)[panel.platform] === 'anonymous') return { text: L`Tocando sem login`, tone: 'warn', hint: L`Sem entrar na ${platformName(panel.platform)} não se ganha ponto.` };
   if (panel.earning === false) return { text: L`Tocando sem ganhar`, tone: 'warn', hint: L`Tocando há mais de 20 min sem o saldo subir. Confira o login e se o canal tem pontos ligados.` };
   if (panel.playerStatus === 'player-muted') return { text: L`Tocando, muda no site`, tone: 'warn', hint: L`O som está desligado no próprio site. Abra a live e ligue o som dela.` };
   return panel.earning ? { text: L`Tocando e ganhando`, tone: 'ok' } : { text: L`Tocando`, tone: 'ok' };
@@ -109,7 +116,7 @@ class ChannelRow {
     label(reload, L`Recarregar`);
     const close = iconButton('close', () => run(api.livesCloseChannel(id)));
     label(close, L`Fechar live`);
-    this.open = button(L`Abrir`, 'btn btn-secondary btn-sm', () => run(api.livesOpenChannelById(id)));
+    this.open = button(L`Abrir`, 'btn btn-secondary btn-sm', () => run(api.livesOpenChannelById(id, host.openAs?.())));
     this.openActions = h(
       'div',
       'lv-actions',
@@ -250,6 +257,52 @@ function switchInput(change: (input: HTMLInputElement) => void): HTMLInputElemen
 const switchRow = (input: HTMLInputElement, ...text: Array<string | HTMLElement>): HTMLElement =>
   h('label', 'lv-switch', input, h('span', '', ...text));
 
+/** One account: how many streams it keeps open and its own logins. */
+class AccountRow {
+  readonly root = h('div', 'lv-account');
+  private readonly name = h('strong', '');
+  private readonly games = h('span', 'lv-note');
+  private readonly count = document.createElement('select');
+  private readonly open = h('span', 'lv-note');
+  private readonly logins: Record<LivePlatform, HTMLButtonElement>;
+
+  constructor(
+    private readonly id: string,
+    { api, run }: LivesViewHost,
+  ) {
+    const login = (platform: LivePlatform): HTMLButtonElement => {
+      const el = button('', 'btn btn-secondary btn-sm lv-login', () =>
+        run(id === ISOLATED ? api.livesOpenLogin(platform) : api.livesOpenLogin(platform, id), L`Erro ao abrir o login.`),
+      );
+      el.append(h('i', 'lv-dot'), h('span', ''));
+      return el;
+    };
+    this.logins = { twitch: login('twitch'), kick: login('kick') };
+    this.count.className = 'input lv-limit';
+    this.count.addEventListener('change', () => run(api.livesSetAccount(this.id, Number(this.count.value))));
+    this.root.append(h('div', 'lv-account-who', this.name, this.games), this.count, h('div', 'lv-inline', this.logins.twitch, this.logins.kick), this.open);
+  }
+
+  update(account: LiveAccountState, name: string, games: string, mainLimit: number): void {
+    setText(this.name, name);
+    setText(this.games, account.main ? L`Conta principal. O número dela é o de "Lives ao mesmo tempo".` : games);
+    const choices = account.main ? [mainLimit] : PER_ACCOUNT;
+    if (this.count.options.length !== choices.length || (account.main && this.count.value !== String(mainLimit))) {
+      this.count.replaceChildren(...choices.map((n) => new Option(n === 0 ? L`Nenhuma` : n === 1 ? L`1 live` : L`${n} lives`, String(n))));
+    }
+    this.count.disabled = account.main;
+    label(this.count, L`Lives de ${name}`);
+    if (document.activeElement !== this.count || this.count.value === '') this.count.value = String(account.main ? mainLimit : account.max);
+    for (const platform of PLATFORMS) {
+      const on = account.auth[platform] === 'authenticated';
+      this.logins[platform].hidden = account.max === 0;
+      this.logins[platform].classList.toggle('is-on', on);
+      setText(this.logins[platform].lastElementChild as HTMLElement, on ? L`${platformName(platform)} conectada` : L`Entrar na ${platformName(platform)}`);
+    }
+    setText(this.open, account.max === 0 ? '' : account.open === 1 ? L`1 aberta` : L`${account.open} abertas`);
+  }
+}
+
 /** Everything on the page, built once per language and then only updated. */
 class LivesPage {
   readonly root = h('div', 'lv-inner');
@@ -272,6 +325,13 @@ class LivesPage {
   private readonly lowQuality: HTMLInputElement;
   private readonly session = document.createElement('select');
   private readonly games = h('div', 'lv-games');
+  private readonly accounts = h('div', 'lv-accounts');
+  private readonly accountsNote = h('p', 'lv-note');
+  private readonly accountsBox = document.createElement('details');
+  private readonly accountRows = new Map<string, AccountRow>();
+  private accountsOpened = false;
+  private readonly openAs = document.createElement('select');
+  private openAsSignature = '';
   private gamesSignature = '';
   private sessionSignature = '';
   private readonly refresh: HTMLButtonElement;
@@ -288,6 +348,7 @@ class LivesPage {
   private state!: ViewerStateSnapshot;
 
   constructor(private readonly host: LivesViewHost) {
+    host.openAs = () => (this.openAs.hidden ? undefined : this.openAs.value);
     const { api, run } = host;
     const login = (platform: LivePlatform): HTMLButtonElement => {
       const el = button('', 'btn btn-secondary btn-sm lv-login', () => run(api.livesOpenLogin(platform), L`Erro ao abrir o login.`));
@@ -363,6 +424,7 @@ class LivesPage {
         h('div', 'lv-mode', h('span', 'lv-note', L`Vídeo na tela`), segments(L`Vídeo na tela`, this.modes.hidden, this.modes.mini, this.modes.grid)),
       ),
       this.automation(),
+      this.accountsCard(),
       h(
         'div',
         'lv-cols',
@@ -434,6 +496,59 @@ class LivesPage {
     );
   }
 
+  /** Closed until an account besides the main one is on. */
+  private accountsCard(): HTMLElement {
+    this.accountsBox.className = 'lv-card lv-auto';
+    this.accountsBox.append(
+      h('summary', 'lv-title', L`Lives por conta`),
+      h('p', 'lv-note', L`Cada conta usa o próprio login da Twitch e da Kick, e um canal nunca abre em duas contas ao mesmo tempo. Escolha quantas lives cada uma mantém abertas.`),
+      this.accounts,
+      this.accountsNote,
+      h('p', 'lv-note', L`A Twitch pune audiência falsa. Usar mais de uma conta sua é por sua conta e risco.`),
+    );
+    return this.accountsBox;
+  }
+
+  private renderAccounts(state: ViewerStateSnapshot): void {
+    const { lives } = state;
+    const ids = new Set(lives.accounts.map(({ id }) => id));
+    for (const [id, row] of this.accountRows) {
+      if (ids.has(id)) continue;
+      row.root.remove();
+      this.accountRows.delete(id);
+    }
+    for (const account of lives.accounts) {
+      let row = this.accountRows.get(account.id);
+      if (!row) {
+        row = new AccountRow(account.id, this.host);
+        this.accountRows.set(account.id, row);
+      }
+      if (this.accounts.children[lives.accounts.indexOf(account)] !== row.root) this.accounts.insertBefore(row.root, this.accounts.children[lives.accounts.indexOf(account)] ?? null);
+      const games = state.config.games.filter((game) => game.profileIds.includes(account.id)).map((game) => game.name);
+      row.update(account, accountName(state, account.id), games.join(', '), lives.maxOpenStreams);
+    }
+    const on = lives.accounts.filter(({ max }) => max > 0);
+    const total = on.reduce((sum, { max }) => sum + max, 0);
+    const gb = (Math.min(total, LIVES_AT_ONCE) * GB_PER_LIVE).toLocaleString(lang(), { maximumFractionDigits: 1 });
+    setText(
+      this.accountsNote,
+      total > LIVES_AT_ONCE ? L`Total escolhido: ${total}. O hub abre no máximo ${LIVES_AT_ONCE}, cerca de ${gb} GB de memória.` : L`Total escolhido: ${total}, cerca de ${gb} GB de memória.`,
+    );
+    if (on.length > 1 && !this.accountsOpened) {
+      this.accountsOpened = true;
+      this.accountsBox.open = true;
+    }
+
+    this.openAs.hidden = on.length < 2;
+    const options = on.map(({ id }) => [id, L`Abrir em ${accountName(state, id)}`]);
+    const signature = JSON.stringify(options);
+    if (signature === this.openAsSignature) return;
+    this.openAsSignature = signature;
+    const picked = this.openAs.value;
+    this.openAs.replaceChildren(...options.map(([value, text]) => new Option(text, value)));
+    if (on.some(({ id }) => id === picked)) this.openAs.value = picked;
+  }
+
   private setGames(change: (enabled: Set<string>) => void): void {
     const { supportedGameIds, enabledGameIds } = this.state.lives;
     const enabled = new Set(enabledGameIds);
@@ -455,7 +570,9 @@ class LivesPage {
     input.setAttribute('aria-label', L`Nome do canal ou link`);
     const submit = h('button', 'btn btn-secondary', L`Abrir canal`) as HTMLButtonElement;
     submit.type = 'submit';
-    const form = h('form', 'lv-add', platform, input, submit) as HTMLFormElement;
+    this.openAs.className = 'input';
+    this.openAs.setAttribute('aria-label', L`Conta que abre o canal`);
+    const form = h('form', 'lv-add', platform, input, this.openAs, submit) as HTMLFormElement;
     form.noValidate = true;
     form.addEventListener('submit', (event) => {
       event.preventDefault();
@@ -466,7 +583,7 @@ class LivesPage {
         return;
       }
       this.host.run(
-        this.host.api.livesOpenChannel(text, platform.value as LivePlatform, false).then(() => (input.value = '')),
+        this.host.api.livesOpenChannel(text, platform.value as LivePlatform, false, this.host.openAs?.()).then(() => (input.value = '')),
         L`Canal inválido. Informe o nome ou link da Twitch/Kick.`,
       );
     });
@@ -478,11 +595,14 @@ class LivesPage {
     const { lives } = state;
     const liveNow = lives.discoveredChannels.filter((channel) => channel.live === true).length;
     const openCount = lives.openChannelIds.length;
+    const waiting = liveNow === 0 && lives.sources.some((source) => source.gameId === 'pokeidle' && source.status === 'waiting-game');
     setText(
       this.summary,
       openCount === 0 && liveNow === 0
         ? L`Assista aos parceiros dos seus jogos e junte pontos para os bônus`
-        : L`Abertas: ${openCount}. Canais ao vivo: ${liveNow}.`,
+        : waiting
+          ? L`Abertas: ${openCount}. Esperando o PokeIdle mandar a lista de canais.`
+          : L`Abertas: ${openCount}. Canais ao vivo: ${liveNow}.`,
     );
     for (const platform of PLATFORMS) {
       const on = lives.auth[platform] === 'authenticated';
@@ -498,6 +618,7 @@ class LivesPage {
     for (const [value, btn] of Object.entries(this.modes)) btn.setAttribute('aria-pressed', String(lives.layoutMode === value));
     this.renderAutomation(lives);
     this.renderOptions(state);
+    this.renderAccounts(state);
     this.renderChannels(state, searching);
     this.activity.render(state);
   }
@@ -584,7 +705,8 @@ class LivesPage {
         return row;
       });
 
-    const open = lives.openChannelIds.filter((id) => lives.panels[id]).map((id) => ({ id }));
+    const order = (id: string): number => lives.accounts.findIndex((account) => account.id === lives.panels[id].accountId);
+    const open = lives.openChannelIds.filter((id) => lives.panels[id]).sort((a, b) => order(a) - order(b)).map((id) => ({ id }));
     const live = others.filter((channel) => channel.live === true);
     const off = others.filter((channel) => channel.live !== true);
     const onlyOff = open.length + live.length === 0;
@@ -619,6 +741,10 @@ class LivesPage {
       ...notes.map(([name, note]) => h('p', 'lv-note', h('strong', '', name), ` ${note}`)),
     );
   }
+}
+
+function accountName(state: ViewerStateSnapshot, id: string): string {
+  return id === ISOLATED ? L`Separada dos jogos` : (state.config.profiles.find((profile) => profile.id === id)?.label ?? id);
 }
 
 function gameName(games: readonly GameConfig[], id: string): string {
@@ -664,7 +790,7 @@ function rowModel(
     status: status.text,
     tone: status.tone,
     hint: status.hint ?? '',
-    facts: [viewers, ...games].filter(Boolean).join(' · '),
+    facts: [panel && lives.accounts.filter(({ max }) => max > 0).length > 1 ? accountName(state, panel.accountId) : null, viewers, ...games].filter(Boolean).join(' · '),
     points: points === undefined || points === null ? '' : L`${formatCompactNumber(points)} pontos`,
     today: [gained > 0 ? L`+${num(gained)} hoje` : null, claimed].filter(Boolean).join(' · '),
   };

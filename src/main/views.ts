@@ -33,7 +33,7 @@ import {
 } from './sessions';
 import { startAddress } from '../shared/game-link';
 import { L } from '../shared/messages';
-import { savedZoomFor, withGameZoom, withPanelZoom } from '../shared/zoom';
+import { fitZoomFor, savedZoomFor, withGameZoom, withoutZoom, withPanelZoom } from '../shared/zoom';
 
 interface Panel {
   view: WebContentsView;
@@ -448,6 +448,8 @@ export class PanelManager {
           this.revealAfterDrawing(panel, bounds.width, bounds.height);
         }
         panel.bounds = bounds;
+        const fit = game ? fitZoomFor(game, panel.state.profileId, bounds.width, bounds.height) : null;
+        if (fit !== null && fit !== panel.state.zoomFactor && !panel.view.webContents.isDestroyed()) this.applyZoom(panel, fit);
       }
     }
     this.placePanels();
@@ -764,18 +766,23 @@ export class PanelManager {
     }
   }
 
-  setPanelZoom(gameId: string, profileId: string, zoomFactor: number): void {
-    this.applyZoom(this.requirePanel(gameId, profileId), zoomFactor);
-    this.saveZoom(gameId, (game) => withPanelZoom(game, profileId, zoomFactor));
+  /** `null` gives the choice back to the hub. */
+  setPanelZoom(gameId: string, profileId: string, zoomFactor: number | null): void {
+    const panel = this.requirePanel(gameId, profileId);
+    this.saveZoom(gameId, (game) => (zoomFactor === null ? withoutZoom(game, profileId) : withPanelZoom(game, profileId, zoomFactor)));
+    this.applySavedZoom(panel);
     this.layout();
   }
 
-  setGameZoom(gameId: string, zoomFactor: number): void {
-    for (const panel of this.panels.values()) {
-      if (panel.state.gameId === gameId) this.applyZoom(panel, zoomFactor);
-    }
-    this.saveZoom(gameId, (game) => withGameZoom(game, zoomFactor));
+  setGameZoom(gameId: string, zoomFactor: number | null): void {
+    this.saveZoom(gameId, (game) => (zoomFactor === null ? withoutZoom(game) : withGameZoom(game, zoomFactor)));
+    for (const panel of this.panels.values()) if (panel.state.gameId === gameId) this.applySavedZoom(panel);
     this.layout();
+  }
+
+  private applySavedZoom(panel: Panel): void {
+    const game = this.config.games.find(({ id }) => id === panel.state.gameId);
+    if (game) this.applyZoom(panel, savedZoomFor(game, panel.state.profileId));
   }
 
   togglePanelMute(gameId: string, profileId: string): void {

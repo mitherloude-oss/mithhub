@@ -8,6 +8,7 @@ import {
   getSupportedLiveGameIds,
   isAllowedLiveExternalUrl,
   LIVES_PARTITION,
+  MAX_LIVES_PER_ACCOUNT,
   MAX_OPEN_LIVE_STREAMS,
   parseLiveChannelInput,
   resolveEnabledLiveGameIds,
@@ -15,6 +16,7 @@ import {
   planLiveLoad,
   parseChannelPoints,
   shouldBlockLiveEcoRequest,
+  type LiveAccountState,
   type LiveAuthStatus,
   type LiveChannel,
   type LiveLayoutMode,
@@ -51,6 +53,8 @@ import { getCleanChromeUserAgent } from './sessions';
 import { L } from '../shared/messages';
 
 interface LivePanel {
+  /** Account whose login it uses (a profile ID or the isolated one). */
+  account: string;
   view: WebContentsView;
   state: LivePanelRuntimeState;
   bounds: Rectangle;
@@ -168,10 +172,20 @@ export function getDefaultLivesConfig(): LivesConfig {
   };
 }
 
+/** An account allowed to keep streams open. */
+interface LiveSlot {
+  id: string;
+  profileId: string | null;
+  partition: string;
+  max: number;
+}
+
+const NO_AUTH: Record<LivePlatform, LiveAuthStatus> = { twitch: 'unknown', kick: 'unknown' };
+
 export class LiveManager {
   private readonly panels = new Map<string, LivePanel>();
   private readonly openOrder: string[] = [];
-  private hibernatedChannels: LiveChannel[] = [];
+  private hibernatedChannels: Array<{ channel: LiveChannel; account: string }> = [];
   private readonly authManager: LiveAuthManager;
   private readonly popups: PopupManager;
   private active = false;
@@ -179,10 +193,7 @@ export class LiveManager {
   private catalogOpen = false;
   private focusedChannelId: string | null = null;
   private panelRects: LivePanelRect[] = [];
-  private authStatus: Record<LivePlatform, LiveAuthStatus> = {
-    twitch: 'unknown',
-    kick: 'unknown',
-  };
+  private authByAccount: Record<string, Record<LivePlatform, LiveAuthStatus>> = {};
   private isDiscovering = false;
   private lastDiscoveredAt: number | null = null;
   private discoveredChannels: LiveChannel[] = [];
@@ -199,6 +210,8 @@ export class LiveManager {
   /** Until when the hub still tries to open streams by itself after starting. */
   private startUntil = Date.now() + START_WINDOW_MS;
   private startTriedAt = 0;
+  /** The person asked for lives before the list of channels existed: the free places wait for it. */
+  private loadAsked = false;
   private check: LiveCheckReport = { at: null, running: false, offline: false, waiting: [], lastSwitch: null };
   private readonly looks = new Map<string, { live: boolean; at: number }>();
   private foundAvatars: Record<string, string> = {};
@@ -224,6 +237,7 @@ export class LiveManager {
     this.popups = new PopupManager(window);
     this.syncPinnedToDiscovered();
     void this.refreshAuth();
+    this.discovery.onFirstList = () => void this.listArrived();
     this.playerPollTimer = setInterval(() => {
       void this.pollPlayerStatuses();
     }, PLAYER_POLL_MS);
@@ -263,11 +277,49 @@ export class LiveManager {
     return profiles[0]?.id ?? null;
   }
 
-  private currentPartition(): string {
-    const profileId = this.resolveSessionProfileId();
-    if (!profileId) return LIVES_PARTITION;
-    const profile = this.getAppConfig().profiles.find((p) => p.id === profileId);
-    return profile?.partition ?? LIVES_PARTITION;
+  private partitionOf(accountId: string): string {
+    return this.getAppConfig().profiles.find((p) => p.id === accountId)?.partition ?? LIVES_PARTITION;
+  }
+
+  private get mainAccount(): string {
+    return resolveLiveProfileKey(this.resolveSessionProfileId());
+  }
+
+  /** The main account first, then the others the person turned on. */
+  private slots(): LiveSlot[] {
+    const main = this.mainAccount;
+    const chosen = this.livesConfig.livesByAccount ?? {};
+    return [
+      {
+        id: main,
+        profileId: this.resolveSessionProfileId(),
+        partition: this.partitionOf(main),
+        max: Math.min(MAX_OPEN_LIVE_STREAMS, Math.max(1, this.livesConfig.maxOpenStreams)),
+      },
+      ...this.getAppConfig()
+        .profiles.filter(({ id }) => id !== main && (chosen[id] ?? 0) > 0)
+        .map(({ id, partition }) => ({ id, profileId: id, partition, max: Math.min(MAX_LIVES_PER_ACCOUNT, chosen[id]) })),
+    ];
+  }
+
+  private authOf(accountId: string): Record<LivePlatform, LiveAuthStatus> {
+    return this.authByAccount[accountId] ?? NO_AUTH;
+  }
+
+  private openOf(accountId: string): string[] {
+    return this.openOrder.filter((id) => this.panels.get(id)?.account === accountId);
+  }
+
+  private accountStates(): LiveAccountState[] {
+    const slots = this.slots();
+    const others = this.getAppConfig().profiles.filter(({ id }) => !slots.some((slot) => slot.id === id));
+    return [...slots.map(({ id, max }) => ({ id, max })), ...others.map(({ id }) => ({ id, max: 0 }))].map(({ id, max }, i) => ({
+      id,
+      max,
+      main: i === 0,
+      open: this.openOf(id).length,
+      auth: { ...this.authOf(id) },
+    }));
   }
 
   get snapshot(): LivesSnapshot {
@@ -290,9 +342,10 @@ export class LiveManager {
       hibernatedCount: this.hibernatedChannels.length,
       maxOpenStreams: cfg.maxOpenStreams,
       sessionProfileId,
+      accounts: this.accountStates(),
       supportedGameIds,
       enabledGameIds,
-      auth: { ...this.authStatus },
+      auth: { ...this.authOf(this.mainAccount) },
       isDiscovering: this.isDiscovering,
       lastDiscoveredAt: this.lastDiscoveredAt,
       points: this.knownPoints(),
@@ -355,9 +408,10 @@ export class LiveManager {
   }
 
   async refreshAuth(): Promise<Record<LivePlatform, LiveAuthStatus>> {
-    this.authStatus = await checkAllLiveAuth(this.currentPartition());
+    const found = await Promise.all(this.slots().map(async ({ id, partition }) => [id, await checkAllLiveAuth(partition)] as const));
+    this.authByAccount = { ...this.authByAccount, ...Object.fromEntries(found) };
     this.onStateChange();
-    return this.authStatus;
+    return found[0][1];
   }
 
   async setSessionProfile(profileId: string | null): Promise<void> {
@@ -375,24 +429,27 @@ export class LiveManager {
     }
 
     this.authManager.dispose();
-    this.updateLivesConfig((prev) => ({
-      ...prev,
-      sessionProfileId: nextProfileId,
-    }));
+    const previousAccount = this.mainAccount;
+    this.updateLivesConfig((prev) => {
+      const { [nextProfileId ?? '']: _nowMain, ...others } = prev.livesByAccount ?? {};
+      return { ...prev, sessionProfileId: nextProfileId, livesByAccount: others };
+    });
 
     // Recreate any open live views so they attach to the newly selected Electron session.
     const previousChannels: LiveChannel[] = [];
     const previousFocus = this.focusedChannelId;
     for (const id of [...this.openOrder]) {
       const panel = this.panels.get(id);
-      if (!panel) continue;
+      if (!panel || panel.account !== previousAccount) continue;
       previousChannels.push(this.channelOf(panel));
       this.removePanel(id, panel);
+      this.openOrder.splice(this.openOrder.indexOf(id), 1);
     }
-    this.openOrder.length = 0;
-    this.focusedChannelId = null;
+    if (previousFocus && !this.panels.has(previousFocus)) this.focusedChannelId = null;
 
-    for (const ch of previousChannels) {
+    // The new main account may already have streams of its own: the limit still holds.
+    const { id: mainId, max } = this.slots()[0];
+    for (const ch of previousChannels.slice(0, Math.max(0, max - this.openOf(mainId).length))) {
       this.openChannelInternal(ch);
     }
     if (previousFocus && this.panels.has(previousFocus)) {
@@ -419,14 +476,18 @@ export class LiveManager {
     await shell.openExternal(url);
   }
 
-  async openPlatformLogin(platform: LivePlatform): Promise<LiveAuthStatus> {
-    const previousStatus = this.authStatus[platform];
-    const partition = this.currentPartition();
+  async openPlatformLogin(platform: LivePlatform, account = this.mainAccount): Promise<LiveAuthStatus> {
+    const previousStatus = this.authOf(account)[platform];
+    const partition = this.partitionOf(account);
+    const setStatus = (status: LiveAuthStatus): void => {
+      this.authByAccount = { ...this.authByAccount, [account]: { ...this.authOf(account), [platform]: status } };
+    };
+    const name = account === this.mainAccount ? undefined : this.getAppConfig().profiles.find(({ id }) => id === account)?.label;
     const status = await this.authManager.openLoginWindow(
       platform,
       partition,
       () => {
-        this.authStatus[platform] = 'authenticated';
+        setStatus('authenticated');
         this.onStateChange();
       },
       () => {
@@ -435,15 +496,17 @@ export class LiveManager {
           'info',
         );
       },
+      name,
     );
-    this.authStatus[platform] = status;
+    setStatus(status);
     // Reload open channels of that platform only when transitioning into authenticated state.
     if (previousStatus !== 'authenticated' && status === 'authenticated') {
       for (const panel of this.panels.values()) {
-        if (panel.state.platform === platform && !panel.view.webContents.isDestroyed()) {
+        if (panel.account === account && panel.state.platform === platform && !panel.view.webContents.isDestroyed()) {
           panel.view.webContents.reload();
         }
       }
+      if (account !== this.mainAccount) void this.fillAccounts();
     }
     this.onStateChange();
     return status;
@@ -486,7 +549,11 @@ export class LiveManager {
   async loadOnlineLives(filterGameId?: string): Promise<LoadOnlineLivesResult> {
     this.loadingOnline = true;
     try {
-      return await this.searchAndOpen(filterGameId);
+      const result = await this.searchAndOpen(filterGameId);
+      const others = await this.fillOthers(this.discoveredChannels, filterGameId);
+      return others > 0
+        ? { ...result, openedCount: result.openedCount + others, message: `${result.message} ${L`Nas outras contas: ${others} aberta(s).`}` }
+        : result;
     } finally {
       this.loadingOnline = false;
     }
@@ -498,10 +565,14 @@ export class LiveManager {
       this.refreshAuth(),
     ]);
 
-    const maxOpen = Math.min(
-      MAX_OPEN_LIVE_STREAMS,
-      Math.max(1, this.livesConfig.maxOpenStreams),
-    );
+    if (!filterGameId && this.sources.some((source) => source.status === 'waiting-game')) {
+      this.loadAsked = true;
+      this.startUntil = Date.now() + START_WINDOW_MS;
+    }
+
+    const main = this.mainAccount;
+    const maxOpen = this.slots()[0].max;
+    const elsewhere = (id: string): boolean => this.panels.has(id) && this.panels.get(id)?.account !== main;
     const supportedGameIds = getSupportedLiveGameIds(this.getAppConfig().games);
     const enabledGameIds = resolveEnabledLiveGameIds(
       this.livesConfig.enabledGamesByProfile,
@@ -520,7 +591,7 @@ export class LiveManager {
       ? channels.filter((c) => c.gameIds.includes(filterGameId))
       : filterLiveChannelsByEnabledGames(channels, enabledGameIds);
     const liveCandidates = rankLiveChannels(
-      scopedChannels.filter((c) => c.live === true),
+      scopedChannels.filter((c) => c.live === true && !elsewhere(c.id)),
       this.knownPoints(),
     );
     const fallbackPinned =
@@ -531,7 +602,7 @@ export class LiveManager {
       liveCandidates,
       auth,
       maxOpen,
-      [...this.panels.keys()],
+      this.openOf(main),
       channels.map((channel) => ({ ...channel, live: this.panels.get(channel.id)?.state.live ?? channel.live })),
     );
     const { skippedUnauthenticatedPlatforms } = plan;
@@ -721,6 +792,7 @@ export class LiveManager {
     input: string,
     fallbackPlatform: LivePlatform = 'twitch',
     pin = false,
+    account?: string,
   ): LiveChannel {
     const parsed = parseLiveChannelInput(input, fallbackPlatform);
     if (!parsed) {
@@ -747,7 +819,7 @@ export class LiveManager {
       this.discoveredChannels = [...this.discoveredChannels, channel];
     }
 
-    this.openChannelInternal(channel);
+    this.openChannelInternal(channel, this.accountOr(account));
     this.catalogOpen = false;
     if (this.focusedChannelId !== null) {
       this.focusedChannelId = null;
@@ -757,10 +829,10 @@ export class LiveManager {
     return channel;
   }
 
-  openChannelById(channelId: string): void {
+  openChannelById(channelId: string, account?: string): void {
     const channel = this.discoveredChannels.find((c) => c.id === channelId);
     if (!channel) throw new Error(L`Canal não encontrado`);
-    this.openChannelInternal(channel);
+    this.openChannelInternal(channel, this.accountOr(account));
     this.catalogOpen = false;
     if (this.focusedChannelId !== null) {
       this.focusedChannelId = null;
@@ -769,9 +841,16 @@ export class LiveManager {
     this.layout();
   }
 
+  /** The account asked for when it is one that may open streams, else the main one. */
+  private accountOr(account: string | undefined): string {
+    return this.slots().some(({ id }) => id === account) ? account! : this.mainAccount;
+  }
+
   closeChannel(channelId: string): void {
     const panel = this.panels.get(channelId);
     if (!panel) return;
+    // Who closes one does not want the free place filled again.
+    this.startUntil = 0;
     this.removePanel(channelId, panel);
     const idx = this.openOrder.indexOf(channelId);
     if (idx !== -1) this.openOrder.splice(idx, 1);
@@ -803,11 +882,12 @@ export class LiveManager {
    */
   async hibernateAllChannels(): Promise<number> {
     if (this.openOrder.length === 0) return 0;
-    const saved: LiveChannel[] = [];
+    this.startUntil = 0;
+    const saved: Array<{ channel: LiveChannel; account: string }> = [];
     for (const id of [...this.openOrder]) {
       const panel = this.panels.get(id);
       if (!panel) continue;
-      saved.push(this.channelOf(panel));
+      saved.push({ channel: this.channelOf(panel), account: panel.account });
       this.removePanel(id, panel);
     }
     this.openOrder.length = 0;
@@ -828,8 +908,8 @@ export class LiveManager {
     const toRestore = [...this.hibernatedChannels];
     this.hibernatedChannels = [];
     let opened = 0;
-    for (const ch of toRestore) {
-      if (this.openChannelInternal(ch)) opened += 1;
+    for (const { channel, account } of toRestore) {
+      if (this.openChannelInternal(channel, this.accountOr(account))) opened += 1;
     }
     if (opened > 0) {
       this.catalogOpen = false;
@@ -870,11 +950,73 @@ export class LiveManager {
 
   setMaxOpenStreams(maxOpenStreams: number): void {
     const clamped = Math.min(
-      MAX_OPEN_LIVE_STREAMS,
+      MAX_LIVES_PER_ACCOUNT,
+  MAX_OPEN_LIVE_STREAMS,
       Math.max(1, Math.round(maxOpenStreams)),
     );
     this.updateLivesConfig((prev) => ({ ...prev, maxOpenStreams: clamped, maxOpenStreamsChosen: true }));
     this.onStateChange();
+  }
+
+  /** Streams an account besides the main one keeps open; 0 turns it off and closes what it had. */
+  async setAccountLives(profileId: string, count: number): Promise<void> {
+    if (profileId === this.mainAccount || !this.getAppConfig().profiles.some(({ id }) => id === profileId)) {
+      throw new Error(L`Perfil de sessão inválido`);
+    }
+    const max = Math.min(MAX_LIVES_PER_ACCOUNT, Math.max(0, Math.round(count)));
+    this.updateLivesConfig((prev) => {
+      const { [profileId]: _old, ...others } = prev.livesByAccount ?? {};
+      return { ...prev, livesByAccount: max > 0 ? { ...others, [profileId]: max } : others };
+    });
+    this.closeSome(this.openOf(profileId).slice(max));
+    await this.refreshAuth();
+    if (max > 0) void this.fillAccounts();
+  }
+
+  /** After a login or a new number: opens what is missing in the other accounts, without any login window. */
+  private async fillAccounts(): Promise<void> {
+    if (this.loadingOnline) return;
+    const channels = await this.discoverChannels(false, true).catch(() => [] as LiveChannel[]);
+    await this.fillOthers(channels);
+  }
+
+  private async fillOthers(channels: readonly LiveChannel[], filterGameId?: string): Promise<number> {
+    const others = this.slots().slice(1);
+    if (this.disposed || others.length === 0) return 0;
+    const opened = others.reduce((sum, slot) => sum + this.fillSlot(slot, channels, filterGameId), 0);
+    if (opened > 0) this.layout();
+    return opened;
+  }
+
+  /** Opens streams in the free places of one account, only where it is logged in and never one already open in another. */
+  private fillSlot(slot: LiveSlot, channels: readonly LiveChannel[], filterGameId?: string): number {
+    const auth = this.authOf(slot.id);
+    const enabled = filterGameId
+      ? [filterGameId]
+      : resolveEnabledLiveGameIds(
+          this.livesConfig.enabledGamesByProfile,
+          this.resolveSessionProfileId(),
+          getSupportedLiveGameIds(this.getAppConfig().games),
+        );
+    const live = rankLiveChannels(
+      filterLiveChannelsByEnabledGames(channels, enabled).filter(
+        (channel) => channel.live === true && auth[channel.platform] === 'authenticated' && !this.panels.has(channel.id),
+      ),
+      this.knownPoints(slot.id),
+    );
+    const { toOpen } = planLiveLoad(
+      live,
+      auth,
+      slot.max,
+      this.openOf(slot.id),
+      channels.map((channel) => ({ ...channel, live: this.panels.get(channel.id)?.state.live ?? channel.live })),
+    );
+    let opened = 0;
+    for (const channel of toOpen) {
+      if (this.panels.size >= MAX_OPEN_LIVE_STREAMS) break;
+      if (!this.panels.has(channel.id) && this.openInFreeSlot(channel, slot.id)) opened += 1;
+    }
+    return opened;
   }
 
   setEnabledGames(gameIds: string[] | null): void {
@@ -1074,15 +1216,13 @@ export class LiveManager {
     this.openOrder.length = 0;
   }
 
-  private knownPoints(): Record<string, number> {
-    const key = resolveLiveProfileKey(this.resolveSessionProfileId());
-    return this.livesConfig.pointsByProfile?.[key] ?? {};
+  private knownPoints(account = this.mainAccount): Record<string, number> {
+    return this.livesConfig.pointsByProfile?.[account] ?? {};
   }
 
   /** Reads the balance the page already shows; nothing is clicked or redeemed. */
   private async readPoints(): Promise<void> {
-    const key = resolveLiveProfileKey(this.resolveSessionProfileId());
-    const found: Record<string, number> = {};
+    const found: Record<string, Record<string, number>> = {};
     await Promise.all(
       [...this.panels.values()].map(async (panel) => {
         const wc = panel.view.webContents;
@@ -1104,14 +1244,15 @@ export class LiveManager {
           addLiveGain(this.log, 'points', panel.state.channelId, gained, Date.now());
         }
         panel.state.points = points;
-        found[panel.state.channelId] = points;
+        (found[panel.account] ??= {})[panel.state.channelId] = points;
       }),
     );
     if (Object.keys(found).length === 0) return;
-    this.updateLivesConfig((prev) => ({
-      ...prev,
-      pointsByProfile: { ...prev.pointsByProfile, [key]: { ...prev.pointsByProfile?.[key], ...found } },
-    }));
+    this.updateLivesConfig((prev) => {
+      const pointsByProfile = { ...prev.pointsByProfile };
+      for (const [account, points] of Object.entries(found)) pointsByProfile[account] = { ...pointsByProfile[account], ...points };
+      return { ...prev, pointsByProfile };
+    });
     this.onStateChange();
   }
 
@@ -1216,7 +1357,7 @@ export class LiveManager {
   }
 
   private userAgent(): string {
-    return getLivesSession(this.currentPartition()).getUserAgent();
+    return getLivesSession(this.partitionOf(this.mainAccount)).getUserAgent();
   }
 
   private checkSoon(afterMs: number): void {
@@ -1297,26 +1438,25 @@ export class LiveManager {
     }
   }
 
+  private async listArrived(): Promise<void> {
+    if (this.disposed) return;
+    await this.discoverChannels(true, true).catch(() => {});
+    this.startTriedAt = 0;
+    await this.openAtStart();
+  }
+
   /** "Abrir as lives ao iniciar": only where there is a login, so no window ever pops up. */
   private async openAtStart(): Promise<void> {
-    if (this.livesConfig.openOnStart === false || this.loadingOnline || this.getAppConfig().hiddenTabs?.includes('lives') || Date.now() > this.startUntil || Date.now() - this.startTriedAt < START_RETRY_MS) return;
+    if ((this.livesConfig.openOnStart === false && !this.loadAsked) || this.loadingOnline || this.getAppConfig().hiddenTabs?.includes('lives') || Date.now() > this.startUntil || Date.now() - this.startTriedAt < START_RETRY_MS) return;
     this.startTriedAt = Date.now();
-    const auth = await this.refreshAuth();
-    if (auth.twitch !== 'authenticated' && auth.kick !== 'authenticated') return;
+    await this.refreshAuth();
+    const ready = this.slots().filter(({ id }) => Object.values(this.authOf(id)).includes('authenticated'));
+    if (ready.length === 0) return;
     const channels = await this.discoverChannels(false, true);
-    if (this.disposed || this.loadingOnline || this.panels.size > 0 || Date.now() > this.startUntil) return;
-    const enabled = resolveEnabledLiveGameIds(
-      this.livesConfig.enabledGamesByProfile,
-      this.resolveSessionProfileId(),
-      getSupportedLiveGameIds(this.getAppConfig().games),
-    );
-    const live = rankLiveChannels(
-      filterLiveChannelsByEnabledGames(channels, enabled).filter((channel) => channel.live === true && auth[channel.platform] === 'authenticated'),
-      this.knownPoints(),
-    );
-    const { toOpen } = planLiveLoad(live, auth, Math.min(MAX_OPEN_LIVE_STREAMS, this.livesConfig.maxOpenStreams), [], channels);
-    for (const channel of toOpen) this.openChannelInternal(channel);
-    if (toOpen.length > 0) this.layout();
+    if (this.disposed || this.loadingOnline || Date.now() > this.startUntil) return;
+    const opened = ready.reduce((sum, slot) => sum + this.fillSlot(slot, channels), 0);
+    if (this.panels.size >= MAX_OPEN_LIVE_STREAMS || ready.every(({ id, max }) => this.openOf(id).length >= max)) this.startUntil = 0;
+    if (opened > 0) this.layout();
   }
 
   private checkEveryMs(): number {
@@ -1341,7 +1481,7 @@ export class LiveManager {
 
   /** Puts another live stream in the place of each one that ended; answers which found none. */
   private async replaceEnded(ended: LivePanel[]): Promise<string[]> {
-    const [auth, channels] = await Promise.all([this.refreshAuth(), this.discoverChannels(true, true)]);
+    const [, channels] = await Promise.all([this.refreshAuth(), this.discoverChannels(true, true)]);
     // Favorites can be outside the games' lists: their own page tells whether they are live right now.
     const asked = (id: string): boolean => Date.now() - (this.looks.get(id)?.at ?? 0) < LIVE_CONFIRM_MS / 2;
     await Promise.all(
@@ -1363,7 +1503,7 @@ export class LiveManager {
     for (const panel of ended) {
       const from = panel.state;
       while (stillThere(panel) && !this.isWatching(panel)) {
-        const next = planLiveSwitch([{ id: from.channelId, platform: from.platform }], [...this.panels.keys()], candidates, auth)[0]?.to;
+        const next = planLiveSwitch([{ id: from.channelId, platform: from.platform }], [...this.panels.keys()], candidates, this.authOf(panel.account))[0]?.to;
         if (!next) break;
         candidates = candidates.filter((channel) => channel.id !== next.id);
         // The game's list can be some minutes behind: the channel itself has the last word.
@@ -1381,9 +1521,9 @@ export class LiveManager {
   }
 
   /** Opens a stream in the place of one that ended, when there is one, so the limit still holds. */
-  private openInFreeSlot(channel: LiveChannel): boolean {
-    const ended = [...this.panels.values()].find((panel) => panel.offSince !== undefined && !this.isWatching(panel));
-    return ended ? this.swapPanel(ended, channel) : this.openChannelInternal(channel);
+  private openInFreeSlot(channel: LiveChannel, account = this.mainAccount): boolean {
+    const ended = [...this.panels.values()].find((panel) => panel.account === account && panel.offSince !== undefined && !this.isWatching(panel));
+    return ended ? this.swapPanel(ended, channel) : this.openChannelInternal(channel, account);
   }
 
   /** The new stream takes the same position, and the screen when the old one was open on it. */
@@ -1394,7 +1534,7 @@ export class LiveManager {
     this.removePanel(oldId, old);
     if (index !== -1) this.openOrder.splice(index, 1);
     if (focused) this.focusedChannelId = null;
-    if (!this.openChannelInternal(next)) return false;
+    if (!this.openChannelInternal(next, old.account)) return false;
     this.openOrder.splice(this.openOrder.indexOf(next.id), 1);
     this.openOrder.splice(index === -1 ? this.openOrder.length : index, 0, next.id);
     if (focused) {
@@ -1404,8 +1544,28 @@ export class LiveManager {
     return true;
   }
 
+  /** Streams of an account that was removed from the hub or turned off have no place anymore. */
+  private dropOrphans(): void {
+    const known = new Set(this.slots().map(({ id }) => id));
+    const gone = this.openOrder.filter((id) => !known.has(this.panels.get(id)?.account ?? ''));
+    if (gone.length > 0) this.closeSome(gone);
+  }
+
+  private closeSome(ids: readonly string[]): void {
+    for (const id of ids) {
+      const panel = this.panels.get(id);
+      if (!panel) continue;
+      this.removePanel(id, panel);
+      this.openOrder.splice(this.openOrder.indexOf(id), 1);
+      if (this.focusedChannelId === id) this.focusedChannelId = null;
+    }
+    this.applyZoomForMode();
+    this.layout();
+  }
+
   private async pollPlayerStatuses(): Promise<void> {
     if (this.disposed) return;
+    this.dropOrphans();
     const gap = Date.now() - this.polledAt;
     const elapsed = Math.min(gap, PLAYER_POLL_MS * 3);
     this.polledAt = Date.now();
@@ -1421,7 +1581,8 @@ export class LiveManager {
       void this.openAtStart();
       return;
     }
-    this.startUntil = 0;
+    // Favorites can open before the list of channels exists: the other places are filled when it comes.
+    void this.openAtStart();
     const due = this.checkEveryMs() > 0 && Date.now() - this.checkedAt >= this.checkEveryMs();
     if (due || (this.recheckAt !== null && Date.now() >= this.recheckAt)) void this.checkOpenLives();
     let changed = false;
@@ -1521,10 +1682,13 @@ export class LiveManager {
   }
 
   async trimMemory(): Promise<number> {
-    const liveSession = getLivesSession(this.currentPartition());
-    await liveSession.clearCache().catch(() => {});
-    await liveSession.clearCodeCaches({}).catch(() => {});
-    return 1;
+    const slots = this.slots();
+    for (const { partition } of slots) {
+      const liveSession = getLivesSession(partition);
+      await liveSession.clearCache().catch(() => {});
+      await liveSession.clearCodeCaches({}).catch(() => {});
+    }
+    return slots.length;
   }
 
   private async syncCompactCss(panel: LivePanel): Promise<void> {
@@ -1556,7 +1720,7 @@ export class LiveManager {
     }
   }
 
-  private openChannelInternal(channel: LiveChannel): boolean {
+  private openChannelInternal(channel: LiveChannel, account = this.mainAccount): boolean {
     if (this.panels.has(channel.id)) {
       return false;
     }
@@ -1564,7 +1728,8 @@ export class LiveManager {
     if (this.openOrder.length >= MAX_OPEN_LIVE_STREAMS) {
       // Evict the oldest unpinned stream, or oldest overall
       const evictId =
-        this.openOrder.find((id) => !this.panels.get(id)?.state.pinned) ??
+        this.openOf(account).find((id) => !this.panels.get(id)?.state.pinned) ??
+        this.openOf(account)[0] ??
         this.openOrder[0];
       if (evictId) {
         const old = this.panels.get(evictId);
@@ -1574,7 +1739,7 @@ export class LiveManager {
       }
     }
 
-    const activePartition = this.currentPartition();
+    const activePartition = this.partitionOf(account);
     const liveSession = getLivesSession(activePartition);
     const blockedSet = ensureLiveEcoRequestHook(liveSession);
     const view = new WebContentsView({
@@ -1590,13 +1755,14 @@ export class LiveManager {
     if ((this.livesConfig.ecoMode ?? true) && this.livesConfig.layoutMode !== 'grid') {
       blockedSet.add(webContents.id);
     }
-    this.hibernatedChannels = this.hibernatedChannels.filter((c) => c.id !== channel.id);
+    this.hibernatedChannels = this.hibernatedChannels.filter((saved) => saved.channel.id !== channel.id);
     webContents.setUserAgent(getCleanChromeUserAgent(webContents.getUserAgent()));
 
     const initialMuted = this.livesConfig.muteByDefault;
     const initialZoom = this.currentTargetZoom();
 
     const state: LivePanelRuntimeState = {
+      accountId: account,
       channelId: channel.id,
       platform: channel.platform,
       slug: channel.slug,
@@ -1609,7 +1775,7 @@ export class LiveManager {
       errorText: null,
       isMuted: initialMuted,
       playerStatus: 'unknown',
-      points: this.knownPoints()[channel.id] ?? null,
+      points: this.knownPoints(account)[channel.id] ?? null,
       zoomFactor: initialZoom,
       hasPopup: false,
       pinned: channel.pinned,
@@ -1618,6 +1784,7 @@ export class LiveManager {
     };
 
     const panel: LivePanel = {
+      account,
       view,
       state,
       bounds: { x: 0, y: 0, width: 640, height: 380 },
@@ -1657,7 +1824,7 @@ export class LiveManager {
 
     // Refresh platform auth if the user signs in directly inside a live channel view.
     webContents.on('did-navigate', () => {
-      if (this.authStatus[channel.platform] !== 'authenticated') {
+      if (this.authOf(account)[channel.platform] !== 'authenticated') {
         void this.refreshAuth();
       }
     });

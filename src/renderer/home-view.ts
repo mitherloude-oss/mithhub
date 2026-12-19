@@ -10,6 +10,7 @@ import { compareToday, daySeries, HOME_DAYS, lastDays, type DaySeries } from './
 import { icon } from './icons.js';
 import { L } from './messages.js';
 import { hoursText } from './profile-view.js';
+import { homeFacts } from './valor-facts.js';
 
 /** Longer than the entrance movement; the class goes away after it, so data updates never replay it. */
 const ENTRANCE_MS = 900;
@@ -114,6 +115,8 @@ class GameSection {
   private readonly averageLabel = h('span', 'home-average-label');
   private readonly slots: Array<{ root: HTMLElement; bar: HTMLElement; peak: HTMLElement; day: HTMLElement }> = [];
   private readonly rows = new Map<ProfileId, AccountRow>();
+  private readonly extra = h('div', 'home-extra hidden');
+  private extraSignature = '';
   private details: DayDetail[] = [];
   /** Day under the pointer or the focus, so an update also refreshes its details. */
   private shownDay: number | null = null;
@@ -202,6 +205,7 @@ class GameSection {
         button(L`Abrir`, 'btn btn-secondary btn-sm', () => this.host.open(game.id, null)),
       ),
       h('div', 'home-game-body', this.todayEl, chart, this.note, accounts),
+      this.extra,
     );
   }
 
@@ -237,8 +241,33 @@ class GameSection {
     this.drawToday(series, texts.unit, pokemon?.[TODAY] ?? 0);
     this.drawChart(series, texts.caption);
     game.profileIds.forEach((id, i) => this.drawAccount(state, game, id, names[i], series.byAccount[i][TODAY], days[TODAY]));
+    if (game.id === 'valoridle') this.drawValor(state, game, names);
     if (this.shownDay !== null) this.showDay(this.shownDay);
     return !empty;
+  }
+
+  /** What the game says of each account right now, under the days. */
+  private drawValor(state: ViewerStateSnapshot, game: GameConfig, names: readonly string[]): void {
+    const accounts = game.profileIds.flatMap((id, i) => {
+      const save = state.valorIdle.profiles[id];
+      return save ? [{ name: names[i], facts: homeFacts(save) }] : [];
+    });
+    this.extra.classList.toggle('hidden', accounts.length === 0);
+    const signature = JSON.stringify(accounts);
+    if (signature === this.extraSignature) return;
+    this.extraSignature = signature;
+    if (accounts.length === 0) return;
+    // One account reads better as a sheet; more of them, as one line each under the same titles.
+    this.extra.replaceChildren(
+      accounts.length === 1
+        ? h('dl', '', ...accounts[0].facts.map(([label, value]) => h('div', '', h('dt', '', label), h('dd', '', value))))
+        : h(
+            'table',
+            '',
+            h('thead', '', h('tr', '', h('th', '', L`Conta`), ...accounts[0].facts.map(([label]) => h('th', '', label)))),
+            h('tbody', '', ...accounts.map(({ name, facts }) => h('tr', '', h('th', '', name), ...accounts[0].facts.map(([label]) => h('td', '', facts.find(([own]) => own === label)?.[1] ?? '—'))))),
+          ),
+    );
   }
 
   private drawToday(series: DaySeries, unit: string, pokemon: number): void {

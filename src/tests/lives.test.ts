@@ -536,4 +536,12 @@ describe('lighter lives and channel points', () => {
     });
     assert.deepEqual(lives?.pointsByProfile, { 'profile-1': { 'kick:b': 50 } });
   });
+
+  it('keeps the other accounts with streams of their own, up to four each', () => {
+    const base = validateAndNormalizeConfig({});
+    const ids = base.profiles.map(({ id }) => id);
+    const read = (livesByAccount: unknown) => validateAndNormalizeConfig({ ...base, lives: { ...base.lives, sessionProfileId: ids[0], livesByAccount } }).lives?.livesByAccount;
+    assert.deepEqual(read({ [ids[0]]: 2, [ids[1]]: 4, [ids[2]]: 5, ghost: 1 }), { [ids[1]]: 4 });
+    assert.equal(read({ [ids[1]]: 0 }), undefined);
+  });
 });

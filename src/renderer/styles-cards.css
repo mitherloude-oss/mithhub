@@ -468,6 +468,10 @@
   gap: 8px;
 }
 
+.sv-maps--wide .sv-map {
+  grid-template-columns: 102px minmax(0, 1fr) auto;
+}
+
 .sv-map-tag,
 .sv-map-loss {
   color: var(--text-muted);
@@ -1034,6 +1038,20 @@
   font-weight: 600;
 }
 
+.vt-row--go {
+  align-items: center;
+}
+
+.vt-row--go > :first-child {
+  flex: 1 1 0;
+}
+
+.vt-row--go > .sv-num {
+  flex-shrink: 0;
+  font-weight: 600;
+  text-align: right;
+}
+
 .vt-strong {
   font-weight: 600;
 }
@@ -1051,7 +1069,7 @@
 
 /* Tools of the game on screen, in the sidebar. */
 .game-tools-title {
-  padding: 0 12px 4px;
+  padding: 0 6px 6px;
   color: var(--text-muted);
   font-size: 12.5px;
 }

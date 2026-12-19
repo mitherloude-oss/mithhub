@@ -535,13 +535,55 @@ button {
   border-radius: 5px;
 }
 
-#game-tools .game-tab,
-#game-tools .game-tools-title {
-  color: var(--side-tool);
+/* The tools sit in a box of their own, each with its icon: they act, the rows above only open. */
+#game-tools {
+  flex-shrink: 0;
+  margin-top: 14px;
+  padding: 10px 6px 6px;
+  border: 1px solid color-mix(in srgb, var(--side-tool) 38%, var(--sidebar-bg));
+  border-radius: var(--radius-md);
+  background-color: color-mix(in srgb, var(--side-tool) 9%, var(--sidebar-bg));
+}
+
+#game-tools .game-tab {
+  gap: 9px;
+  height: 36px;
+  padding: 0 6px 0 5px;
+  font-size: 13.5px;
+}
+
+#game-tools .game-tab:hover {
+  background-color: color-mix(in srgb, var(--side-tool) 18%, var(--sidebar-bg));
 }
 
 #game-tools .game-tab.active {
-  box-shadow: inset 3px 0 0 var(--side-tool);
+  background-color: color-mix(in srgb, var(--side-tool) 28%, var(--sidebar-bg));
+}
+
+.game-tool-icon {
+  display: grid;
+  flex: 0 0 24px;
+  height: 24px;
+  place-items: center;
+  border-radius: 6px;
+  background-color: color-mix(in srgb, var(--side-tool) 22%, var(--sidebar-bg));
+  color: var(--side-tool);
+}
+
+.game-tool-icon .btn-svg {
+  width: 15px;
+  height: 15px;
+}
+
+#game-tools .game-tab.active .game-tool-icon {
+  background-color: var(--side-tool);
+  color: var(--sidebar-bg);
+}
+
+.game-tool-name {
+  flex: 1 1 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* An account row holds two buttons: open it, and rename it */

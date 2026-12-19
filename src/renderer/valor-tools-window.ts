@@ -5,6 +5,7 @@ import { h } from './eco-views.js';
 import { compactNumber } from './format.js';
 import { L } from './messages.js';
 import { patch } from './simple-view.js';
+import type { IconName } from './icons.js';
 
 const GAME_ID = 'valoridle';
 
@@ -14,6 +15,8 @@ const percent = (value: number): string => `${Math.round(value * 100)}%`;
 
 export const VALOR_TOOLS = ['new', 'all', 'stages', 'market', 'copy'] as const;
 export type ValorTool = (typeof VALOR_TOOLS)[number];
+
+export const VALOR_TOOL_ICONS: Record<ValorTool, IconName> = { new: 'search', all: 'shield', stages: 'trend', market: 'tag', copy: 'copy' };
 
 export function valorToolName(tool: ValorTool): string {
   switch (tool) {
@@ -47,6 +50,8 @@ export class ValorToolsWindow {
   private copied = '';
   /** The risk is accepted again for each list of changes. */
   private confirming = false;
+  /** The game takes a few seconds to confirm a change of stage. */
+  private going = false;
 
   constructor(
     private readonly api: IdleViewerApi,
@@ -121,7 +126,7 @@ export class ValorToolsWindow {
     const busy = analysis.running || analysis.swaps.status === 'running';
     this.action.disabled = !save || (this.tool !== 'copy' && busy);
     this.action.textContent = this.tool === 'copy' ? L`Copiar tudo` : busy ? L`Analisando…` : this.tool === 'stages' ? L`Simular as fases` : L`Analisar`;
-    patch(this.body, [this.tool, pid, mine ? analysis : busy, save?.stages, this.copied, Boolean(save), language], () => this.result(save, analysis, mine, busy));
+    patch(this.body, [this.tool, pid, mine ? analysis : busy, save?.stages, save?.stage, save?.advancing, this.going, this.copied, Boolean(save), language], () => this.result(save, analysis, mine, busy));
     const list = mine && !analysis.running && analysis.swaps.total > 0;
     if (!list || analysis.swaps.status !== 'idle') this.confirming = false;
     patch(this.swaps, [list, analysis.swaps, this.confirming, language], () => (list ? this.swapControls(analysis) : []));
@@ -141,6 +146,39 @@ export class ValorToolsWindow {
         if (this.state) this.update(this.state);
       }),
     );
+  }
+
+  private goTo(stage: number | null): void {
+    const pid = this.profileId;
+    if (!pid || this.going) return;
+    const set = (on: boolean): void => {
+      this.going = on;
+      if (this.state) this.update(this.state);
+    };
+    set(true);
+    this.run(this.api.valorStage(pid, stage).finally(() => set(false)));
+  }
+
+  /** One stage and its yield, with the button that takes the team there. */
+  private stageRow(label: string, row: { stage: number; xpPerMinute: number; wins: number; seconds?: number }, save: ValorIdleSummary | undefined): HTMLElement {
+    const here = save?.stage === row.stage && !save.advancing;
+    const go = h('button', 'btn btn-secondary btn-sm', here ? L`Aqui` : L`Ir`) as HTMLButtonElement;
+    go.type = 'button';
+    go.disabled = this.going || here || !save || row.stage > save.frontier;
+    go.setAttribute('aria-label', L`Ir para ${label}`);
+    go.addEventListener('click', () => this.goTo(row.stage));
+    return h('div', 'vt-row vt-row--go', h('span', '', label), h('span', 'sv-num', [L`${short(row.xpPerMinute)}/min · vence ${percent(row.wins)}`, row.seconds ? `${row.seconds} s` : ''].filter(Boolean).join(' · ')), go);
+  }
+
+  private stageNote(save: ValorIdleSummary): HTMLElement[] {
+    if (this.going) return [h('p', 'vt-strong', L`Trocando de fase no jogo…`)];
+    const note = h('p', 'bm-note', L`"Ir" aperta o botão da fase no jogo e desliga o "Avançar sozinho", para o time ficar farmando nela. Os termos do ValorIdle proíbem robôs: use por sua conta e risco.`);
+    if (save.advancing) return [note];
+    const back = h('button', 'btn btn-secondary btn-sm', L`Voltar a avançar`) as HTMLButtonElement;
+    back.type = 'button';
+    back.title = L`Vai para a fronteira e liga o "Avançar sozinho" do jogo`;
+    back.addEventListener('click', () => this.goTo(null));
+    return [note, h('div', 'vt-buttons', back)];
   }
 
   private updateTabs(state: ViewerStateSnapshot, game: GameConfig, pid: ProfileId): void {
@@ -183,24 +221,25 @@ export class ValorToolsWindow {
   private result(save: ValorIdleSummary | undefined, analysis: ValorAnalysisState, mine: boolean, busy: boolean): Array<HTMLElement | null> {
     if (this.tool === 'copy') return this.copied.split('\n').filter(Boolean).map((line, i) => h('p', i === 0 ? 'vt-strong' : '', line));
     const out: Array<HTMLElement | null> = [];
-    if (mine && analysis.running) out.push(h('p', 'sv-dim', L`Simulando as lutas. Costuma levar de 20 segundos a 2 minutos; em PC com poucos núcleos, até 15.`));
+    if (mine && analysis.running) out.push(h('p', 'sv-dim', L`Simulando as lutas. Costuma levar de 1 a 4 minutos; em PC com poucos núcleos, até 20.`));
     else if (busy && !mine) out.push(h('p', 'sv-dim', L`Outra análise está rodando. Espere ela terminar.`));
     if (mine && analysis.error) out.push(h('p', 'sv-text--warn', analysis.error));
     const fact = (label: string, value: string): HTMLElement => h('div', 'vt-row', h('span', '', label), h('span', 'sv-num', value));
     if (this.tool === 'stages') {
       const { stages } = analysis;
+      if (save && (save.stages.length > 0 || (mine && stages))) out.push(...this.stageNote(save));
       if (mine && stages) {
         const best = stages.best[0];
         const gain = best && stages.now.xpPerMinute > 0 ? Math.round((best.xpPerMinute / stages.now.xpPerMinute - 1) * 100) : 0;
         out.push(
           h('h3', '', L`Simulado com o time de hoje`),
           fact(L`Agora: ${stages.now.name}`, L`${short(stages.now.xpPerMinute)}/min · vence ${percent(stages.now.wins)}`),
-          ...stages.best.map((row, i) => fact(`${i + 1}º ${row.name}`, L`${short(row.xpPerMinute)}/min · vence ${percent(row.wins)}`)),
+          ...stages.best.map((row, i) => this.stageRow(`${i + 1}º ${row.name}`, row, save)),
           gain > 0 ? h('p', 'vt-strong', L`Melhor: ${best.name}, +${gain}% de XP.`) : null,
         );
       }
       if (save && save.stages.length > 0) {
-        out.push(h('h3', '', L`Medido pelo jogo`), h('p', 'bm-note', L`Média de tudo que já foi jogado em cada fase. Fases antigas foram medidas com o time daquela época.`), ...save.stages.map((row) => fact(row.name, L`${short(row.xpPerMinute)}/min · vence ${percent(row.wins)}`)));
+        out.push(h('h3', '', L`Medido pelo jogo`), h('p', 'bm-note', L`Média de tudo que já foi jogado em cada fase. Fases antigas foram medidas com o time daquela época.`), ...save.stages.map((row) => this.stageRow(row.name, row, save)));
       } else if (save) out.push(h('p', 'sv-dim', L`O jogo ainda não mediu nenhuma fase.`));
       return out;
     }
@@ -211,8 +250,32 @@ export class ValorToolsWindow {
       fact(L`Vitória no chefe ${result.bossStage}`, `${percent(result.before.boss)} → ${percent(result.after.boss)}`),
       fact(L`Vitória no chefe ${result.nextBossStage}`, `${percent(result.before.nextBoss)} → ${percent(result.after.nextBoss)}`),
     );
+    if (result.today && result.steps.length > 0) {
+      const { before, after } = result.today;
+      // A hero who already wins at the level of today needs no leveling first.
+      const ready = result.duels.filter((duel) => duel.winsFrom !== null && duel.winsFrom <= duel.enterLevel);
+      const behind = result.today.behind.filter((line) => !ready.some((duel) => duel.enters.startsWith(`${line.split(' (')[0]} `)));
+      out.push(
+        h('p', 'bm-note', L`Acima, todos no mesmo nível, para escolher o time que fica melhor depois de subir.`),
+        fact(L`No nível de hoje: XP/min`, `${short(before.farm)} → ${short(after.farm)}`),
+        fact(L`No nível de hoje: chefe ${result.bossStage}`, `${percent(before.boss)} → ${percent(after.boss)}`),
+      );
+      if (behind.length > 0) out.push(h('p', 'sv-text--warn', L`Suba antes de trocar, ou use as Transferências de EXP: ${behind.join(', ')}.`));
+    }
     if (result.steps.length > 0) out.push(h('h3', '', this.tool === 'market' ? L`Vale comprar` : L`O que muda`), h('ol', 'sv-steps', ...result.steps.map((step) => h('li', '', step))));
     else out.push(h('p', '', this.tool === 'market' ? L`Nenhum anúncio da tela melhora o seu time.` : L`Nenhuma troca: o time de hoje continua o melhor.`));
+    for (const duel of result.duels) {
+      const same = L`No mesmo nível, ${duel.enters} rende ${Math.round(duel.better * 100)}% a mais que ${duel.leaves}.`;
+      const when =
+        duel.enterLevel >= duel.leaveLevel
+          ? L`Já pode trocar hoje.`
+          : duel.winsFrom === null
+            ? L`Hoje está no nível ${duel.enterLevel}: só compensa perto do nível ${duel.leaveLevel} do outro.`
+            : duel.winsFrom <= duel.enterLevel
+              ? L`Já ganha mesmo no nível ${duel.enterLevel} de hoje.`
+              : L`Hoje está no nível ${duel.enterLevel}: passa a ganhar a partir do nível ${duel.winsFrom}.`;
+      out.push(h('p', 'vt-duel', same, ' ', h('strong', '', when)));
+    }
     if (result.rejected.length > 0) {
       const more = h('details', 'vt-more', h('summary', '', L`Testados que não entraram (${result.rejected.length})`), ...result.rejected.map((line) => h('p', 'sv-dim', line)));
       out.push(more);

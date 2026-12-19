@@ -326,4 +326,9 @@ export const MESSAGES: Readonly<Record<string, readonly [en: string, es: string]
   "O jogo fechou no meio das trocas.": ["The game closed in the middle of the swaps.", "El juego se cerró en medio de los cambios."],
   "Nenhum anúncio na tela: abra o Mercado no jogo, filtre o que quer ver e toque em \"Ver mais anúncios\".": ["No listing on the screen: open the Market in the game, filter what you want to see and tap \"Ver mais anúncios\".", "Ningún anuncio en pantalla: abre el Mercado en el juego, filtra lo que quieras ver y toca \"Ver mais anúncios\"."],
   "Não consegui baixar o código do jogo para simular. Confira a internet e tente de novo.": ["I could not download the game's code to simulate. Check your internet and try again.", "No pude descargar el código del juego para simular. Revisa tu internet e inténtalo de nuevo."],
+  "Essa fase ainda não foi liberada nesta conta.": ["This stage is not unlocked on this account yet.", "Esta fase aún no está desbloqueada en esta cuenta."],
+  "O jogo não confirmou a troca de fase. Termine o chefe ou a masmorra e tente de novo.": ["The game did not confirm the stage change. Finish the boss or the dungeon and try again.", "El juego no confirmó el cambio de fase. Termina el jefe o la mazmorra e inténtalo de nuevo."],
+  "Fase inválida": ["Invalid stage", "Fase inválida"],
+  "Entrar na {0} com a conta {1}": ["Sign in to {0} with the account {1}", "Entrar en {0} con la cuenta {1}"],
+  "Nas outras contas: {0} aberta(s).": ["In the other accounts: {0} opened.", "En las otras cuentas: {0} abierta(s)."],
 };

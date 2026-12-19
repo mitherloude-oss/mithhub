@@ -1,7 +1,9 @@
 /** The changes of an analysis as buttons of the game itself, in the order they are pressed. */
 export interface ValorAction {
-  act: 'partySwap' | 'equipTo' | 'eqRemove' | 'abilSet' | 'ptEq' | 'closeModal';
-  [key: string]: string | number;
+  act?: 'partySwap' | 'equipTo' | 'eqRemove' | 'abilSet' | 'ptEq' | 'closeModal' | 'goStage' | 'goFront';
+  /** A switch instead of a button. */
+  chg?: 'auto';
+  [key: string]: string | number | undefined;
 }
 
 interface Hero {
@@ -85,8 +87,30 @@ export function valorActions(saveText: string, setup: ValorSetup, strict = false
   return actions;
 }
 
-/** Runs inside the page: presses one button of the game, the same way its own screens do. */
-export function pressValorAction(doc: Document, action: Record<string, string | number>): void {
+/** Stage to play, or null to go back to the frontier and move on by itself after each win. */
+export function valorStageActions(stage: number | null): ValorAction[] {
+  // With "Avançar sozinho" on, the first win would already take the team out of the chosen stage.
+  return [{ chg: 'auto', on: stage === null ? 1 : 0 }, stage === null ? { act: 'goFront' } : { act: 'goStage', s: stage }];
+}
+
+export function isOnValorStage(saveText: string, stage: number | null): boolean {
+  const prog = dict(parse(saveText).prog);
+  return prog.auto === (stage === null) && (stage === null || prog.cur === stage);
+}
+
+/** Runs inside the page: presses one button (or switch) of the game, the same way its own screens do. */
+export function pressValorAction(doc: Document, action: Record<string, string | number | undefined>): void {
+  if (action.chg) {
+    const toggle = doc.createElement('input');
+    toggle.type = 'checkbox';
+    toggle.style.display = 'none';
+    toggle.dataset.chg = String(action.chg);
+    toggle.checked = action.on === 1;
+    doc.body.appendChild(toggle);
+    toggle.dispatchEvent(new Event('change', { bubbles: true }));
+    toggle.remove();
+    return;
+  }
   const button = doc.createElement('button');
   button.style.display = 'none';
   for (const [key, value] of Object.entries(action)) button.dataset[key] = String(value);

@@ -89,12 +89,32 @@ describe('valoridle overview', () => {
     assert.equal(valorDungeonsToday({ day: '2026-12-18', done: 1 }, Date.parse('2026-12-18T15:00:00Z')), 1);
   });
 
+  it('reads the pace, the next chests and what is left of the day', () => {
+    const at = NOON;
+    const full = {
+      ...JSON.parse(save()), savedAt: at, play: 1000, cd: { branco: 1060, azul: 900 }, dchests: [{}, {}], daily: { day: '2026-12-18' }, arena: { left: 4 }, guild: { name: 'G', boss: { left: 2 } },
+      ptime: { d: { '2026-12-18': [1350, 0, 394] } }, rend: { 10: { t: 20, x: 300, g: 100, w: 1, l: 0, at: 1 }, 11: { t: 60, x: 800, g: 100, w: 1, l: 1, at: 2 }, 12: { t: 5, x: 9, w: 0, l: 0, at: 3 } },
+    };
+    const summary = summarizeValorSave(JSON.stringify(full))!;
+    assert.deepEqual([summary.chestReadyAt.branco - at, summary.chestReadyAt.azul - at, summary.dungeonChests], [60_000, 0, 2]);
+    assert.deepEqual(summary.daily, { day: '2026-12-18', arena: 4, guildBoss: 2 });
+    assert.equal(summary.played['2026-12-18'], 1350);
+    assert.equal(Math.round(summary.secondsPerStage!), 27);
+    assert.deepEqual(summary.stages.map(({ stage, seconds }) => [stage, seconds]), [[10, 20], [11, 30]]);
+    assert.equal(summarizeValorSave(save())?.daily.guildBoss, null);
+  });
+
   it('reads the result file of the analysis', () => {
     const score = { farm: 3695, chefe: 0.8, chefe2: 0.3 };
     const file = JSON.stringify({ push: 549, push2: 559, hoje: score, depois: { ...score, chefe: 0.9 }, passos: ['troca', 3], fora: [] });
     const result = parseValorAnalysis(file, NOON, 25);
     assert.equal(result?.after.boss, 0.9);
     assert.deepEqual(result?.steps, ['troca']);
+    assert.deepEqual([result?.today, result?.duels], [null, []]);
+    const low = { entra: 'Koda', sai: 'Corrupt', nivelEntra: 1, nivelSai: 20, melhor: 0.12, aPartir: 14 };
+    const leveled = parseValorAnalysis(JSON.stringify({ ...JSON.parse(file), agora: { hoje: score, depois: score, baixos: ['Koda (nível 1)'] }, duelos: [low, { ...low, aPartir: null }] }), NOON, 25);
+    assert.deepEqual(leveled?.today?.behind, ['Koda (nível 1)']);
+    assert.deepEqual(leveled?.duels.map(({ better, winsFrom }) => [better, winsFrom]), [[0.12, 14], [0.12, null]]);
     assert.equal(parseValorAnalysis('{}', NOON, 1), null);
     assert.equal(parseValorAnalysis('', NOON, 1), null);
   });

@@ -68,6 +68,7 @@ const IPC_CHANNELS: typeof SharedIpcChannels = {
   valorAnalyze: 'idle-viewer:valor-analyze',
   valorCopy: 'idle-viewer:valor-copy',
   valorApply: 'idle-viewer:valor-apply',
+  valorStage: 'idle-viewer:valor-stage',
   hideToTray: 'idle-viewer:hide-to-tray',
   setTheme: 'idle-viewer:set-theme',
   setPalette: 'idle-viewer:set-palette',
@@ -107,6 +108,7 @@ const IPC_CHANNELS: typeof SharedIpcChannels = {
   livesSetOpenOnStart: 'idle-viewer:lives-set-open-on-start',
   livesCheckNow: 'idle-viewer:lives-check-now',
   livesSetMaxOpenStreams: 'idle-viewer:lives-set-max-open-streams',
+  livesSetAccount: 'idle-viewer:lives-set-account',
   livesSetEnabledGames: 'idle-viewer:lives-set-enabled-games',
   livesOpenExternal: 'idle-viewer:lives-open-external',
   updateCheck: 'idle-viewer:update-check',
@@ -226,12 +228,12 @@ const api: IdleViewerApi = {
   setPanelZoom(
     gameId: string,
     profileId: ProfileId,
-    zoomFactor: number,
+    zoomFactor: number | null,
   ): Promise<ViewerStateSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.setPanelZoom, gameId, profileId, zoomFactor);
   },
 
-  setGameZoom(gameId: string, zoomFactor: number): Promise<ViewerStateSnapshot> {
+  setGameZoom(gameId: string, zoomFactor: number | null): Promise<ViewerStateSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.setGameZoom, gameId, zoomFactor);
   },
 
@@ -272,6 +274,9 @@ const api: IdleViewerApi = {
   },
   valorCopy(profileId: ProfileId): Promise<ValorCopyReport> {
     return ipcRenderer.invoke(IPC_CHANNELS.valorCopy, profileId);
+  },
+  valorStage(profileId: ProfileId, stage: number | null): Promise<ViewerStateSnapshot> {
+    return ipcRenderer.invoke(IPC_CHANNELS.valorStage, profileId, stage);
   },
   valorApply(profileId: ProfileId, undo: boolean): Promise<ViewerStateSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.valorApply, profileId, undo);
@@ -344,20 +349,21 @@ const api: IdleViewerApi = {
     return ipcRenderer.invoke(IPC_CHANNELS.livesLoadOnline, gameId);
   },
 
-  livesOpenLogin(platform: LivePlatform): Promise<ViewerStateSnapshot> {
-    return ipcRenderer.invoke(IPC_CHANNELS.livesOpenLogin, platform);
+  livesOpenLogin(platform: LivePlatform, accountId?: string): Promise<ViewerStateSnapshot> {
+    return ipcRenderer.invoke(IPC_CHANNELS.livesOpenLogin, platform, accountId);
   },
 
   livesOpenChannel(
     input: string,
     fallbackPlatform?: LivePlatform,
     pin?: boolean,
+    accountId?: string,
   ): Promise<ViewerStateSnapshot> {
-    return ipcRenderer.invoke(IPC_CHANNELS.livesOpenChannel, input, fallbackPlatform, pin);
+    return ipcRenderer.invoke(IPC_CHANNELS.livesOpenChannel, input, fallbackPlatform, pin, accountId);
   },
 
-  livesOpenChannelById(channelId: string): Promise<ViewerStateSnapshot> {
-    return ipcRenderer.invoke(IPC_CHANNELS.livesOpenChannelById, channelId);
+  livesOpenChannelById(channelId: string, accountId?: string): Promise<ViewerStateSnapshot> {
+    return ipcRenderer.invoke(IPC_CHANNELS.livesOpenChannelById, channelId, accountId);
   },
 
   livesCloseChannel(channelId: string): Promise<ViewerStateSnapshot> {
@@ -429,6 +435,9 @@ const api: IdleViewerApi = {
     return ipcRenderer.invoke(IPC_CHANNELS.livesSetAutoClaim, enabled);
   },
 
+  livesSetAccount(profileId: string, count: number): Promise<ViewerStateSnapshot> {
+    return ipcRenderer.invoke(IPC_CHANNELS.livesSetAccount, profileId, count);
+  },
   livesSetMaxOpenStreams(maxOpenStreams: number): Promise<ViewerStateSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.livesSetMaxOpenStreams, maxOpenStreams);
   },

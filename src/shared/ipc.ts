@@ -65,6 +65,7 @@ export const IPC_CHANNELS = {
   valorAnalyze: 'idle-viewer:valor-analyze',
   valorCopy: 'idle-viewer:valor-copy',
   valorApply: 'idle-viewer:valor-apply',
+  valorStage: 'idle-viewer:valor-stage',
   hideToTray: 'idle-viewer:hide-to-tray',
   setTheme: 'idle-viewer:set-theme',
   setPalette: 'idle-viewer:set-palette',
@@ -104,6 +105,7 @@ export const IPC_CHANNELS = {
   livesSetOpenOnStart: 'idle-viewer:lives-set-open-on-start',
   livesCheckNow: 'idle-viewer:lives-check-now',
   livesSetMaxOpenStreams: 'idle-viewer:lives-set-max-open-streams',
+  livesSetAccount: 'idle-viewer:lives-set-account',
   livesSetEnabledGames: 'idle-viewer:lives-set-enabled-games',
   livesOpenExternal: 'idle-viewer:lives-open-external',
   updateCheck: 'idle-viewer:update-check',
@@ -174,9 +176,9 @@ export interface IdleViewerApi {
   setPanelZoom(
     gameId: string,
     profileId: ProfileId,
-    zoomFactor: number,
+    zoomFactor: number | null,
   ): Promise<ViewerStateSnapshot>;
-  setGameZoom(gameId: string, zoomFactor: number): Promise<ViewerStateSnapshot>;
+  setGameZoom(gameId: string, zoomFactor: number | null): Promise<ViewerStateSnapshot>;
   togglePanelMute(gameId: string, profileId: ProfileId): Promise<ViewerStateSnapshot>;
   toggleGlobalMute(): Promise<ViewerStateSnapshot>;
   setMinimizeToTray(enabled: boolean): Promise<ViewerStateSnapshot>;
@@ -188,6 +190,8 @@ export interface IdleViewerApi {
   /** Starts the analysis of the new items and heroes; the result arrives in the state. */
   valorAnalyze(profileId: ProfileId, kind?: ValorAnalysisKind): Promise<ViewerStateSnapshot>;
   valorCopy(profileId: ProfileId): Promise<ValorCopyReport>;
+  /** Plays this ValorIdle stage; null goes back to the frontier. */
+  valorStage(profileId: ProfileId, stage: number | null): Promise<ViewerStateSnapshot>;
   valorApply(profileId: ProfileId, undo: boolean): Promise<ViewerStateSnapshot>;
   hideToTray(): Promise<void>;
   setTheme(theme: AppTheme): Promise<ViewerStateSnapshot>;
@@ -206,13 +210,15 @@ export interface IdleViewerApi {
   importConfig(): Promise<{ ok: boolean; state?: ViewerStateSnapshot; canceled?: boolean; error?: string }>;
   livesDiscover(force?: boolean): Promise<ViewerStateSnapshot>;
   livesLoadOnline(gameId?: string): Promise<LoadOnlineLivesResult>;
-  livesOpenLogin(platform: LivePlatform): Promise<ViewerStateSnapshot>;
+  /** Without an account, the main one. */
+  livesOpenLogin(platform: LivePlatform, accountId?: string): Promise<ViewerStateSnapshot>;
   livesOpenChannel(
     input: string,
     fallbackPlatform?: LivePlatform,
     pin?: boolean,
+    accountId?: string,
   ): Promise<ViewerStateSnapshot>;
-  livesOpenChannelById(channelId: string): Promise<ViewerStateSnapshot>;
+  livesOpenChannelById(channelId: string, accountId?: string): Promise<ViewerStateSnapshot>;
   livesCloseChannel(channelId: string): Promise<ViewerStateSnapshot>;
   livesCloseAll(): Promise<ViewerStateSnapshot>;
   livesSetLayout(layoutMode: LiveLayoutMode): Promise<ViewerStateSnapshot>;
@@ -232,6 +238,8 @@ export interface IdleViewerApi {
   livesSetOpenOnStart(enabled: boolean): Promise<ViewerStateSnapshot>;
   livesCheckNow(): Promise<ViewerStateSnapshot>;
   livesSetMaxOpenStreams(maxOpenStreams: number): Promise<ViewerStateSnapshot>;
+  /** How many streams another account keeps open; 0 turns it off. */
+  livesSetAccount(profileId: string, count: number): Promise<ViewerStateSnapshot>;
   livesSetEnabledGames(gameIds: string[] | null): Promise<ViewerStateSnapshot>;
   livesOpenExternal(channelId: string): Promise<void>;
   checkForUpdates(manual?: boolean): Promise<UpdateSnapshot>;

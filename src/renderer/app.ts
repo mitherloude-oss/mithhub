@@ -29,7 +29,7 @@ import { SimpleView } from './simple-view.js';
 import { EconomyPanel } from './economy-panel.js';
 import { confirmRenamed, openRenameField } from './profile-rename.js';
 import { autoXpAccounts, BestMapWindow } from './best-map-window.js';
-import { VALOR_TOOLS, valorToolName, ValorToolsWindow } from './valor-tools-window.js';
+import { VALOR_TOOLS, VALOR_TOOL_ICONS, valorToolName, ValorToolsWindow } from './valor-tools-window.js';
 import { AddGameWindow } from './add-game-window.js';
 import { HomeView } from './home-view.js';
 import { livesPageShown, LivesView } from './lives-view.js';
@@ -51,7 +51,7 @@ import {
   getTranslations,
   type RendererTranslations,
 } from './i18n.js';
-import { icon } from './icons.js';
+import { icon, type IconName } from './icons.js';
 import { L, setMessageLanguage, StaticTexts } from './messages.js';
 
 function isHunteraGame(game: { id: string; url: string } | undefined | null): boolean {
@@ -580,6 +580,22 @@ class IdleViewerController {
     }
   }
 
+  /** A tool's row: its icon in a tile, then the name. */
+  private labelTool(btn: HTMLButtonElement, name: IconName, text: string): void {
+    const label = btn.querySelector('.game-tool-name');
+    if (label) {
+      if (label.textContent !== text) label.textContent = text;
+      return;
+    }
+    const tile = document.createElement('span');
+    tile.className = 'game-tool-icon';
+    tile.append(icon(name));
+    const span = document.createElement('span');
+    span.className = 'game-tool-name';
+    span.textContent = text;
+    btn.replaceChildren(tile, span);
+  }
+
   /** The sidebar shows only the tools of the game on screen. */
   private renderGameTools(state: ViewerStateSnapshot): void {
     const game = state.activeSection === 'games' ? findActiveGame(state) : undefined;
@@ -592,7 +608,7 @@ class IdleViewerController {
     for (const { tool, btn } of this.valorToolBtns) {
       btn.classList.toggle('hidden', !valor);
       btn.classList.toggle('active', this.valorTools.isShowing(tool));
-      btn.textContent = valorToolName(tool);
+      this.labelTool(btn, VALOR_TOOL_ICONS[tool], valorToolName(tool));
     }
   }
 
@@ -643,7 +659,7 @@ class IdleViewerController {
 
   private renderPokeIdleButtons(state: ViewerStateSnapshot, activeGame: GameConfig | undefined): void {
     const show = state.activeSection === 'games' && activeGame?.id === 'pokeidle';
-    this.btnBestMap.textContent = L`Melhor mapa`;
+    this.labelTool(this.btnBestMap, 'map', L`Melhor mapa`);
     this.btnBestMap.title = L`Mapa atual e os melhores de cada conta`;
     const focused = state.focusedProfileId;
     const single = Boolean(show && activeGame && focused && activeGame.profileIds.includes(focused));
@@ -1352,7 +1368,7 @@ class IdleViewerController {
       if (!this.state) return;
       const activeGame = findActiveGame(this.state);
       if (!activeGame) return;
-      this.runAction(this.api.setGameZoom(activeGame.id, 1));
+      this.runAction(this.api.setGameZoom(activeGame.id, null));
     });
 
     this.btnGlobalMute.addEventListener('click', () => {
@@ -3433,7 +3449,7 @@ class IdleViewerController {
         tr.panelZoomResetTitle,
         'panel-zoom-pct',
         () => {
-          this.runAction(this.api.setPanelZoom(activeGame.id, rect.profileId, 1));
+          this.runAction(this.api.setPanelZoom(activeGame.id, rect.profileId, null));
         },
       );
       const zoomInBtn = createPanelButton('+', tr.panelZoomInTitle, null, () => {

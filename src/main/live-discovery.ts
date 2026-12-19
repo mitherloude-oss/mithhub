@@ -57,6 +57,8 @@ export class LiveDiscoveryService {
   private readonly attachedPokeAway = new WeakSet<WebContents>();
   private pokeIdleCache: PokeIdleCache | null = null;
   private pokeAwayCache: PokeAwayCache | null = null;
+  /** PokeIdle sent its channels for the first time, some seconds after the game opens. */
+  onFirstList: (() => void) | null = null;
   private lastResult: LiveDiscoveryResult | null = null;
   private lastGameIdsSignature = '';
 
@@ -178,7 +180,9 @@ export class LiveDiscoveryService {
 
       if (changed) {
         prev.updatedAt = Date.now();
+        const first = this.pokeIdleCache === null;
         this.pokeIdleCache = prev;
+        if (first) this.onFirstList?.();
       }
     } catch {
       // ignore non-JSON or malformed frames

@@ -12,9 +12,22 @@ import {
   validateAndNormalizeConfig,
 } from '../config/store';
 import type { AppConfig } from '../shared/types';
-import { savedZoomFor, withGameZoom, withPanelZoom } from '../shared/zoom';
+import { fitZoomFor, savedZoomFor, withGameZoom, withoutZoom, withPanelZoom } from '../shared/zoom';
 
 describe('config store', () => {
+  it('shrinks ValorIdle to its place until the person picks a zoom', () => {
+    const valor = { id: 'valoridle', profileIds: ['a', 'b'] } as never as Parameters<typeof fitZoomFor>[0];
+    assert.equal(fitZoomFor(valor, 'a', 848, 478), 0.66);
+    assert.equal(fitZoomFor(valor, 'a', 1700, 980), 1);
+    assert.equal(fitZoomFor(valor, 'a', 300, 200), 0.5);
+    assert.equal(fitZoomFor({ ...valor, id: 'pokeidle' }, 'a', 848, 478), null);
+    const chosen = withPanelZoom(valor, 'a', 0.8);
+    assert.equal(fitZoomFor(chosen, 'a', 848, 478), null);
+    assert.equal(fitZoomFor(chosen, 'b', 848, 478), 0.66);
+    assert.equal(fitZoomFor(withoutZoom(chosen, 'a'), 'a', 848, 478), 0.66);
+    assert.deepEqual(withoutZoom(withGameZoom(chosen, 0.9)), valor);
+  });
+
   it('keeps the zoom of each game and screen after closing the app', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'idle-zoom-'));
     const file = path.join(dir, 'config.json');

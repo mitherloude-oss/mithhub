@@ -4,6 +4,7 @@ import type { AutoHuntStep } from '../shared/pokeidle-autohunt.js';
 import type { BestHuntReport, HuntForecast, HuntSummary } from '../shared/pokeidle-hunts.js';
 import type { AccountGoal, GameConfig, PanelRect, ProfileId, ViewerStateSnapshot } from '../shared/types.js';
 import type { ValorChest, ValorIdleSummary } from '../shared/valoridle.js';
+import { arenaLeft, bestStage, dungeonsToday, guildBossLeft, nextChests, playedToday, stageTime } from './valor-facts.js';
 import { getEcoTranslations } from './eco-i18n.js';
 import { h } from './eco-views.js';
 import type { HistoryMetric } from '../shared/history.js';
@@ -541,7 +542,7 @@ export class SimpleView {
     const mapNote = span('sv-dim');
     const maps = h('div', 'sv-maps');
     const bars = Array.from({ length: poke ? 3 : 2 }, buildBar);
-    const facts = Array.from({ length: poke ? 15 : 9 }, buildFact);
+    const facts = Array.from({ length: poke ? 15 : 12 }, buildFact);
     if (poke) facts.slice(9).forEach((fact, i) => fact.el.classList.add(i < 3 ? 'sv-extra-a' : 'sv-extra-b'));
     const week = buildWeek();
     const chips = h('div', 'sv-chips');
@@ -977,9 +978,13 @@ export class SimpleView {
       ]);
     }
 
+    card.maps.classList.add('sv-maps--wide');
     this.updateMaps(card.maps, [
       { tag: L`Agora`, name: read ? L`Fase ${read.stage}` : '—', current: true },
       { tag: L`Fronteira`, name: read ? L`Fase ${read.frontier}` : '—' },
+      { tag: L`Melhor XP`, name: read ? bestStage(read) : '—', ...(read?.stages[0] ? { rate: `${read.stages[0].seconds} s` } : {}) },
+      { tag: L`Tempo por fase`, name: read ? stageTime(read) : '—' },
+      { tag: L`Próximos baús`, name: read ? nextChests(read) : '—' },
     ]);
     const boost = (end: number | null): string => (end !== null && end > Date.now() ? spanText(end - Date.now()) : L`desligado`);
     const space = (name: string, used: number | undefined, cap: number | undefined): BarData =>
@@ -996,12 +1001,16 @@ export class SimpleView {
       [L`Boost de EXP`, read ? boost(read.boosts.xp) : '—'],
       [L`Boost de ouro`, read ? boost(read.boosts.gold) : '—'],
       [read?.king?.kind === 'rainha' ? L`Rainha` : L`Rei`, read?.king ? L`Nv ${num(read.king.level)}` : '—'],
+      [L`Lutas de arena`, read ? L`sobram ${arenaLeft(read)}` : '—'],
+      [L`Chefe da guild`, read && guildBossLeft(read) !== null ? L`sobram ${guildBossLeft(read)}` : '—'],
+      [L`Jogado hoje`, read ? playedToday(read) : '—'],
       ['Pets', read ? num(read.pets) : '—'],
       [L`XP do passe`, read ? num(read.passXp) : '—'],
     ]);
 
     const chestNames: Array<[ValorChest, string]> = [['branco', L`Branco`], ['azul', L`Azul`], ['dourado', L`Dourado`], ['vermelho', L`Vermelho`]];
     const chests = read ? chestNames.filter(([id]) => read.chests[id] > 0).map(([id, name]) => `${name} ×${num(read.chests[id])}`) : null;
+    if (chests && read && read.dungeonChests > 0) chests.push(`${L`De masmorra`} ×${num(read.dungeonChests)}`);
     patch(card.chips, [chests, state.config.language], () =>
       !chests ? [span('sv-dim', '—')] : chests.length === 0 ? [span('sv-dim', L`Nenhum`)] : chests.map((text) => span('sv-chip', text)),
     );
@@ -1188,7 +1197,7 @@ export class SimpleView {
       const fact = (label: string, value: string): HTMLElement => h('div', 'sv-fact', span('', label), span(''), span('sv-num', value));
       return [
         analysis.running
-          ? h('p', 'sv-dim', L`Simulando as lutas. Costuma levar de 20 segundos a 2 minutos; em PC com poucos núcleos, até 15.`)
+          ? h('p', 'sv-dim', L`Simulando as lutas. Costuma levar de 1 a 4 minutos; em PC com poucos núcleos, até 20.`)
           : analysis.error
             ? h('p', 'sv-note sv-text--warn', analysis.error)
             : !result
@@ -1211,11 +1220,6 @@ export class SimpleView {
       ];
     });
   }
-}
-
-/** Same rule as valorDungeonsToday in shared/valoridle.ts, where it is tested: the game's day is Brasília's. */
-function dungeonsToday({ dungeons }: ValorIdleSummary): number {
-  return dungeons.day === new Date(Date.now() - 3 * 3_600_000).toISOString().slice(0, 10) ? Math.min(dungeons.done, 2) : 0;
 }
 
 /** The hunt list of the details and of the best-map window. */

@@ -5,6 +5,8 @@ export interface ValorIdleSummary {
   /** When the game last saved; stops moving when the game is stuck or logged out. */
   savedAt: number | null;
   frontier: number;
+  /** The game's "Avançar sozinho": each win moves the team to the next stage. */
+  advancing: boolean;
   stage: number;
   partyLevel: number;
   /** Total experience of the strongest hero: only goes up, so days can be compared. */
@@ -20,6 +22,16 @@ export interface ValorIdleSummary {
   newItems: number;
   newHeroes: number;
   chests: Record<ValorChest, number>;
+  /** When the game lets each chest drop again, if the account keeps playing. */
+  chestReadyAt: Record<ValorChest, number>;
+  /** Chests won in dungeons, kept apart by the game. */
+  dungeonChests: number;
+  /** Fights left on the day the game noted; guild boss is null without a guild. */
+  daily: { day: string; arena: number; guildBoss: number | null };
+  /** Seconds with the game fighting, by the game's day. */
+  played: Record<string, number>;
+  /** Average time of a fight in the last stages played. */
+  secondsPerStage: number | null;
   vipEnd: number | null;
   /** When each boost ends; null when it is off or was never used. */
   boosts: { xp: number | null; gold: number | null };
@@ -39,6 +51,8 @@ export interface ValorStageYield {
   xpPerMinute: number;
   goldPerMinute: number;
   minutes: number;
+  /** Average time of one run of the stage. */
+  seconds: number;
   /** Share of the fights won, 0 to 1. */
   wins: number;
 }
@@ -75,6 +89,21 @@ export interface ValorAnalysisResult {
   /** Ready-to-follow steps in Portuguese, exactly as the analysis tool writes them. */
   steps: string[];
   rejected: string[];
+  /** Both teams with the levels of today, when the new one has a hero still behind; else null. */
+  duels: ValorDuel[];
+  today: { before: ValorAnalysisScore; after: ValorAnalysisScore; behind: string[] } | null;
+}
+
+/** A hero that comes in against the one that leaves. */
+export interface ValorDuel {
+  enters: string;
+  leaves: string;
+  enterLevel: number;
+  leaveLevel: number;
+  /** How much better at the same level: XP and bosses together, 0.1 = 10%. */
+  better: number;
+  /** Level from which it already beats the other as it is today; null when it needs more than that level. */
+  winsFrom: number | null;
 }
 
 /** What the analysis looks at: the new things, the whole bag, the Market on the screen or the stages. */
@@ -122,6 +151,9 @@ const num = (value: unknown): number => {
 };
 const time = (value: unknown): number | null => (num(value) > 0 ? num(value) : null);
 
+/** How many of the last stages tell the pace of today. */
+const RECENT_STAGES = 10;
+
 /** Returns null for anything that is not a complete save, so nothing is shown or stored from it. */
 export function summarizeValorSave(text: string): ValorIdleSummary | null {
   let save: Dict;
@@ -140,9 +172,20 @@ export function summarizeValorSave(text: string): ValorIdleSummary | null {
   const boosts = dict(save.bst);
   const dungeons = dict(save.dung);
   const king = dict(save.rei);
+  const cooldowns = dict(save.cd);
+  const savedAt = num(save.savedAt);
+  const guild = dict(save.guild);
+  const dailyDay = dict(save.daily).day;
+  const runs = Object.entries(dict(save.rend))
+    .map(([stage, value]) => ({ stage: Number(stage), row: dict(value) }))
+    .filter(({ stage, row }) => Number.isSafeInteger(stage) && stage >= 0 && num(row.t) > 0)
+    .map(({ stage, row }) => ({ stage, row, fights: num(row.w) + num(row.l) }));
+  const recent = runs.filter(({ fights }) => fights > 0).sort((a, b) => num(b.row.at) - num(a.row.at)).slice(0, RECENT_STAGES);
+  const recentFights = recent.reduce((sum, { fights }) => sum + fights, 0);
   return {
     savedAt: time(save.savedAt),
     frontier: num(prog.max),
+    advancing: prog.auto === true,
     stage: num(prog.cur),
     partyLevel: Math.max(0, ...heroes.filter((hero) => party.has(hero.id)).map((hero) => num(hero.lv))),
     totalXp: Math.max(0, ...heroes.map((hero) => num(hero.txp))),
@@ -157,6 +200,16 @@ export function summarizeValorSave(text: string): ValorIdleSummary | null {
     newItems: items.filter((item) => item.nw === true).length,
     newHeroes: heroes.filter((hero) => hero.nw === true).length,
     chests: Object.fromEntries(VALOR_CHESTS.map((id) => [id, num(chests[id])])) as Record<ValorChest, number>,
+    // The wait counts time played, not the clock: while the account plays, both walk together.
+    chestReadyAt: Object.fromEntries(VALOR_CHESTS.map((id) => [id, savedAt + Math.max(0, num(cooldowns[id]) - num(save.play)) * 1000])) as Record<ValorChest, number>,
+    dungeonChests: Array.isArray(save.dchests) ? save.dchests.length : 0,
+    daily: {
+      day: typeof dailyDay === 'string' ? dailyDay : '',
+      arena: num(dict(save.arena).left),
+      guildBoss: typeof guild.name === 'string' && guild.name !== '' && guild.boss ? num(dict(guild.boss).left) : null,
+    },
+    played: Object.fromEntries(Object.entries(dict(dict(save.ptime).d)).filter(([, day]) => Array.isArray(day)).map(([day, parts]) => [day, num((parts as unknown[])[0])])),
+    secondsPerStage: recentFights > 0 ? recent.reduce((sum, { row }) => sum + num(row.t), 0) / recentFights : null,
     vipEnd: time(save.vipEnd),
     boosts: { xp: time(boosts.xp), gold: time(boosts.gold) },
     // A day noted without a count is one run: the game reads it the same way.
@@ -164,17 +217,17 @@ export function summarizeValorSave(text: string): ValorIdleSummary | null {
     king: num(king.lv) > 0 ? { kind: king.g === 'rainha' ? 'rainha' : 'rei', level: num(king.lv) } : null,
     pets: Object.keys(dict(save.pets)).length,
     passXp: num(dict(save.bp).xp),
-    stages: Object.entries(dict(save.rend))
-      .map(([stage, value]) => [Number(stage), dict(value)] as const)
-      // The game itself ignores anything under 30 seconds.
-      .filter(([stage, row]) => Number.isSafeInteger(stage) && stage >= 0 && num(row.t) >= 30)
-      .map(([stage, row]) => ({
+    stages: runs
+      // The game itself ignores anything under 30 seconds; a whole fight shorter than that still says something.
+      .filter(({ row, fights }) => num(row.t) >= 30 || (num(row.t) >= 15 && fights > 0))
+      .map(({ stage, row, fights }) => ({
         stage,
         name: valorStageName(stage),
         xpPerMinute: Math.round((num(row.x) / num(row.t)) * 60),
         goldPerMinute: Math.round((num(row.g) / num(row.t)) * 60),
         minutes: Math.round(num(row.t) / 60),
-        wins: num(row.w) + num(row.l) > 0 ? num(row.w) / (num(row.w) + num(row.l)) : 1,
+        seconds: Math.round(num(row.t) / Math.max(1, fights)),
+        wins: fights > 0 ? num(row.w) / fights : 1,
       }))
       .sort((a, b) => b.xpPerMinute - a.xpPerMinute)
       .slice(0, 8),
@@ -222,6 +275,15 @@ export function parseValorAnalysis(text: string, finishedAt: number, seconds: nu
     after: score(raw.depois),
     steps: lines(raw.passos),
     rejected: lines(raw.fora),
+    duels: (Array.isArray(raw.duelos) ? raw.duelos.map(dict) : []).slice(0, 5).map((duel) => ({
+      enters: String(duel.entra ?? ''),
+      leaves: String(duel.sai ?? ''),
+      enterLevel: num(duel.nivelEntra),
+      leaveLevel: num(duel.nivelSai),
+      better: num(duel.melhor),
+      winsFrom: typeof duel.aPartir === 'number' ? duel.aPartir : null,
+    })),
+    today: raw.agora ? { before: score(dict(raw.agora).hoje), after: score(dict(raw.agora).depois), behind: lines(dict(raw.agora).baixos) } : null,
   };
 }
 

@@ -81,7 +81,7 @@ export async function checkAllLiveAuth(
 }
 
 export class LiveAuthManager {
-  private readonly loginWindows = new Map<LivePlatform, BrowserWindow>();
+  private readonly loginWindows = new Map<string, BrowserWindow>();
 
   constructor(private readonly parent: BaseWindow) {}
 
@@ -90,8 +90,10 @@ export class LiveAuthManager {
     partition: string = LIVES_PARTITION,
     onAuthenticated?: (platform: LivePlatform) => void,
     onGoogleBlocked?: (platform: LivePlatform) => void,
+    accountName?: string,
   ): Promise<LiveAuthStatus> {
-    const existing = this.loginWindows.get(platform);
+    const windowKey = `${partition}|${platform}`;
+    const existing = this.loginWindows.get(windowKey);
     if (existing && !existing.isDestroyed()) {
       if (existing.isMinimized()) existing.restore();
       existing.focus();
@@ -103,7 +105,7 @@ export class LiveAuthManager {
     const loginUrl =
       platform === 'twitch' ? 'https://www.twitch.tv/login' : 'https://kick.com/';
     const platformLabel = platform === 'twitch' ? 'Twitch' : 'Kick';
-    const title = L`Entrar na ${platformLabel} — MithHub`;
+    const title = accountName ? L`Entrar na ${platformLabel} com a conta ${accountName}` : L`Entrar na ${platformLabel} — MithHub`;
 
     return new Promise<LiveAuthStatus>((resolve) => {
       const win = new BrowserWindow({
@@ -119,7 +121,7 @@ export class LiveAuthManager {
           nodeIntegration: false,
         },
       });
-      this.loginWindows.set(platform, win);
+      this.loginWindows.set(windowKey, win);
       win.webContents.setUserAgent(cleanUa);
       restrictWebNavigation(win.webContents);
       attachGoogle400Recovery(win.webContents);
@@ -249,7 +251,7 @@ export class LiveAuthManager {
         for (const child of childPopups) {
           if (!child.isDestroyed()) child.destroy();
         }
-        this.loginWindows.delete(platform);
+        this.loginWindows.delete(windowKey);
         if (!settled) {
           void checkPlatformAuth(platform, partition).then((status) => {
             if (status === 'authenticated') onAuthenticated?.(platform);

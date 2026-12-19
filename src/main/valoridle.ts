@@ -15,7 +15,7 @@ import {
   type ValorIdleSummary,
 } from '../shared/valoridle';
 import { readValorMarket, useValorData, valorContext, valorDataBuild, type ValorCopyReport, type ValorMarketRow } from '../shared/valoridle-export';
-import { parseValorSetup, pressValorAction, setupOfSave, valorActions, type ValorAction, type ValorSetup } from '../shared/valoridle-swaps';
+import { isOnValorStage, parseValorSetup, pressValorAction, setupOfSave, valorActions, valorStageActions, type ValorAction, type ValorSetup } from '../shared/valoridle-swaps';
 
 const POLL_INTERVAL_MS = 60_000;
 const FIRST_READ_MS = 8_000;
@@ -29,6 +29,8 @@ const MIN_SAVE_CHARS = 200;
 const PRESS_GAP_MS = 450;
 /** The game and its server take a moment to settle a change; some only stay on the second try. */
 const SETTLE_MS = 4_000;
+const STAGE_CHECKS = 8;
+const STAGE_CHECK_MS = 1_500;
 const IDLE_SWAPS = { status: 'idle', left: 0, total: 0, canUndo: false } as const;
 
 interface PageRead {
@@ -267,6 +269,26 @@ export class ValorIdleManager {
       report('partial', actions.length);
       throw error;
     }
+  }
+
+  /** One click of the person: plays the chosen stage, or goes back to the frontier (null). */
+  async goToStage(profileId: string, stage: number | null): Promise<void> {
+    if (this.analysis.swaps.status === 'running') throw new Error(L`Espere as trocas terminarem.`);
+    const start = await this.read(profileId);
+    const summary = start?.save ? summarizeValorSave(start.save) : null;
+    if (!summary) throw new Error(L`Não achei o save: abra o ValorIdle no hub e entre na conta.`);
+    if (stage !== null && stage > summary.frontier) throw new Error(L`Essa fase ainda não foi liberada nesta conta.`);
+    for (const action of valorStageActions(stage)) await this.press(profileId, action);
+    for (let check = 0; check < STAGE_CHECKS; check += 1) {
+      await new Promise((resolve) => setTimeout(resolve, STAGE_CHECK_MS));
+      const save = (await this.read(profileId))?.save;
+      if (!save || !isOnValorStage(save, stage)) continue;
+      const now = summarizeValorSave(save);
+      if (now) this.summaries.set(profileId, now);
+      if (!this.disposed) this.onStateChange();
+      return;
+    }
+    throw new Error(L`O jogo não confirmou a troca de fase. Termine o chefe ou a masmorra e tente de novo.`);
   }
 
   private async press(profileId: string, action: ValorAction): Promise<void> {

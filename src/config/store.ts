@@ -9,6 +9,7 @@ import {
   GAMES_WITH_LIVE_DISCOVERY,
   LIVES_ISOLATED_PROFILE_KEY,
   LIVES_PARTITION,
+  MAX_LIVES_PER_ACCOUNT,
   MAX_OPEN_LIVE_STREAMS,
   OPTIONAL_TABS,
   type LiveLayoutMode,
@@ -305,12 +306,13 @@ function normalizeGame(
   if (typeof rawGame.autoOpenOnStart === 'boolean') {
     game.autoOpenOnStart = rawGame.autoOpenOnStart;
   }
-  if (isValidZoom(rawGame.zoomFactor)) {
+  // 100% is what a game has without a choice; saved by older versions, it would hold the automatic zoom back.
+  if (isValidZoom(rawGame.zoomFactor) && rawGame.zoomFactor !== 1) {
     game.zoomFactor = rawGame.zoomFactor;
   }
   if (isPlainObject(rawGame.zoomByProfile)) {
     const entries = Object.entries(rawGame.zoomByProfile).filter(
-      (entry): entry is [string, number] => validProfileIds.has(entry[0]) && isValidZoom(entry[1]),
+      (entry): entry is [string, number] => validProfileIds.has(entry[0]) && isValidZoom(entry[1]) && (entry[1] !== 1 || game.zoomFactor !== undefined),
     );
     if (entries.length > 0) game.zoomByProfile = Object.fromEntries(entries);
   }
@@ -465,6 +467,13 @@ function normalizeLivesConfig(
     sessionProfileId,
     pinnedChannels,
   };
+  if (isPlainObject(rawLives.livesByAccount)) {
+    const others = Object.entries(rawLives.livesByAccount).filter(
+      (entry): entry is [string, number] =>
+        validProfileIds.has(entry[0]) && entry[0] !== sessionProfileId && Number.isInteger(entry[1]) && Number(entry[1]) >= 1 && Number(entry[1]) <= MAX_LIVES_PER_ACCOUNT,
+    );
+    if (others.length > 0) result.livesByAccount = Object.fromEntries(others);
+  }
   if (rawLives.autoClaimChests === false) result.autoClaimChests = false;
   if (rawLives.openOnStart === false) result.openOnStart = false;
   const checkMinutes = LIVE_CHECK_CHOICES.find((minutes) => minutes === rawLives.checkMinutes);
