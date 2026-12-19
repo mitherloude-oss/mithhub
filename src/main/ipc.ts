@@ -402,10 +402,10 @@ export function registerIpc(
     requireValid(whole(fromHeroId) && whole(toHeroId) && isText(fromLabel), L`Valor inválido`);
     startJob(profileId, (pid) => valor.actions.transfer(pid, { fromHeroId, toHeroId, fromLabel }));
   });
-  state(IPC_CHANNELS.valorFuse, (profileId, to, itemIds) => {
+  state(IPC_CHANNELS.valorFuse, (profileId, to, itemIds, heroIds) => {
     requireValid(whole(to, 6) && to > 0, L`Valor inválido`);
-    requireValid(Array.isArray(itemIds) && itemIds.length <= 5_000 && itemIds.every((id) => whole(id)), L`Valor inválido`);
-    startJob(profileId, (pid) => valor.actions.fuse(pid, to, itemIds as number[]));
+    for (const ids of [itemIds, heroIds]) requireValid(Array.isArray(ids) && ids.length <= 5_000 && ids.every((id) => whole(id)), L`Valor inválido`);
+    startJob(profileId, (pid) => valor.actions.fuse(pid, to, itemIds as number[], heroIds as number[]));
   });
   state(IPC_CHANNELS.valorStopJob, (profileId) => valor.actions.stop(valorProfile(profileId)));
   handle(IPC_CHANNELS.hideToTray, () => {

@@ -216,7 +216,7 @@ export interface IdleViewerApi {
   /** These start the work and return: the progress of each account comes in the snapshot. */
   valorRefine(profileId: ProfileId, targets: ValorRefineTarget[], limit: { fragments: number; gold: number }): Promise<ViewerStateSnapshot>;
   valorTransfer(profileId: ProfileId, pair: { fromHeroId: number; toHeroId: number; fromLabel: string }): Promise<ViewerStateSnapshot>;
-  valorFuse(profileId: ProfileId, to: number, itemIds: number[]): Promise<ViewerStateSnapshot>;
+  valorFuse(profileId: ProfileId, to: number, itemIds: number[], heroIds: number[]): Promise<ViewerStateSnapshot>;
   valorEverything(profileId: ProfileId, targets: ValorRefineTarget[], limit: { fragments: number; gold: number }): Promise<ViewerStateSnapshot>;
   valorStopJob(profileId: ProfileId): Promise<ViewerStateSnapshot>;
   setValorFarm(profileId: ProfileId, enabled: boolean): Promise<ViewerStateSnapshot>;

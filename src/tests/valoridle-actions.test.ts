@@ -148,6 +148,15 @@ describe('combine', () => {
     assert.ok(plan.fusions >= 2 && plan.results.length === 4);
   });
 
+  it('leaves out heroes that are trained, dressed, locked, in any team or wanted', () => {
+    const hero = (id: number, more: Record<string, unknown> = {}) => ({ id, a: 1, r: 0, lv: 1, b: [id], eq: {}, ...more });
+    const heroes = [hero(1), hero(2), hero(3), hero(4), hero(5, { lv: 20 }), hero(6, { eq: { arma: 9 } }), hero(7, { lk: true }), hero(8, { ex: 1 }), hero(9), hero(10), hero(11), hero(12, { r: 1 })];
+    const save = { heroes, items: [], party: [9], presets: [{ ids: [10] }] } as unknown as Parameters<typeof fusePool>[0];
+    assert.deepEqual(fusePool(save, 0, new Set([11]), 'hero').map((one) => one.id), [1, 2, 3, 4]);
+    const plan = fusePlan(save, 1, new Set([11]), null, 'hero');
+    assert.deepEqual([plan.items.map((one) => one.id), plan.fusions, plan.kept], [[1, 2, 3, 4], 1, 1]);
+  });
+
   it('runs four accounts at once, each with its own state', async () => {
     const saves = { a: bag(), b: bag(), c: bag(), d: { ...bag(), items: [] } };
     const { actions, log } = game(saves, { delay: 1 });

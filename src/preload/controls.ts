@@ -309,8 +309,8 @@ const api: IdleViewerApi = {
   valorTransfer(profileId: ProfileId, pair: { fromHeroId: number; toHeroId: number; fromLabel: string }): Promise<ViewerStateSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.valorTransfer, profileId, pair);
   },
-  valorFuse(profileId: ProfileId, to: number, itemIds: number[]): Promise<ViewerStateSnapshot> {
-    return ipcRenderer.invoke(IPC_CHANNELS.valorFuse, profileId, to, itemIds);
+  valorFuse(profileId: ProfileId, to: number, itemIds: number[], heroIds: number[]): Promise<ViewerStateSnapshot> {
+    return ipcRenderer.invoke(IPC_CHANNELS.valorFuse, profileId, to, itemIds, heroIds);
   },
   valorEverything(profileId: ProfileId, targets: ValorRefineTarget[], limit: { fragments: number; gold: number }): Promise<ViewerStateSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.valorEverything, profileId, targets, limit);

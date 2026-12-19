@@ -362,7 +362,6 @@ export const MESSAGES: Readonly<Record<string, readonly [en: string, es: string]
   "O jogo não confirmou o refino de {0}. Confira na Forja antes de tentar de novo.": ["The game did not confirm the refine of {0}. Check the Forge before trying again.", "El juego no confirmó el refinado de {0}. Revisa la Forja antes de intentarlo de nuevo."],
   "{0}: agora +{1}": ["{0}: now +{1}", "{0}: ahora +{1}"],
   "{0}: falhou e voltou para +{1}": ["{0}: failed and went back to +{1}", "{0}: falló y volvió a +{1}"],
-  "Não há 4 itens livres da mesma raridade para combinar.": ["There are not 4 free items of the same rarity to combine.", "No hay 4 objetos libres de la misma rareza para combinar."],
   "O jogo não confirmou a combinação. Confira na Forja antes de tentar de novo.": ["The game did not confirm the combination. Check the Forge before trying again.", "El juego no confirmó la combinación. Revisa la Forja antes de intentarlo de nuevo."],
   "Subiu: {0} ({1})": ["Went up: {0} ({1})", "Subió: {0} ({1})"],
   "O herói mudou desde a confirmação: nada foi consumido.": ["The hero changed since the confirmation: nothing was consumed.", "El héroe cambió desde la confirmación: no se consumió nada."],
@@ -432,4 +431,5 @@ export const MESSAGES: Readonly<Record<string, readonly [en: string, es: string]
   "{0}: combinou {1} de uma vez · viraram {2}: {3}": ["{0}: combined {1} at once · became {2}: {3}", "{0}: combinó {1} de una vez · se volvieron {2}: {3}"],
   "O jogo parou de responder: recarregue a conta e tente de novo.": ["The game stopped answering: reload the account and try again.", "El juego dejó de responder: recarga la cuenta e inténtalo de nuevo."],
   "A página passou de 2 GB de memória e deixa o PC lento. Recarregue a conta para liberar.": ["The page passed 2 GB of memory and slows the PC. Reload the account to free it.", "La página pasó de 2 GB de memoria y hace lento el PC. Recarga la cuenta para liberarla."],
+  "Não há 4 livres da mesma raridade para combinar.": ["There are not 4 free ones of the same rarity to combine.", "No hay 4 libres de la misma rareza para combinar."],
 };

@@ -74,6 +74,8 @@ export interface ValorTransferPlan {
   blocked: null | 'gone' | 'locked' | 'in-use' | 'equipped' | 'wanted' | 'no-item' | 'same' | 'divine';
 }
 
+export type ValorFuseKind = 'item' | 'hero';
+
 export interface ValorFusePlan {
   to: number;
   rows: Array<{ rarity: number; name: string; have: number; chance: number }>;
@@ -100,6 +102,7 @@ export interface ValorPlan {
   /** Transfer consumables in the bag. */
   consumables: Record<string, number>;
   fuse: ValorFusePlan;
+  fuseHeroes: ValorFusePlan;
   /** Boss to farm with the team of now; null when none gives a chest. */
   farmStage: number | null;
 }
@@ -344,7 +347,8 @@ function wornElsewhere(save: Dict): Set<number> {
  * Items of one rarity that may be combined: the game's own rule (free, unlocked, not refined, not of a
  * special set), minus the pinned ones, the ones of other teams and the ones the analysis wants.
  */
-export function fusePool(save: Dict, rarity: number, keep: ReadonlySet<number>): Array<{ id: number; fresh: boolean }> {
+export function fusePool(save: Dict, rarity: number, keep: ReadonlySet<number>, kind: ValorFuseKind = 'item'): Array<{ id: number; fresh: boolean }> {
+  if (kind === 'hero') return heroPool(save, rarity, keep);
   const worn = wornElsewhere(save);
   const value = (item: Dict): number => Object.values(dict(item.st)).reduce<number>((sum, stat) => sum + num(stat), 0);
   return list(save.items)
@@ -353,18 +357,34 @@ export function fusePool(save: Dict, rarity: number, keep: ReadonlySet<number>):
     .map((item) => ({ id: num(item.id), fresh: item.nw === true }));
 }
 
+/** Heroes that may be combined: never one that was trained, wears something, is in a saved team or is wanted. */
+function heroPool(save: Dict, rarity: number, keep: ReadonlySet<number>): Array<{ id: number; fresh: boolean }> {
+  const saved = new Set((Array.isArray(save.presets) ? save.presets : []).flatMap((preset) => ids(dict(preset).ids)));
+  const free = new Set(gamePool(save, rarity, 'hero'));
+  const value = (hero: Dict): number => (Array.isArray(hero.b) ? hero.b : []).reduce<number>((sum, stat) => sum + num(stat), 0);
+  return list(save.heroes)
+    .filter((hero) => free.has(num(hero.id)) && num(hero.lv) <= 1 && !saved.has(num(hero.id)) && !keep.has(num(hero.id)) && !Object.values(dict(hero.eq)).some(Boolean))
+    .sort((a, b) => value(a) - value(b) || num(a.id) - num(b.id))
+    .map((hero) => ({ id: num(hero.id), fresh: hero.nw === true }));
+}
+
 const gameFuses = (item: Dict): boolean => !item.lk && !item.eq && refineLevel(item) === 0 && !R.exclusiveItems.includes(String(item.nm));
 
 /** Everything the game itself would take in "Combinar todos" of a rarity, wanted or not. */
-export const gamePool = (save: Dict, rarity: number): number[] => list(save.items).filter((item) => num(item.r) === rarity && gameFuses(item)).map((item) => num(item.id));
+export function gamePool(save: Dict, rarity: number, kind: ValorFuseKind = 'item'): number[] {
+  const used = kind === 'hero' ? heroesInUse(save) : null;
+  return list(used ? save.heroes : save.items)
+    .filter((one) => num(one.r) === rarity && (used ? !one.lk && !used.has(num(one.id)) : gameFuses(one)))
+    .map((one) => num(one.id));
+}
 
 /** Below this rarity, what drops while combining goes in too: the confirmation says so. */
 export const FUSE_OPEN_BELOW = 3;
 
 /** `only` leaves out everything else: what was not in the confirmation. */
-export function fusePlan(save: Dict, to: number, keep: ReadonlySet<number>, only: ReadonlySet<number> | null = null): ValorFusePlan {
+export function fusePlan(save: Dict, to: number, keep: ReadonlySet<number>, only: ReadonlySet<number> | null = null, kind: ValorFuseKind = 'item'): ValorFusePlan {
   const goal = Math.max(1, Math.min(6, Math.floor(to)));
-  const pools = Array.from({ length: goal }, (_, rarity) => fusePool(save, rarity, keep).filter(({ id }) => only?.has(id) ?? true));
+  const pools = Array.from({ length: goal }, (_, rarity) => fusePool(save, rarity, keep, kind).filter(({ id }) => only?.has(id) ?? true));
   const size = R.fuse.size;
   const random = seeded(17);
   const runs = 200;
@@ -395,15 +415,15 @@ export function fusePlan(save: Dict, to: number, keep: ReadonlySet<number>, only
     return takes ? pool : [];
   });
   const everything = new Set<number>();
-  const names = new Map(list(save.items).map((item) => [num(item.id), item.nm]));
+  const names = new Map(kind === 'hero' ? list(save.heroes).map((hero) => [num(hero.id), valorHeroName(hero.a)]) : list(save.items).map((item) => [num(item.id), valorItemName(item.nm)]));
   return {
     to: goal,
     rows: pools.map((pool, rarity) => ({ rarity, name: valorRarityName(rarity), have: pool.length, chance: R.fuse.chance[rarity] })),
-    items: going.flatMap((pool, rarity) => pool.map(({ id }) => ({ id, name: valorItemName(names.get(id)), rarity }))),
+    items: going.flatMap((pool, rarity) => pool.map(({ id }) => ({ id, name: names.get(id) ?? '', rarity }))),
     fusions: Math.round(fusions),
     results: left.map((count, rarity) => ({ rarity, name: valorRarityName(rarity), count: Math.round(count * 10) / 10 })),
     fresh: going.flat().filter((item) => item.fresh).length,
-    kept: Array.from({ length: goal }, (_, rarity) => fusePool(save, rarity, everything).length - pools[rarity].length).reduce((a, b) => a + b, 0),
+    kept: Array.from({ length: goal }, (_, rarity) => fusePool(save, rarity, everything, kind).length - pools[rarity].length).reduce((a, b) => a + b, 0),
   };
 }
 
@@ -421,6 +441,7 @@ export function valorPlan(saveText: string, request: ValorPlanRequest, keep: Rea
     transfers: transferPlans(save, request.transfers ?? [], keepHeroes),
     consumables: Object.fromEntries(Object.keys(R.transfer).map((kind) => [kind, num(dict(save.cons)[kind])])),
     fuse: fusePlan(save, request.fuseTo ?? 3, keep),
+    fuseHeroes: fusePlan(save, request.fuseTo ?? 3, keepHeroes, null, 'hero'),
     farmStage,
   };
 }

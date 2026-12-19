@@ -17,7 +17,7 @@ const short = (value: number): string => compactNumber(value, document.documentE
 
 export function valorActionName(tool: ValorActionTool): string {
   if (tool === 'refine') return L`Refinar`;
-  return tool === 'fuse' ? L`Combinar itens` : L`Farm automático`;
+  return tool === 'fuse' ? L`Combinar` : L`Farm automático`;
 }
 
 /** Part of the analysis to put on, in the order of the buttons. */
@@ -83,6 +83,7 @@ export class ValorActionsView {
   /** null refines what the analysis suggested; a number, every piece of the team up to it. */
   private refineTo: number | null = null;
   private fuseTo = 3;
+  private fuseKind: 'item' | 'hero' | 'both' = 'item';
   private everyone = false;
 
   constructor(
@@ -97,7 +98,7 @@ export class ValorActionsView {
     if (tool !== 'farm') for (const id of this.targets()) this.ask(id);
     const { jobs, farm } = state.valorActions;
     const game = state.config.games.find((g) => g.id === GAME_ID);
-    const key = [tool, profileId, this.refineTo, this.fuseTo, this.everyone, state.config.language, jobs, farm, game?.valorFarmByProfile, game?.profileIds, [...this.accounts], this.suggestions(state, profileId)];
+    const key = [tool, profileId, this.refineTo, this.fuseTo, this.fuseKind, this.everyone, state.config.language, jobs, farm, game?.valorFarmByProfile, game?.profileIds, [...this.accounts], this.suggestions(state, profileId)];
     patch(this.root, key, () => (tool === 'refine' ? [...this.refineView(), ...this.transferView()] : tool === 'fuse' ? this.fuseView() : this.farmView()));
   }
 
@@ -304,42 +305,63 @@ export class ValorActionsView {
   }
 
   private fuseView(): Array<HTMLElement | null> {
-    const rows = this.ready().filter(({ plan }) => plan.fuse.fusions > 0);
-    const names = this.ready()[0]?.plan.fuse.results ?? [];
+    const kinds = ([['item', L`Itens`], ['hero', L`Heróis`]] as const).filter(([kind]) => this.fuseKind === 'both' || this.fuseKind === kind);
+    const ready = this.ready().map(({ id, plan }) => ({ id, plan, parts: kinds.map(([kind, label]) => ({ kind, label, fuse: kind === 'hero' ? plan.fuseHeroes : plan.fuse })) }));
+    const rows = ready.filter(({ parts }) => parts.some(({ fuse }) => fuse.fusions > 0));
+    const names = ready[0]?.plan.fuse.results ?? [];
     const labels = [L`Incomum`, L`Raro`, L`Épico`, L`Lendário`, L`Mítico`, L`Supremo`];
-    const list = this.ready().flatMap(({ id, plan: { fuse } }) => [
+    const list = ready.flatMap(({ id, parts }) => [
       h('h3', '', this.name(id)),
-      ...(fuse.fusions === 0
-        ? [h('p', 'sv-dim', L`Não há 4 itens livres da mesma raridade para combinar.`)]
-        : [
-            h('p', '', L`Usa até ${fuse.items.length} itens em cerca de ${fuse.fusions} combinações.`),
-            h('p', '', L`Deve sobrar, na média: ${fuse.results.map((row) => `${row.count} ${row.name}`).join(', ')}.`),
-            fuse.fresh > 0 ? h('p', 'sv-text--warn', L`${fuse.fresh} deles são novos e ainda não foram analisados.`) : null,
-            fuse.kept > 0 ? h('p', 'sv-dim', L`${fuse.kept} ficam de fora porque a análise quer usar.`) : null,
-          ]),
+      ...parts.flatMap(({ label, fuse }) =>
+        fuse.fusions === 0
+          ? [h('p', 'sv-dim', L`${label}: não há 4 livres da mesma raridade para combinar.`)]
+          : [
+              h('p', '', L`${label}: usa até ${fuse.items.length} em cerca de ${fuse.fusions} combinações.`),
+              h('p', '', L`Deve sobrar, na média: ${fuse.results.map((row) => `${row.count} ${row.name}`).join(', ')}.`),
+              fuse.fresh > 0 ? h('p', 'sv-text--warn', L`${fuse.fresh} deles são novos e ainda não foram analisados.`) : null,
+              fuse.kept > 0 ? h('p', 'sv-dim', L`${fuse.kept} ficam de fora porque a análise quer usar.`) : null,
+            ],
+      ),
     ]);
     // From Épico up, exactly what goes in: one that drops after this list stays in the bag.
     const fuseDetails = (): HTMLElement[] => [
-      ...rows.flatMap(({ id, plan: { fuse } }) => [
-        h('p', 'vt-strong', L`${this.name(id)}: serão consumidos`),
-        ...fuse.rows.flatMap(({ rarity, name }) => {
-          const count = new Map<string, number>();
-          for (const item of fuse.items) if (item.rarity === rarity) count.set(item.name, (count.get(item.name) ?? 0) + 1);
-          return count.size > 0 ? [h('p', '', h('strong', '', `${name}: `), [...count].map(([item, times]) => (times > 1 ? `${item} ×${times}` : item)).join(', '))] : [];
-        }),
-      ]),
-      h('p', 'sv-text--warn', L`Os itens da lista somem e não dá para desfazer. O que sair das combinações também entra nas próximas, até a raridade escolhida, e os itens abaixo de Épico que caírem enquanto combina também.`),
+      ...rows.flatMap(({ id, parts }) =>
+        parts.filter(({ fuse }) => fuse.fusions > 0).flatMap(({ label, fuse }) => [
+          h('p', 'vt-strong', L`${this.name(id)}: serão consumidos (${label})`),
+          ...fuse.rows.flatMap(({ rarity, name }) => {
+            const count = new Map<string, number>();
+            for (const item of fuse.items) if (item.rarity === rarity) count.set(item.name, (count.get(item.name) ?? 0) + 1);
+            return count.size > 0 ? [h('p', '', h('strong', '', `${name}: `), [...count].map(([item, times]) => (times > 1 ? `${item} ×${times}` : item)).join(', '))] : [];
+          }),
+        ]),
+      ),
+      h('p', 'sv-text--warn', L`O que está na lista some e não dá para desfazer. O que sair das combinações também entra nas próximas, até a raridade escolhida, e o que cair abaixo de Épico enquanto combina também.`),
     ];
     return [
       this.everyoneButtons(),
+      h('h3', '', L`O que combinar`),
+      choices(
+        [
+          { value: 'item' as const, label: L`Itens` },
+          { value: 'hero' as const, label: L`Heróis` },
+          { value: 'both' as const, label: L`Os dois` },
+        ],
+        this.fuseKind,
+        (fuseKind) => this.set({ fuseKind }),
+      ),
       h('h3', '', L`Combinar até virar`),
       choices(labels.map((label, i) => ({ value: i + 1, label: names[i + 1]?.name ?? label })), this.fuseTo, (fuseTo) => this.set({ fuseTo })),
-      h('p', 'bm-note', L`Junta de 4 em 4 tudo que está abaixo da raridade escolhida. Nunca usa peça equipada, com cadeado, fixada, refinada, de outra equipe ou que a análise pediu. Com VIP, usa o "Combinar todos" do jogo, uma raridade por vez; se houver uma peça dessas na raridade, vai de 4 em 4 para não gastá-la.`),
+      h('p', 'bm-note', L`Junta de 4 em 4 tudo que está abaixo da raridade escolhida. Com VIP, usa o "Combinar todos" do jogo quando ele não gasta nada protegido.`),
+      this.fuseKind === 'hero' ? null : h('p', 'bm-note', L`Itens que ficam de fora: equipados, com cadeado, fixados, refinados, de outra equipe ou que a análise pediu.`),
+      this.fuseKind === 'item' ? null : h('p', 'bm-note', L`Heróis que ficam de fora: acima do nível 1, com item, com cadeado, em qualquer equipe ou expedição, ou que a análise pediu.`),
       ...this.errors(),
       ...list,
       ...(rows.length > 0
-        ? this.confirm('fuse', fuseDetails(), rows.length > 1 ? L`Combinar em ${rows.length} contas` : L`Combinar itens`, () => {
-            for (const { id, plan } of rows) this.run(this.api.valorFuse(id, this.fuseTo, plan.fuse.items.map((item) => item.id)));
+        ? this.confirm('fuse', fuseDetails(), rows.length > 1 ? L`Combinar em ${rows.length} contas` : L`Combinar`, () => {
+            for (const { id, parts } of rows) {
+              const chosen = (kind: 'item' | 'hero'): number[] => parts.filter((part) => part.kind === kind).flatMap(({ fuse }) => fuse.items.map((item) => item.id));
+              this.run(this.api.valorFuse(id, this.fuseTo, chosen('item'), chosen('hero')));
+            }
           })
         : []),
       ...this.jobLines('fuse'),

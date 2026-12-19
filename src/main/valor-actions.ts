@@ -10,13 +10,14 @@ import {
   refineRows,
   transferPlans,
   valorPlan,
+  type ValorFuseKind,
   valorRefineStep,
   type ValorPlan,
   type ValorPlanRequest,
   type ValorRefineTarget,
 } from '../shared/valoridle-actions';
 import { farmStageOf, readFarm } from '../shared/valoridle-farm';
-import { valorItemName, valorRarityName } from '../shared/valoridle-export';
+import { valorHeroName, valorItemName, valorRarityName } from '../shared/valoridle-export';
 import { assertValorReady, freshValorSave } from './valor-apply';
 import type { ValorJobKind, ValorJobState, ValorPageState } from '../shared/valoridle-jobs';
 import type { ValorAction } from '../shared/valoridle-swaps';
@@ -75,9 +76,10 @@ const MAX_STEPS = 600;
 
 class Stop extends Error {}
 
+const ownedOf = (save: Save, kind: ValorFuseKind): Item[] => (kind === 'hero' ? save.heroes : save.items) as Item[];
 const itemOf = (save: Save, id: number): Item | undefined => (save.items as Item[]).find((item) => item.id === id);
 /** What the Forge wrote of the last 80 combinations: the only sure way to tell its items from a drop. */
-const forgeLog = (save: Save): Item[] => (Array.isArray(save.fgLog) ? (save.fgLog as Item[]).filter((row) => row?.k === 'fu' && row.kind === 'item') : []);
+const forgeLog = (save: Save, kind: ValorFuseKind): Item[] => (Array.isArray(save.fgLog) ? (save.fgLog as Item[]).filter((row) => row?.k === 'fu' && row.kind === kind) : []);
 const num = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
 
 /** Forge and EXP transfer, pressed in the game after the person confirmed them, one job per account. */
@@ -173,41 +175,46 @@ export class ValorActions {
    * With VIP the game's own "Combinar todos" does a whole rarity at once, whenever it would take nothing
    * that has to stay.
    */
-  fuse(profileId: string, to: number, confirmed: readonly number[]): Promise<void> {
+  fuse(profileId: string, to: number, confirmed: readonly number[], heroes: readonly number[] = []): Promise<void> {
     return this.job(profileId, 'fuse', async (job) => {
-      const keep = new Set(this.deps.keep(profileId));
-      const allowed = new Set(confirmed);
-      const poolOf = (save: Save, rarity: number): number[] => fusePool(save, rarity, keep).flatMap(({ id }) => (allowed.has(id) ? [id] : []));
-      job.total = fusePlan(await this.save(profileId), to, keep, allowed).fusions;
-      if (job.total === 0) throw new Stop(L`Não há 4 itens livres da mesma raridade para combinar.`);
+      const parts = [
+        { kind: 'item' as const, keep: new Set(this.deps.keep(profileId)), allowed: new Set(confirmed) },
+        { kind: 'hero' as const, keep: new Set(this.deps.keepHeroes(profileId)), allowed: new Set(heroes) },
+      ].filter(({ allowed }) => allowed.size > 0);
+      const first = await this.save(profileId);
+      job.total = parts.reduce((sum, { kind, keep, allowed }) => sum + fusePlan(first, to, keep, allowed, kind).fusions, 0);
+      if (job.total === 0) throw new Stop(L`Não há 4 livres da mesma raridade para combinar.`);
       await this.deps.press(profileId, { act: 'tab', tab: 'forja' });
       await this.deps.press(profileId, { act: 'fgTab', v: 'combinar' });
-      await this.deps.press(profileId, { act: 'fgKind', v: 'item' });
-      for (let rarity = 0; rarity < to; rarity += 1) {
-        for (let guard = 0; guard < MAX_STEPS; guard += 1) {
-          this.check(profileId);
-          const save = await this.save(profileId);
-          const everything = gamePool(save, rarity);
-          const free = new Set(rarity < FUSE_OPEN_BELOW ? fusePool(save, rarity, keep).map(({ id }) => id) : poolOf(save, rarity));
-          if (everything.length >= 4 && num(save.vipEnd) > (this.deps.now ?? Date.now)() && everything.every((id) => free.has(id))) {
-            for (const id of await this.fuseAll(profileId, job, save, rarity, everything)) allowed.add(id);
-            continue;
+      for (const { kind, keep, allowed } of parts) {
+        const poolOf = (save: Save, rarity: number): number[] => fusePool(save, rarity, keep, kind).flatMap(({ id }) => (allowed.has(id) ? [id] : []));
+        await this.deps.press(profileId, { act: 'fgKind', v: kind });
+        for (let rarity = 0; rarity < to; rarity += 1) {
+          for (let guard = 0; guard < MAX_STEPS; guard += 1) {
+            this.check(profileId);
+            const save = await this.save(profileId);
+            const everything = gamePool(save, rarity, kind);
+            const free = new Set(rarity < FUSE_OPEN_BELOW ? fusePool(save, rarity, keep, kind).map(({ id }) => id) : poolOf(save, rarity));
+            if (everything.length >= 4 && num(save.vipEnd) > (this.deps.now ?? Date.now)() && everything.every((id) => free.has(id))) {
+              for (const id of await this.fuseAll(profileId, job, save, rarity, everything, kind)) allowed.add(id);
+              continue;
+            }
+            const four = poolOf(save, rarity).slice(0, 4);
+            if (four.length < 4) break;
+            // Chosen again each time: it also clears picks left over from a try that failed.
+            await this.deps.press(profileId, { act: 'fgR', v: rarity });
+            for (const id of four) await this.deps.press(profileId, { act: 'fgPick', id });
+            await this.deps.press(profileId, { act: 'fgFuse' });
+            const had = new Set(ownedOf(save, kind).map((item) => num(item.id)));
+            const after = await this.until(profileId, ANSWER_MS, (now) => (four.every((id) => !ownedOf(now, kind).some((one) => num(one.id) === id)) ? now : null));
+            if (!after) throw new Stop(L`O jogo não confirmou a combinação. Confira na Forja antes de tentar de novo.`);
+            // Nothing else of the Forge's two possible rarities is new in these seconds.
+            const made = ownedOf(after, kind).filter((item) => !had.has(num(item.id)) && (num(item.r) === rarity || num(item.r) === rarity + 1));
+            if (made.length === 1) allowed.add(num(made[0].id));
+            job.done = Math.min(job.total, job.done + 1);
+            for (const item of made.filter((one) => num(one.r) > rarity)) this.line(job, L`Subiu: ${kind === 'hero' ? valorHeroName(item.a) : valorItemName(item.nm)} (${valorRarityName(item.r)})`);
+            this.deps.onChange();
           }
-          const four = poolOf(save, rarity).slice(0, 4);
-          if (four.length < 4) break;
-          // Chosen again each time: it also clears picks left over from a try that failed.
-          await this.deps.press(profileId, { act: 'fgR', v: rarity });
-          for (const id of four) await this.deps.press(profileId, { act: 'fgPick', id });
-          await this.deps.press(profileId, { act: 'fgFuse' });
-          const had = new Set((save.items as Item[]).map((item) => num(item.id)));
-          const after = await this.until(profileId, ANSWER_MS, (now) => (four.every((id) => !itemOf(now, id)) ? now : null));
-          if (!after) throw new Stop(L`O jogo não confirmou a combinação. Confira na Forja antes de tentar de novo.`);
-          // Nothing else of the Forge's two possible rarities is new in these seconds.
-          const made = (after.items as Item[]).filter((item) => !had.has(num(item.id)) && (num(item.r) === rarity || num(item.r) === rarity + 1));
-          if (made.length === 1) allowed.add(num(made[0].id));
-          job.done = Math.min(job.total, job.done + 1);
-          for (const item of made.filter((one) => num(one.r) > rarity)) this.line(job, L`Subiu: ${valorItemName(item.nm)} (${valorRarityName(item.r)})`);
-          this.deps.onChange();
         }
       }
       job.done = job.total;
@@ -215,13 +222,13 @@ export class ValorActions {
   }
 
   /** One click of the game's "Combinar todos": returns what came out of it. */
-  private async fuseAll(profileId: string, job: ValorJobState, save: Save, rarity: number, pool: readonly number[]): Promise<number[]> {
+  private async fuseAll(profileId: string, job: ValorJobState, save: Save, rarity: number, pool: readonly number[], kind: ValorFuseKind): Promise<number[]> {
     const groups = Math.min(Math.floor(pool.length / 4), rarity >= TOP_RARITY ? GROUPS_TOP : Number.POSITIVE_INFINITY);
-    const logged = new Set(forgeLog(save).map((row) => num(row.id)));
+    const logged = new Set(forgeLog(save, kind).map((row) => num(row.id)));
     await this.deps.press(profileId, { act: 'fgR', v: rarity });
     await this.deps.press(profileId, { act: 'fgFuseAll' });
     const gone = (now: Save): number => {
-      const left = new Set((now.items as Item[]).map((item) => num(item.id)));
+      const left = new Set(ownedOf(now, kind).map((item) => num(item.id)));
       return pool.filter((id) => !left.has(id)).length;
     };
     // The game may take only part of them: the next round goes on from there.
@@ -230,7 +237,7 @@ export class ValorActions {
     const done = Math.floor(gone(after) / 4);
     if (done === 0) throw new Stop(L`O jogo não confirmou a combinação. Confira na Forja antes de tentar de novo.`);
     await this.deps.press(profileId, { act: 'fgAllSkip' });
-    const made = forgeLog(after).filter((row) => num(row.r) === rarity && !logged.has(num(row.id)));
+    const made = forgeLog(after, kind).filter((row) => num(row.r) === rarity && !logged.has(num(row.id)));
     const up = made.filter((row) => row.up).length;
     job.done = Math.min(job.total, job.done + done);
     this.line(job, L`${valorRarityName(rarity)}: combinou ${done} de uma vez · viraram ${valorRarityName(rarity + 1)}: ${up}`);
