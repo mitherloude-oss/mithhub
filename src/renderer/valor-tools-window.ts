@@ -62,6 +62,8 @@ export class ValorToolsWindow {
   private readonly body = h('div', 'vt-result');
   private readonly swaps = h('div', 'vt-result');
   private readonly all = h('div', 'vt-result');
+  /** Lists of changes of other accounts the person opened. */
+  private readonly openLists = new Set<string>();
   private readonly rarities = h('input', '') as HTMLInputElement;
   private readonly raritiesText = h('span', '');
   private readonly raritiesRow = h('label', 'bm-note', this.rarities, ' ', this.raritiesText);
@@ -314,12 +316,19 @@ export class ValorToolsWindow {
           if (changes.length > 0 && analysis!.status === 'idle') {
             const asking = this.confirming.has(ALL) || petLists.some(({ key, ids }) => this.confirming.has(key) && ids.includes(id));
             const box = h('details', 'vt-more', h('summary', '', h('strong', '', `${label}: `), this.accountLine(analysis!, tool)), h('ul', 'sv-steps', ...changes.map((text) => h('li', '', text))));
-            (box as HTMLDetailsElement).open = asking;
+            const details = box as HTMLDetailsElement;
+            // The list is drawn again every second while an account runs: what the person opened stays open.
+            const mark = `${tool}:${id}`;
+            details.open = asking || this.openLists.has(mark);
+            details.addEventListener('toggle', () => (details.open ? this.openLists.add(mark) : this.openLists.delete(mark)));
             return box;
           }
           // The whole list of the other accounts, one touch away; the one on screen is already below.
           if (tool !== 'worth' || !analysis?.worth || analysis.status !== 'idle' || id === this.profileId) return line;
-          return h('details', 'vt-more', h('summary', '', L`Ver ${label}`), ...this.market.worth(analysis.worth));
+          const prices = h('details', 'vt-more', h('summary', '', L`Ver ${label}`), ...this.market.worth(analysis.worth)) as HTMLDetailsElement;
+          prices.open = this.openLists.has(`worth:${id}`);
+          prices.addEventListener('toggle', () => (prices.open ? this.openLists.add(`worth:${id}`) : this.openLists.delete(`worth:${id}`)));
+          return prices;
         }),
       ];
     });
