@@ -103,7 +103,7 @@ export class ValorToolsWindow {
     this.action.addEventListener('click', () => this.start());
     this.root.append(
       h('div', 'modal-header', h('div', 'vt-heading', this.title, this.account), this.closeBtn),
-      h('div', 'modal-body bm-body', this.tabs, this.intro, this.market.root, this.action, this.raritiesRow, this.body, this.swaps, this.actions.root, this.all),
+      h('div', 'modal-body bm-body', this.tabs, this.intro, this.market.root, this.action, this.raritiesRow, this.all, this.body, this.swaps, this.actions.root),
     );
     document.body.append(this.root);
   }
@@ -234,6 +234,19 @@ export class ValorToolsWindow {
     return times.filter((time) => last - time.queuedAt < 60_000);
   }
 
+  /** The changes of one account in short lines: what "apply in all" will do there. */
+  private changesOf(analysis: ValorAnalysisState, tool: ValorAnalysisKind): string[] {
+    if (tool === 'pets') {
+      const pets = analysis.resultKind === 'pets' ? analysis.pets : null;
+      if (!pets) return [];
+      return (['xp', 'boss'] as const).flatMap((goal) =>
+        pets[goal].rows.filter((row) => row.changes).map((row) => `${goal === 'xp' ? L`XP` : L`Fase`} · ${row.hero}: ${row.from || L`sem pet`} → ${row.to || L`sem pet`}`),
+      );
+    }
+    if (tool === 'stages' || tool === 'worth' || analysis.resultKind !== tool) return [];
+    return analysis.result?.steps ?? [];
+  }
+
   /** The Market tool has two analyses. */
   private kind(tool: ValorAnalysisKind): ValorAnalysisKind {
     return tool === 'market' ? this.market.mode : tool;
@@ -281,12 +294,6 @@ export class ValorToolsWindow {
       return [
         h('h3', '', L`Todas as contas`),
         this.totalLine(this.round(started.map(({ analysis }) => analysis!), tool)),
-        ...started.map(({ id, label, analysis }) => {
-          const line = h('p', '', h('strong', '', `${label}: `), this.accountLine(analysis!, tool));
-          // The whole list of the other accounts, one touch away; the one on screen is already above.
-          if (tool !== 'worth' || !analysis?.worth || analysis.status !== 'idle' || id === this.profileId) return line;
-          return h('details', 'vt-more', h('summary', '', L`Ver ${label}`), ...this.market.worth(analysis.worth));
-        }),
         ...petLists.flatMap(({ goal, label, ids, key }) =>
           ids.length === 0
             ? []
@@ -300,6 +307,20 @@ export class ValorToolsWindow {
         ...(this.confirming.has(ALL)
           ? this.riskQuestion(ALL, `${valorPartName(this.part)}. ${L`Contas: ${ready.map((id) => this.labelOf(id)).join(', ')}.`}`, () => this.run(this.api.valorApply(ready, false, this.part)))
           : [h('div', 'vt-buttons', start, ready.length > 0 ? this.button(L`Aplicar em todas (${ready.length})`, 'btn-primary', () => this.setConfirming(ALL, true)) : null)]),
+        ...started.map(({ id, label, analysis }) => {
+          const line = h('p', '', h('strong', '', `${label}: `), this.accountLine(analysis!, tool));
+          const changes = this.changesOf(analysis!, tool);
+          // What each account will change, right under the buttons; open while the question is asked.
+          if (changes.length > 0 && analysis!.status === 'idle') {
+            const asking = this.confirming.has(ALL) || petLists.some(({ key, ids }) => this.confirming.has(key) && ids.includes(id));
+            const box = h('details', 'vt-more', h('summary', '', h('strong', '', `${label}: `), this.accountLine(analysis!, tool)), h('ul', 'sv-steps', ...changes.map((text) => h('li', '', text))));
+            (box as HTMLDetailsElement).open = asking;
+            return box;
+          }
+          // The whole list of the other accounts, one touch away; the one on screen is already below.
+          if (tool !== 'worth' || !analysis?.worth || analysis.status !== 'idle' || id === this.profileId) return line;
+          return h('details', 'vt-more', h('summary', '', L`Ver ${label}`), ...this.market.worth(analysis.worth));
+        }),
       ];
     });
   }

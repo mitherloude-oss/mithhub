@@ -1056,4 +1056,5 @@ export const MESSAGES: Readonly<Record<string, readonly [en: string, es: string]
   "Passou do chefe em que estava travado": ["Beat the boss it was stuck on", "Pasó del jefe en que estaba trabado"],
   "Usar os pets de XP em todas": ["Use the XP pets in all", "Usar las mascotas de XP en todas"],
   "Usar os pets de passar de fase em todas": ["Use the stage-clearing pets in all", "Usar las mascotas para pasar de fase en todas"],
+  "XP": ["XP", "XP"],
 };
