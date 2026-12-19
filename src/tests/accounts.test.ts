@@ -127,6 +127,11 @@ describe('account alerts', () => {
     return currentHubAlerts({ pokeidle: {}, valoridle: { 'profile-1': summary } }, now).map((a) => a.key.split(':')[2]);
   };
 
+  it('reloads heavy pages unless turned off, and remembers the choice', () => {
+    const read = (reloadHeavy?: unknown) => validateAndNormalizeConfig({ ...createDefaultConfig(), reloadHeavy }).reloadHeavy;
+    assert.deepEqual([read(), read(true), read(false)], [undefined, undefined, false]);
+  });
+
   it('warns once about a PokeIdle page that grew too much', () => {
     const alerts = currentHubAlerts({ pokeidle: {}, valoridle: {}, heavy: ['a'] }, NOON);
     assert.deepEqual(alerts.map(({ key }) => key), ['pokeidle:a:memory']);

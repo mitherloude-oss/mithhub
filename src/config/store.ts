@@ -572,7 +572,7 @@ export function validateAndNormalizeConfig(raw: unknown): AppConfig {
   if (raw.hubAlerts !== undefined) {
     result.hubAlerts = raw.hubAlerts !== false;
   }
-  if (raw.reloadHeavy === true) result.reloadHeavy = true;
+  if (raw.reloadHeavy === false) result.reloadHeavy = false;
   if (raw.launchAtLogin !== undefined) {
     result.launchAtLogin = typeof raw.launchAtLogin === 'boolean' ? raw.launchAtLogin : false;
   }

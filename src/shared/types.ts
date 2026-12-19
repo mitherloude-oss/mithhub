@@ -124,7 +124,7 @@ export interface AppConfig {
   controlBridge?: ControlBridgeMode;
   /** Windows notifications (and Discord, when its webhook is on) about the accounts. On unless turned off. */
   hubAlerts?: boolean;
-  /** Reloads by itself a PokeIdle page that passed HEAVY_PAGE_MB. Off unless the user turns it on. */
+  /** Reloads by itself a PokeIdle page that passed HEAVY_PAGE_MB. On unless turned off. */
   reloadHeavy?: boolean;
   launchAtLogin?: boolean;
   launchAtLoginMinimized?: boolean;

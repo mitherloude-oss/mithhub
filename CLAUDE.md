@@ -17,7 +17,7 @@ Hub de jogos idle e lives para Windows, feito em Electron 45 + TypeScript. Quem 
 
 ## Regras do projeto
 - Todo texto de tela usa `` L`...` `` e tem tradução em inglês e espanhol em `src/renderer/messages-data.ts` ou `src/shared/messages-data.ts`. Um teste falha se faltar.
-- Tudo que age sozinho em um jogo ou site é opcional e vem desligado para quem instala. Exceção decidida pelo dono: "Luta leve no ValorIdle", que só mexe no visual, vem ligada e avisa no Início.
+- Tudo que age sozinho em um jogo ou site é opcional e vem desligado para quem instala. Exceções decididas pelo dono, porque só aliviam o PC: "Luta leve no ValorIdle" (só mexe no visual e avisa no Início) e "Recarregar o PokeIdle quando pesar" vêm ligadas.
 - Não envie logins, tokens, cookies nem a pasta de dados (`%APPDATA%\mithhub`) para lugar nenhum. Não mude `name` no `package.json`: ele define essa pasta, e os logins sumiriam.
 - Antes de automatizar um jogo, leia os termos dele e avise a pessoa do risco.
 - Não contorne verificação de humano nem esconda do jogo que é um programa.

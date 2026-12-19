@@ -318,7 +318,7 @@ export function registerIpc(
   });
   state(IPC_CHANNELS.setReloadHeavy, (enabled) => {
     requireValid(typeof enabled === 'boolean', L`Valor inválido`);
-    save({ ...config(), reloadHeavy: enabled || undefined });
+    save({ ...config(), reloadHeavy: enabled ? undefined : false });
   });
   const valorProfile = (profileId: unknown): string => {
     requireValid(isText(profileId) && config().profiles.some((p) => p.id === profileId), L`Perfil inválido`);

@@ -437,7 +437,7 @@ export function createMainWindow(): BaseWindow {
   };
   const reloadedAt = new Map<string, number>();
   const heavyTimer = setInterval(() => {
-    if (!panels.currentConfig.reloadHeavy) return;
+    if (panels.currentConfig.reloadHeavy === false) return;
     const due = heavyPages().find(
       (profileId) => Date.now() - (reloadedAt.get(profileId) ?? 0) >= RELOAD_AGAIN_MS && !autoHunt?.log(profileId).some(({ result }) => result === 'pending'),
     );
@@ -563,7 +563,7 @@ export function createMainWindow(): BaseWindow {
       abandoned: autoHunt?.stranded(Date.now(), true) ?? [],
       keepFalling: autoHunt?.keepFalling ?? [],
       // With the automatic reload on, it is being solved.
-      heavy: panels.currentConfig.reloadHeavy ? [] : heavyPages(),
+      heavy: panels.currentConfig.reloadHeavy === false ? heavyPages() : [],
       autoHuntStopped: Object.entries(autoHunt?.snapshot ?? {})
         .filter(([, status]) => status.stoppedAfterFailures)
         .map(([profileId]) => profileId),

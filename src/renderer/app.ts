@@ -2287,7 +2287,7 @@ class IdleViewerController {
     this.toggleMinimizeTray.checked = nextState.config.minimizeToTray !== false;
     this.toggleLaunchLogin.checked = nextState.config.launchAtLogin === true;
     this.toggleAutoRecover.checked = nextState.config.autoRecoverCrashedTabs !== false;
-    this.toggleReloadHeavy.checked = nextState.config.reloadHeavy === true;
+    this.toggleReloadHeavy.checked = nextState.config.reloadHeavy !== false;
     this.toggleHubAlerts.checked = nextState.config.hubAlerts !== false;
     this.selectControlBridge.value = nextState.config.controlBridge ?? 'off';
     const showSettingsModal =
