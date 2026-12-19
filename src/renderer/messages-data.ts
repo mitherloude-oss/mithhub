@@ -1054,4 +1054,6 @@ export const MESSAGES: Readonly<Record<string, readonly [en: string, es: string]
   "Análise pronta no ValorIdle": ["Analysis done in ValorIdle", "Análisis listo en ValorIdle"],
   "Venda no Mercado do ValorIdle": ["Sale in the ValorIdle Market", "Venta en el Mercado de ValorIdle"],
   "Passou do chefe em que estava travado": ["Beat the boss it was stuck on", "Pasó del jefe en que estaba trabado"],
+  "Usar os pets de XP em todas": ["Use the XP pets in all", "Usar las mascotas de XP en todas"],
+  "Usar os pets de passar de fase em todas": ["Use the stage-clearing pets in all", "Usar las mascotas para pasar de fase en todas"],
 };

@@ -46,8 +46,15 @@ const lutar = (setup, stage, n, base) => { const ps = []; for (let i = 0; i < n;
     const prova = await Promise.all(melhores.map(m => medir(m.a, 96, 900001))); prova.sort((x, y) => y.n - x.n);
     // A escolhida e a de hoje lutam de novo, com outras sementes: a melhor de quatro sempre parece um pouco melhor do que é.
     const [antes, depois] = await Promise.all([medir(hoje, 160, 5000011), medir(prova[0].a, 160, 5000011)]), muda = depois.n > antes.n * 1.01 && prova[0].a.some((k, i) => k !== hoje[i]);
-    const fica = muda ? depois : antes;
-    out[nome] = { fase, antes: { xp: antes.xp, vit: antes.vit, dano: antes.dano }, depois: { xp: fica.xp, vit: fica.vit, dano: fica.dano }, pets: time.map((h, i) => ({ heroi: h.id, de: hoje[i], para: fica.a[i] })) };
+    // Pet só soma bônus: herói sem pet sempre ganha o melhor livre, mesmo que o ganho fique abaixo do ruído.
+    const cheio = hoje.slice(), usados = new Set(hoje.filter(Boolean));
+    hoje.forEach((k, i) => { if (k) return;
+      const nota2 = c => val(c, i) + geral(cheio.map((x, j) => (j === i ? c : x))) + P[c].r * 1e-6;
+      const c = [...chaves].filter(c => !usados.has(c)).sort((x, y) => nota2(y) - nota2(x))[0];
+      if (c) { cheio[i] = c; usados.add(c); } });
+    const encher = !muda && cheio.some((k, i) => k !== hoje[i]);
+    const fica = muda ? depois : encher ? await medir(cheio, 160, 5000011) : antes;
+    out[nome] = { fase, antes: { xp: antes.xp, vit: antes.vit, dano: antes.dano }, depois: { xp: fica.xp, vit: fica.vit, dano: fica.dano }, pets: time.map((h, i) => ({ heroi: h.id, de: hoje[i], para: fica.a[i] })), ...(encher ? { encheu: 1 } : {}) };
   }
   if (i0 >= 0) fs.writeFileSync(args[i0 + 1], JSON.stringify(out));
   log(JSON.stringify(out)); process.exit(0);

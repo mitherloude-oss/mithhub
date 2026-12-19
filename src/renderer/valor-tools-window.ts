@@ -1,6 +1,6 @@
 import type { IdleViewerApi } from '../shared/ipc.js';
 import type { GameConfig, ProfileId, ViewerStateSnapshot } from '../shared/types.js';
-import type { ValorAnalysisKind, ValorAnalysisResult, ValorAnalysisState, ValorIdleSummary, ValorTiming } from '../shared/valoridle.js';
+import type { ValorPetGoal, ValorAnalysisKind, ValorAnalysisResult, ValorAnalysisState, ValorIdleSummary, ValorTiming } from '../shared/valoridle.js';
 import { h } from './eco-views.js';
 import { compactNumber } from './format.js';
 import { L } from './messages.js';
@@ -265,9 +265,15 @@ export class ValorToolsWindow {
     const read = game.profileIds.filter((id) => state.valorIdle.profiles[id]);
     const rows = read.map((id) => ({ id, label: this.labelOf(id), analysis: state.valorIdle.analyses[id] ?? null }));
     const shown = tool !== 'copy' && read.length > 1;
-    const ready = tool === 'stages' ? [] : rows.filter(({ analysis }) => analysis?.resultKind === tool && this.isFree(analysis) && analysis.swaps.left > 0).map(({ id }) => id);
+    const ready = tool === 'stages' || tool === 'pets' ? [] : rows.filter(({ analysis }) => analysis?.resultKind === tool && this.isFree(analysis) && analysis.swaps.left > 0).map(({ id }) => id);
     if (ready.length === 0) this.confirming.delete(ALL);
-    patch(this.all, [this.tick(state), shown, tool, tool === 'worth' ? this.profileId : null, rows, ready, this.confirming.has(ALL), state.config.language], () => {
+    // Pets: one button per goal, for the accounts whose result for that goal changes something.
+    const petReady = (goal: ValorPetGoal): ProfileId[] =>
+      tool !== 'pets' ? [] : rows.filter(({ analysis }) => analysis?.resultKind === 'pets' && analysis.pets && this.isFree(analysis) && analysis.pets[goal].rows.some((row) => row.changes)).map(({ id }) => id);
+    const petGoals = [['xp', L`Usar os pets de XP em todas`], ['boss', L`Usar os pets de passar de fase em todas`]] as const;
+    const petLists = petGoals.map(([goal, label]) => ({ goal, label, ids: petReady(goal), key: `${ALL}:${goal}` }));
+    for (const { ids, key } of petLists) if (ids.length === 0) this.confirming.delete(key);
+    patch(this.all, [this.tick(state), shown, tool, tool === 'worth' ? this.profileId : null, rows, ready, this.confirming.has(ALL), petLists.map(({ ids, key }) => [ids, this.confirming.has(key)]), state.config.language], () => {
       if (!shown) return [];
       const start = this.button(tool === 'worth' ? L`Ver os preços em todas as contas` : L`Analisar todas as contas`, 'btn-secondary', () => this.run(this.api.valorAnalyze(read, tool, this.rarities.checked)));
       start.disabled = !rows.some(({ analysis }) => this.isFree(analysis));
@@ -281,6 +287,16 @@ export class ValorToolsWindow {
           if (tool !== 'worth' || !analysis?.worth || analysis.status !== 'idle' || id === this.profileId) return line;
           return h('details', 'vt-more', h('summary', '', L`Ver ${label}`), ...this.market.worth(analysis.worth));
         }),
+        ...petLists.flatMap(({ goal, label, ids, key }) =>
+          ids.length === 0
+            ? []
+            : this.confirming.has(key)
+              ? this.riskQuestion(key, L`Contas: ${ids.map((id) => this.labelOf(id)).join(', ')}.`, () =>
+                  // One account after the other: the game of each one is changed by itself.
+                  this.run(ids.reduce<Promise<unknown>>((before, id) => before.then(() => this.api.valorPets(id, goal)), Promise.resolve())),
+                )
+              : [h('div', 'vt-buttons', this.button(`${label} (${ids.length})`, 'btn-primary', () => this.setConfirming(key, true)))],
+        ),
         ...(this.confirming.has(ALL)
           ? this.riskQuestion(ALL, `${valorPartName(this.part)}. ${L`Contas: ${ready.map((id) => this.labelOf(id)).join(', ')}.`}`, () => this.run(this.api.valorApply(ready, false, this.part)))
           : [h('div', 'vt-buttons', start, ready.length > 0 ? this.button(L`Aplicar em todas (${ready.length})`, 'btn-primary', () => this.setConfirming(ALL, true)) : null)]),
