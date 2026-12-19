@@ -1,0 +1,92 @@
+import { L } from './messages';
+import type { PokeIdleProfileSummary } from './pokeidle';
+import type { ValorAnalysisKind, ValorAnalysisState, ValorIdleSummary } from './valoridle';
+
+/** Good things worth a notification. Each one can be turned off; all start on. */
+export const GOOD_NEWS = ['shiny', 'analysis', 'sale', 'boss'] as const;
+export type GoodNewsKind = (typeof GOOD_NEWS)[number];
+export type GoodNewsConfig = Partial<Record<GoodNewsKind, boolean>>;
+
+export interface GoodNews {
+  kind: GoodNewsKind;
+  gameId: string;
+  profileId: string;
+  message: string;
+}
+
+export interface GoodNewsInput {
+  pokeidle: Record<string, PokeIdleProfileSummary>;
+  valoridle: Record<string, ValorIdleSummary>;
+  analyses: Record<string, Pick<ValorAnalysisState, 'timing' | 'error' | 'kind'>>;
+}
+
+/** What was seen in the last check, to tell what is new. */
+export interface GoodNewsMemory {
+  shinies: Record<string, number>;
+  finished: Record<string, number>;
+  toCollect: Record<string, number>;
+  stuck: Record<string, number>;
+}
+
+export const goodNewsOn = (config: GoodNewsConfig | undefined, kind: GoodNewsKind): boolean => config?.[kind] !== false;
+
+function analysisName(kind: ValorAnalysisKind): string {
+  switch (kind) {
+    case 'new':
+      return L`A análise de itens e heróis terminou`;
+    case 'all':
+      return L`A análise dos melhores itens PvE terminou`;
+    case 'pets':
+      return L`A análise dos pets terminou`;
+    case 'stages':
+      return L`A simulação das fases terminou`;
+    case 'market':
+      return L`A análise do Mercado terminou`;
+    default:
+      return L`Os preços dos seus heróis e itens estão prontos`;
+  }
+}
+
+const minutes = (ms: number): string => {
+  const s = Math.max(1, Math.round(ms / 1000));
+  return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
+};
+
+/** Compares with the last check. The first check only remembers, so nothing old is announced when the app opens. */
+export function goodNews(before: GoodNewsMemory | null, input: GoodNewsInput): { news: GoodNews[]; memory: GoodNewsMemory } {
+  const memory: GoodNewsMemory = { shinies: {}, finished: {}, toCollect: {}, stuck: {} };
+  const news: GoodNews[] = [];
+  const add = (kind: GoodNewsKind, gameId: string, profileId: string, message: string): void => {
+    if (before) news.push({ kind, gameId, profileId, message });
+  };
+  for (const [profileId, account] of Object.entries(input.pokeidle)) {
+    const caught = account.session?.shiniesCaught ?? 0;
+    memory.shinies[profileId] = caught;
+    const was = before?.shinies[profileId];
+    // A new session starts from zero: that is not a capture.
+    if (was !== undefined && caught > was) add('shiny', 'pokeidle', profileId, caught - was > 1 ? L`${caught - was} shinies capturados! ${caught} nesta sessão.` : L`Shiny capturado! ${caught} nesta sessão.`);
+  }
+  for (const [profileId, analysis] of Object.entries(input.analyses)) {
+    let last = 0;
+    let lastKind: ValorAnalysisKind | null = null;
+    for (const [kind, time] of Object.entries(analysis.timing)) {
+      if (time?.finishedAt && time.finishedAt > last) [last, lastKind] = [time.finishedAt, kind as ValorAnalysisKind];
+    }
+    memory.finished[profileId] = last;
+    const time = lastKind && analysis.timing[lastKind];
+    // An analysis that failed already shows its error on the screen.
+    if (time && lastKind && last > (before?.finished[profileId] ?? 0) && !(analysis.kind === lastKind && analysis.error)) {
+      add('analysis', 'valoridle', profileId, L`${analysisName(lastKind)} em ${minutes(last - (time.startedAt ?? time.queuedAt))}.`);
+    }
+  }
+  for (const [profileId, save] of Object.entries(input.valoridle)) {
+    const collect = save.toCollect ?? 0;
+    memory.toCollect[profileId] = collect;
+    if (collect > (before?.toCollect[profileId] ?? collect)) add('sale', 'valoridle', profileId, L`Novidade no Mercado: ${collect} para receber (venda feita ou lance coberto).`);
+    const stuck = before?.stuck[profileId];
+    if (save.stuck) memory.stuck[profileId] = save.stuck.stage;
+    else if (stuck !== undefined && save.frontier <= stuck) memory.stuck[profileId] = stuck;
+    if (stuck !== undefined && save.frontier > stuck) add('boss', 'valoridle', profileId, L`Passou do chefe ${stuck}! Agora está na fase ${save.frontier}.`);
+  }
+  return { news, memory };
+}

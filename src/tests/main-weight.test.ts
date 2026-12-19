@@ -41,6 +41,8 @@ describe('daily progress on disk', () => {
       historyFile,
       happeningsFile,
       huntMoves: () => [],
+      goodNewsInput: () => ({ pokeidle: {}, valoridle: {}, analyses: {} }),
+      goodNewsOn: () => true,
       lastLiveSwitch: () => null,
       read: () => ({ pokeidle: {}, valoridle: {}, autoHuntStopped: stopped }),
       openAccounts: () => ['pokeidle:profile-1'],

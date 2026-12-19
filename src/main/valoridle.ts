@@ -49,6 +49,8 @@ interface PageRead {
   market: ValorMarketRow[];
   /** Diamonds shown by the game: they are kept in the server, not in the save. */
   dia: number | null;
+  /** Number on the Market tab. */
+  collect: number;
 }
 
 interface MarketReading {
@@ -422,6 +424,7 @@ export class ValorIdleManager {
           code: `(() => ({
             save: (${readSaveFromStorage.toString()})(localStorage, ${JSON.stringify(rule.keyPattern)}),
             build: [...document.scripts].map((s) => /SITE_BUILD\\s*=\\s*"(\\w+)"/.exec(s.textContent)?.[1]).find(Boolean) ?? null,
+            collect: Number(document.querySelector('button.nv[data-tab="mercado"] .tb:not(.sn)')?.textContent) || 0,
             dia: (document.querySelector('.topbar .cur.dia') ?? document.querySelector('.mk-wal .mk-cur.dia'))?.textContent ?? '',
             market: ${withMarket ? `(${readValorMarket.toString()})(document)` : '[]'},
           }))()`,
@@ -430,12 +433,13 @@ export class ValorIdleManager {
       new Promise((resolve) => setTimeout(resolve, READ_TIMEOUT_MS, null)),
     ]);
     if (!read || typeof read !== 'object') return null;
-    const { save, build, market, dia } = read as Record<string, unknown>;
+    const { save, build, market, dia, collect } = read as Record<string, unknown>;
     return {
       save: typeof save === 'string' ? save : null,
       build: typeof build === 'string' ? build : null,
       market: Array.isArray(market) ? (market as ValorMarketRow[]) : [],
       dia: typeof dia === 'string' ? shortNumber(dia) : null,
+      collect: typeof collect === 'number' ? collect : 0,
     };
   }
 
@@ -591,7 +595,7 @@ export class ValorIdleManager {
         const page = await this.read(profileId);
         if (!page || this.disposed || !this.panels.has(profileId)) return;
         const summary = page.save ? summarizeValorSave(page.save) : null;
-        if (summary) this.summaries.set(profileId, summary);
+        if (summary) this.summaries.set(profileId, { ...summary, toCollect: page.collect });
         else this.summaries.delete(profileId);
       }),
     );

@@ -51,6 +51,8 @@ export interface ValorIdleSummary {
   chestStage: ValorStageYield | null;
   /** The boss of the frontier, when the team keeps losing to it. */
   stuck: { stage: number; losses: number } | null;
+  /** Number on the Market tab of the game: sales to receive and bids that others passed. */
+  toCollect?: number;
 }
 
 export interface ValorStageYield {

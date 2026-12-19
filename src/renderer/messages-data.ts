@@ -1048,4 +1048,10 @@ export const MESSAGES: Readonly<Record<string, readonly [en: string, es: string]
   "Levou {0}.": ["Took {0}.", "Tardó {0}."],
   "Todas: {0} do início ao fim · soma das análises: {1} · média por conta: {2}": ["All: {0} from start to end · sum of the analyses: {1} · average per account: {2}", "Todas: {0} de principio a fin · suma de los análisis: {1} · media por cuenta: {2}"],
   "Todas: {0} até agora": ["All: {0} so far", "Todas: {0} hasta ahora"],
+  "Notificações boas": ["Good news notifications", "Notificaciones buenas"],
+  "Uma notificação do Windows quando algo bom acontece. Toque nela para abrir a conta.": ["A Windows notification when something good happens. Click it to open the account.", "Una notificación de Windows cuando pasa algo bueno. Tócala para abrir la cuenta."],
+  "Shiny capturado no PokeIdle": ["Shiny caught in PokeIdle", "Shiny capturado en PokeIdle"],
+  "Análise pronta no ValorIdle": ["Analysis done in ValorIdle", "Análisis listo en ValorIdle"],
+  "Venda no Mercado do ValorIdle": ["Sale in the ValorIdle Market", "Venta en el Mercado de ValorIdle"],
+  "Passou do chefe em que estava travado": ["Beat the boss it was stuck on", "Pasó del jefe en que estaba trabado"],
 };

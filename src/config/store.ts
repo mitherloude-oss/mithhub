@@ -1,3 +1,4 @@
+import { GOOD_NEWS } from '../shared/good-news';
 import { readDataFile, writeDataFile } from './safe-file';
 import { normalizeLanguage } from '../shared/i18n';
 import { normalizeHunteraAlertsConfig } from '../shared/huntera';
@@ -571,6 +572,10 @@ export function validateAndNormalizeConfig(raw: unknown): AppConfig {
   }
   if (raw.hubAlerts !== undefined) {
     result.hubAlerts = raw.hubAlerts !== false;
+  }
+  if (raw.goodNews && typeof raw.goodNews === 'object') {
+    const off = GOOD_NEWS.filter((kind) => (raw.goodNews as Record<string, unknown>)[kind] === false);
+    if (off.length > 0) result.goodNews = Object.fromEntries(off.map((kind) => [kind, false]));
   }
   if (raw.reloadHeavy === false) result.reloadHeavy = false;
   if (raw.launchAtLogin !== undefined) {

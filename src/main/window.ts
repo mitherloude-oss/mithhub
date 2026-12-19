@@ -1,3 +1,4 @@
+import { goodNewsOn } from '../shared/good-news';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { app, BaseWindow, Menu, net, Notification, powerMonitor, powerSaveBlocker, screen, WebContentsView } from 'electron';
@@ -570,6 +571,8 @@ export function createMainWindow(): BaseWindow {
     }),
     openAccounts: () => panels.openAccountKeys,
     alertsEnabled: () => panels.currentConfig.hubAlerts !== false,
+    goodNewsInput: () => ({ pokeidle: pokeIdleSummary.snapshot.profiles, valoridle: valorIdle.snapshot.profiles, analyses: valorIdle.snapshot.analyses }),
+    goodNewsOn: (kind) => goodNewsOn(panels.currentConfig.goodNews, kind),
     describe: (gameId, profileId) => {
       const { games, profiles } = panels.currentConfig;
       const game = games.find((g) => g.id === gameId)?.name ?? gameId;

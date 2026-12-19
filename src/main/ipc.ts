@@ -1,3 +1,4 @@
+import { GOOD_NEWS } from '../shared/good-news';
 import * as fs from 'node:fs/promises';
 import { dialog, ipcMain, net, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import { isValidHttpUrl, keepAccountChoices, sanitizeConfigForExport, validateAndNormalizeConfig } from '../config/store';
@@ -312,6 +313,14 @@ export function registerIpc(
     save({ ...config(), controlBridge });
   });
   handle(IPC_CHANNELS.restartToNewVersion, () => restartToNewVersion());
+  state(IPC_CHANNELS.setGoodNews, (kind, enabled) => {
+    const found = GOOD_NEWS.find((one) => one === kind);
+    requireValid(found !== undefined && typeof enabled === 'boolean', L`Valor inválido`);
+    const goodNews = { ...config().goodNews };
+    if (enabled) delete goodNews[found];
+    else goodNews[found] = false;
+    save({ ...config(), goodNews: Object.keys(goodNews).length > 0 ? goodNews : undefined });
+  });
   state(IPC_CHANNELS.setHubAlerts, (enabled) => {
     requireValid(typeof enabled === 'boolean', L`Estado de alertas inválido`);
     save({ ...config(), hubAlerts: enabled });
@@ -470,6 +479,7 @@ export function registerIpc(
         autoRecoverCrashedTabs: value.autoRecoverCrashedTabs ?? config().autoRecoverCrashedTabs,
         controlBridge: config().controlBridge,
         hubAlerts: value.hubAlerts ?? config().hubAlerts,
+        goodNews: value.goodNews ?? config().goodNews,
         reloadHeavy: value.reloadHeavy ?? config().reloadHeavy,
         launchAtLogin: value.launchAtLogin ?? config().launchAtLogin,
         launchAtLoginMinimized: value.launchAtLoginMinimized ?? config().launchAtLoginMinimized,

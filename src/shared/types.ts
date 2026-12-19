@@ -3,6 +3,7 @@ import type { HunteraEcoAlertsConfig, HunteraEcoSnapshot } from './huntera';
 import type { MisterFcEcoSnapshot } from './misterfc';
 import type { Happening } from './happenings';
 import type { HubAlert } from './hub-alerts';
+import type { GoodNewsConfig } from './good-news';
 import type { AccountTotals, ProgressHistory } from './history';
 import type { PokeIdleViewSnapshot } from './pokeidle';
 import type { AutoHuntStatus } from './pokeidle-autohunt';
@@ -124,6 +125,8 @@ export interface AppConfig {
   controlBridge?: ControlBridgeMode;
   /** Windows notifications (and Discord, when its webhook is on) about the accounts. On unless turned off. */
   hubAlerts?: boolean;
+  /** Notifications of good things, each one on unless turned off. */
+  goodNews?: GoodNewsConfig;
   /** Reloads by itself a PokeIdle page that passed HEAVY_PAGE_MB. On unless turned off. */
   reloadHeavy?: boolean;
   launchAtLogin?: boolean;

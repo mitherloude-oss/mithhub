@@ -66,6 +66,7 @@ export const IPC_CHANNELS = {
   setLaunchAtLogin: 'idle-viewer:set-launch-at-login',
   setControlBridge: 'idle-viewer:set-control-bridge',
   setHubAlerts: 'idle-viewer:set-hub-alerts',
+  setGoodNews: 'idle-viewer:set-good-news',
   setReloadHeavy: 'idle-viewer:set-reload-heavy',
   restartToNewVersion: 'idle-viewer:restart-to-new-version',
   valorAnalyze: 'idle-viewer:valor-analyze',
@@ -204,6 +205,7 @@ export interface IdleViewerApi {
   setLaunchAtLogin(enabled: boolean, minimized: boolean): Promise<ViewerStateSnapshot>;
   setControlBridge(mode: ControlBridgeMode): Promise<ViewerStateSnapshot>;
   setHubAlerts(enabled: boolean): Promise<ViewerStateSnapshot>;
+  setGoodNews(kind: string, enabled: boolean): Promise<ViewerStateSnapshot>;
   setReloadHeavy(enabled: boolean): Promise<ViewerStateSnapshot>;
   restartToNewVersion(): Promise<void>;
   /** Puts the accounts in line to be analyzed, one at a time; the results arrive in the state. */

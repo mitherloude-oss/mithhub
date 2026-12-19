@@ -1,3 +1,4 @@
+import { goodNews, type GoodNewsInput, type GoodNewsKind, type GoodNewsMemory } from '../shared/good-news';
 import { Notification, type BaseWindow } from 'electron';
 import { readDataFile, writeDataFile } from '../config/safe-file';
 import { shouldForwardUniversalAlert } from '../shared/discord-bridge';
@@ -31,6 +32,8 @@ const REPEAT_AFTER_MS = 10 * 60_000;
 const HAPPENINGS_SHOWN = 60;
 
 interface AccountWatchOptions {
+  goodNewsInput: () => GoodNewsInput;
+  goodNewsOn: (kind: GoodNewsKind) => boolean;
   window: BaseWindow;
   historyFile: string;
   happeningsFile: string;
@@ -58,6 +61,7 @@ export class AccountWatch {
   private dirty = false;
   private savedAt = 0;
   private checkedAt = Date.now();
+  private goodMemory: GoodNewsMemory | null = null;
   /** The log of happenings has something the file does not. */
   private logDirty = false;
   /** The history only moves at each check, but the screen asks for it many times in between. */
@@ -117,6 +121,7 @@ export class AccountWatch {
 
   private check(): void {
     const now = Date.now();
+    this.good();
     this.shown = null;
     const read = this.options.read();
     for (const [profileId, account] of Object.entries(read.pokeidle)) if (account.status === 'hunting') this.hunted.add(profileId);
@@ -148,6 +153,13 @@ export class AccountWatch {
       }
     }
     if (changed) this.options.onStateChange();
+  }
+
+  /** Good things since the last check: one notification each, as each kind is turned on. */
+  private good(): void {
+    const { news, memory } = goodNews(this.goodMemory, this.options.goodNewsInput());
+    this.goodMemory = memory;
+    for (const item of news) if (this.options.goodNewsOn(item.kind)) this.notify({ key: `good:${item.kind}`, gameId: item.gameId, profileId: item.profileId, message: item.message });
   }
 
   private notify(alert: HubAlert): void {

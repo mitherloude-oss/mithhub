@@ -69,6 +69,7 @@ const IPC_CHANNELS: typeof SharedIpcChannels = {
   setLaunchAtLogin: 'idle-viewer:set-launch-at-login',
   setControlBridge: 'idle-viewer:set-control-bridge',
   setHubAlerts: 'idle-viewer:set-hub-alerts',
+  setGoodNews: 'idle-viewer:set-good-news',
   setReloadHeavy: 'idle-viewer:set-reload-heavy',
   restartToNewVersion: 'idle-viewer:restart-to-new-version',
   valorAnalyze: 'idle-viewer:valor-analyze',
@@ -285,6 +286,9 @@ const api: IdleViewerApi = {
 
   setReloadHeavy(enabled: boolean): Promise<ViewerStateSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.setReloadHeavy, enabled);
+  },
+  setGoodNews(kind: string, enabled: boolean): Promise<ViewerStateSnapshot> {
+    return ipcRenderer.invoke(IPC_CHANNELS.setGoodNews, kind, enabled);
   },
   setHubAlerts(enabled: boolean): Promise<ViewerStateSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.setHubAlerts, enabled);
