@@ -33,10 +33,11 @@ function abrir(savePath) {
     const r = campSim(A, seed, stage);
     return r;
   };
+  // Só desenho (números de dano, faíscas e o relatório da tela): nada disso muda a luta e levava metade do tempo.
+  for (const f of ['fmt','addFx','addNum','addDmgNum','repSave']) if (__ev('typeof '+f)==='function') __ev(f+'=function(){return ""}');
   globalThis.__lutaDet = function(A, stage, seed){
     // mesma coisa que campSim, mas devolve o relatório por herói
-    // fmt só escreve os números de dano na tela e gastava 44% do tempo (lição 30).
-    const a=B, f=fmt; SIM_SILENT=true; fmt=function(){return ''};
+    const a=B; SIM_SILENT=true;
     try{
       const rng=mulberry32(seed>>>0||1);
       withRng(rng,()=>startBattle("campaign",{A:A,s:clamp(stage|0,0,CAL.N-1)}));
@@ -48,7 +49,7 @@ function abrir(savePath) {
         bf:(function(){if(B.result==="win")return 0;const b=B.enemies.find(e=>e.kind==="boss"&&!e.dead);return b?b.hp/b.maxHp:1})(),
         her:B.heroes.map(h=>({n:AGENTS[h.a].name,dmg:Math.round(h.rp.dmg),heal:Math.round(h.rp.heal),sh:Math.round(h.rp.shield),
           taken:Math.round(h.rp.taken),deaths:h.rp.deaths,dot:Math.round(h.rp.dot||0)}))};
-    } finally { SIM_SILENT=false; B=a; fmt=f; }
+    } finally { SIM_SILENT=false; B=a; }
   };`);
   return g;
 }

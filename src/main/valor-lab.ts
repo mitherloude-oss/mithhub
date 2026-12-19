@@ -4,12 +4,11 @@ import * as path from 'node:path';
 import { session, WebContentsView, type Session } from 'electron';
 import { parseValorBuild, VALOR_SITE } from '../shared/valoridle';
 
-const SOURCES = ['boot.js', 'motor.js', 'sim.js', 'trab.js', 'triagem.js', 'fases.js', 'mercado-tela.js', 'dados.js'];
+const SOURCES = ['boot.js', 'motor.js', 'sim.js', 'trab.js', 'triagem.js', 'distribuir.js', 'fases.js', 'mercado-tela.js', 'dados.js'];
 const DOWNLOAD_TIMEOUT_MS = 60_000;
 const MAX_FILE_CHARS = 8_000_000;
-/** Measured: what each of the simulator's workers takes, and the processors it always leaves free. */
-const WORKER_BYTES = 160 * 1024 * 1024;
-const FREE_CORES = 4;
+/** Measured: what each of the simulator's workers takes. */
+const WORKER_BYTES = 120 * 1024 * 1024;
 
 export interface ValorGameCode {
   build: string;
@@ -25,11 +24,19 @@ async function download(url: string): Promise<string> {
 }
 
 /**
- * Processors the simulator may count on. It opens one worker for each beyond four, so when memory is
- * short it gets fewer: at most half of what is free, or the open games would go to the disk.
+ * Processors the simulator may count on. It opens one worker for every two (8 at most), and fewer when
+ * memory is short: at most half of what is free, or the open games would go to the disk.
  */
 export function simulatorCores(cpus: number, freeBytes: number): number {
-  return Math.min(cpus, FREE_CORES + Math.floor(freeBytes / 2 / WORKER_BYTES));
+  return Math.min(cpus, Math.max(2, 2 * Math.floor(freeBytes / 2 / WORKER_BYTES)));
+}
+
+/**
+ * The same code with a third of the size: without the pictures written inside it, and in a form that
+ * takes one byte per letter in memory. Every worker keeps a copy, and nothing is drawn there.
+ */
+export function leanValorCode(source: string): string {
+  return source.replace(/data:[a-z]+\/[\w.+-]+;base64,[A-Za-z0-9+/=]+/g, 'data:,').replace(/[^\x00-\xff]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`);
 }
 
 /** The public code of the build on air, kept on this PC; offline, the last one that worked. */
@@ -95,11 +102,12 @@ export function startValorLab(game: ValorGameCode, job: ValorLabJob, timeoutMs: 
     await contents.loadURL('about:blank');
     try {
       // The games keep priority: the analysis only uses what is left of the CPU.
-      os.setPriority(contents.getOSProcessId(), os.constants.priority.PRIORITY_BELOW_NORMAL);
+      os.setPriority(contents.getOSProcessId(), os.constants.priority.PRIORITY_LOW);
     } catch {
       // Not allowed on this system; it still runs.
     }
-    const setup = { ...job, args: [...job.args, '--saida', 'output'], sources, game, cores: simulatorCores(os.cpus().length, os.freemem()) };
+    const lean = { build: game.build, arquivos: game.arquivos.map(leanValorCode) };
+    const setup = { ...job, args: [...job.args, '--saida', 'output'], sources, game: lean, cores: simulatorCores(os.cpus().length, os.freemem()) };
     const output: unknown = await contents.executeJavaScript(`new Promise((resolve, reject) => {
       const setup = ${JSON.stringify(setup)};
       const worker = new Worker(URL.createObjectURL(new Blob([setup.sources['boot.js']])));

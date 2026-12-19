@@ -1,6 +1,6 @@
 'use strict';
 // Converte os anúncios lidos da tela do Mercado pelo MithHub em itens e heróis no formato do save.
-// Linha: {kind:'hero'|'item', name, r, info, lines[], bars[], price, cur:'dia'|'gold', mode:'compra'|'leilao', mine}
+// Linha: {id, kind:'hero'|'item', name, r, info, lines[], bars[], price, cur:'dia'|'gold', mode:'compra'|'leilao', mine}
 const ID0 = 900000;
 function converter(g, rows) {
   const T = g.ev(`({ag:AGENTS.map(a=>a.name),slot:SLOT_NAME,stat:STAT_NAME,bon:RF.BON,
@@ -13,7 +13,8 @@ function converter(g, rows) {
   const itens = [], herois = [], falhas = [];
   rows.forEach((x, k) => {
     if (x.mine || !(x.price > 0)) return;
-    const mk = `${x.mode === 'leilao' ? 'leilão, lance de' : 'compra por'} ${x.price.toLocaleString('pt-BR')} ${x.cur === 'dia' ? 'diamantes' : 'de ouro'}`, base = { id: ID0 + k, r: x.r, lk: false, nw: true, mk, c: { o: 'mk' + k } };
+    const mk = `${x.mode === 'leilao' ? 'leilão, lance de' : 'compra por'} ${x.price.toLocaleString('pt-BR')} ${x.cur === 'dia' ? 'diamantes' : 'de ouro'}`, base = { id: ID0 + k, r: x.r, lk: false, nw: true, mk, c: { o: 'mk' + k },
+      anuncio: { id: x.id, kind: x.kind, name: x.name, r: x.r, price: x.price, cur: x.cur, mode: x.mode } };
     if (x.kind === 'hero') {
       const a = T.ag.indexOf(x.name), lv = +(/Nv (\d+)/.exec(x.info) || [0, 1])[1];
       if (a < 0 || x.bars.length !== 6) return falhas.push(x.name);

@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { app, BaseWindow, Menu, net, powerMonitor, powerSaveBlocker, screen, WebContentsView } from 'electron';
+import { app, BaseWindow, Menu, net, Notification, powerMonitor, powerSaveBlocker, screen, WebContentsView } from 'electron';
 import { defaultChanges, loadConfig, saveConfig } from '../config/store';
 import {
   formatUniversalCrashNotice,
@@ -31,13 +31,19 @@ import { setAllowGameNotifications } from './sessions';
 import { AppTray } from './tray';
 import { isLocalBuild, newerLocalVersion } from './local-version';
 import { AppUpdater } from './updater';
+import { ValorActions, type ValorGameDeps } from './valor-actions';
+import { ValorFarm } from './valoridle-farm';
 import { ValorIdleManager } from './valoridle';
+import { defaultValorMarket } from '../shared/valor-market';
+import { HEAVY_PAGE_MB } from '../shared/hub-alerts';
 import { VALOR_GAME_ID } from '../shared/summary';
 import { PanelManager } from './views';
 import { L, setMessageLanguage } from '../shared/messages';
 
 const AUTO_SIMPLE_MS = 10 * 60_000;
 const AUTO_SIMPLE_LOOK_MS = 30_000;
+
+const RELOAD_AGAIN_MS = 30 * 60_000;
 
 export function createMainWindow(): BaseWindow {
   if (process.platform !== 'darwin') {
@@ -145,6 +151,8 @@ export function createMainWindow(): BaseWindow {
 
   const getSnapshot = (): ViewerStateSnapshot => ({
     ...panels.baseSnapshot,
+    // Everything about the streams goes in `lives`: saved pictures, points and redemptions are not sent twice.
+    config: { ...panels.currentConfig, lives: undefined },
     activeSection,
     lives: lives.snapshot,
     update: updater.snapshot,
@@ -157,6 +165,7 @@ export function createMainWindow(): BaseWindow {
       panels.currentConfig.games.find((g) => g.id === 'pokeidle')?.goalByProfile,
     ),
     valorIdle: valorIdle.snapshot,
+    valorActions: { jobs: valorActions.snapshot, farm: valorFarm.snapshot },
     attention: accountWatch.attention,
     happenings: accountWatch.happenings,
     defaultsNotice,
@@ -222,7 +231,41 @@ export function createMainWindow(): BaseWindow {
     path.join(app.getPath('userData'), 'valoridle-jogo'),
     path.join(app.getPath('home'), 'ValorIdle', 'dados', 'saves'),
     () => emitState(),
+    () => panels.currentConfig.valorMarket ?? defaultValorMarket(),
   );
+  const valorGame: ValorGameDeps = {
+    read: (profileId) => valorIdle.readSave(profileId),
+    press: (profileId, action) => valorIdle.press(profileId, action),
+    inspect: (profileId) => valorIdle.inspect(profileId),
+    runExclusive: (profileId, work) => valorIdle.runExclusive(profileId, work),
+    onChange: () => emitState(),
+  };
+  const valorActions = new ValorActions({ ...valorGame, keep: (profileId) => valorIdle.keepIds(profileId), keepHeroes: (profileId) => valorIdle.keepHeroes(profileId) });
+  const valorFarm = new ValorFarm({
+    ...valorGame,
+    enabled: () => {
+      const game = panels.currentConfig.games.find((g) => g.id === VALOR_GAME_ID);
+      return (game?.profileIds ?? []).filter((id) => game?.valorFarmByProfile?.[id] === true);
+    },
+    turnOff: (profileId) => {
+      const current = panels.currentConfig;
+      const games = current.games.map((game) => {
+        if (!game.valorFarmByProfile?.[profileId]) return game;
+        const { [profileId]: _off, ...rest } = game.valorFarmByProfile;
+        return { ...game, valorFarmByProfile: Object.keys(rest).length > 0 ? rest : undefined };
+      });
+      panels.setConfig(persistConfig({ ...current, games }));
+    },
+    simulated: (profileId) => {
+      const found = valorIdle.snapshot.analyses[profileId]?.stages;
+      return found ? { power: found.power, rows: found.best } : null;
+    },
+    simulate: (profileId) => valorIdle.simulateStages(profileId),
+    notify: (profileId, body) => {
+      const name = panels.currentConfig.profiles.find((p) => p.id === profileId)?.label ?? profileId;
+      if (Notification.isSupported()) new Notification({ title: `ValorIdle · ${name}`, body }).show();
+    },
+  });
 
   panels = new PanelManager(
     window,
@@ -383,6 +426,26 @@ export function createMainWindow(): BaseWindow {
   app.on('before-quit', () => {
     forceQuitting = true;
   });
+  /** PokeIdle pages that grew too much, the heaviest first. */
+  const heavyPages = (): string[] => {
+    const size = new Map(app.getAppMetrics().map((metric) => [metric.pid, (metric.memory.privateBytes ?? metric.memory.workingSetSize) / 1024]));
+    return panels
+      .getPanelProcessIds()
+      .filter(({ gameId, pid }) => gameId === 'pokeidle' && (size.get(pid) ?? 0) > HEAVY_PAGE_MB)
+      .sort((a, b) => size.get(b.pid)! - size.get(a.pid)!)
+      .map(({ profileId }) => profileId);
+  };
+  const reloadedAt = new Map<string, number>();
+  const heavyTimer = setInterval(() => {
+    if (!panels.currentConfig.reloadHeavy) return;
+    const due = heavyPages().find(
+      (profileId) => Date.now() - (reloadedAt.get(profileId) ?? 0) >= RELOAD_AGAIN_MS && !autoHunt?.log(profileId).some(({ result }) => result === 'pending'),
+    );
+    if (!due) return;
+    reloadedAt.set(due, Date.now());
+    panels.reloadPanel('pokeidle', due);
+  }, 60_000);
+
   const versionTimer = setInterval(() => {
     const found = app.isPackaged ? newerLocalVersion(process.execPath) : null;
     if (found === newVersion) return;
@@ -390,7 +453,17 @@ export function createMainWindow(): BaseWindow {
     emitState();
   }, 60_000);
 
+  // Electron saves a minimized window as not maximized: closing the hub, or the PC, from the tray would forget it.
+  const maximizedMark = path.join(app.getPath('userData'), 'janela-maximizada');
   tray = new AppTray(window, {
+    onMaximizedHidden: (hidden) => {
+      try {
+        if (hidden) fs.writeFileSync(maximizedMark, '');
+        else fs.rmSync(maximizedMark, { force: true });
+      } catch {
+        // Only the size of the window.
+      }
+    },
     getLanguage: () => panels.currentConfig.language ?? 'pt-BR',
     isGlobalMuted: () => panels.currentConfig.globalMuted,
     onToggleGlobalMute: () => {
@@ -406,6 +479,7 @@ export function createMainWindow(): BaseWindow {
     },
     onQuit: requestFullQuit,
   });
+  if (fs.existsSync(maximizedMark)) tray.maximizeOnShow();
   syncTrayUpdateState();
 
   metrics = new ResourceMonitor(
@@ -484,9 +558,12 @@ export function createMainWindow(): BaseWindow {
     read: () => ({
       pokeidle: pokeIdleSummary.snapshot.profiles,
       valoridle: valorIdle.snapshot.profiles,
+      valorBoss: Object.fromEntries(Object.entries(valorIdle.snapshot.analyses).map(([profileId, { boss }]) => [profileId, boss])),
       stranded: autoHunt?.stranded(Date.now(), false) ?? [],
       abandoned: autoHunt?.stranded(Date.now(), true) ?? [],
       keepFalling: autoHunt?.keepFalling ?? [],
+      // With the automatic reload on, it is being solved.
+      heavy: panels.currentConfig.reloadHeavy ? [] : heavyPages(),
       autoHuntStopped: Object.entries(autoHunt?.snapshot ?? {})
         .filter(([, status]) => status.stoppedAfterFailures)
         .map(([profileId]) => profileId),
@@ -535,6 +612,7 @@ export function createMainWindow(): BaseWindow {
       autoHuntToggled: (profileId, enabled) => autoHunt?.toggled(profileId, enabled),
       goToHunt: (profileId, slug) => autoHunt?.goTo(profileId, slug) ?? false,
     },
+    { actions: valorActions, farm: valorFarm },
   );
 
   let controlBridgeMode: ControlBridgeMode = 'off';
@@ -670,6 +748,7 @@ export function createMainWindow(): BaseWindow {
   window.on('closed', () => {
     closing = true;
     clearInterval(versionTimer);
+    clearInterval(heavyTimer);
     clearInterval(simpleTimer);
     clearRelayoutTimers();
     clearAutoOpenTimers();
@@ -683,6 +762,8 @@ export function createMainWindow(): BaseWindow {
     misterfcEco.dispose();
     accountWatch.dispose();
     autoHunt?.dispose();
+    valorFarm.dispose();
+    valorActions.dispose();
     valorIdle.dispose();
     pokeIdleSummary.dispose();
     extensions.dispose();

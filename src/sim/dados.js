@@ -9,6 +9,7 @@ const EXPR = `(() => {
       rarities: RAR.map((r) => r.name),
       refine: RF.BON,
       difficulties: DIFFS.map((d) => d.name),
+      bossPower: Array.from({ length: Math.floor(INV.OPEN / 10) }, (_, i) => Math.round(recPow(i * 10 + 9))),
       stats: STAT_NAME,
       slots: SLOT_NAME,
       agents: AGENTS.map((a, i) => ({

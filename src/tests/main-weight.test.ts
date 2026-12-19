@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import { describe, it } from 'node:test';
 import type { BaseWindow } from 'electron';
 import { AccountWatch } from '../main/account-watch';
-import { simulatorCores } from '../main/valor-lab';
+import { leanValorCode, simulatorCores } from '../main/valor-lab';
 
 const GB = 1024 ** 3;
 
@@ -13,8 +13,16 @@ describe('simulator threads', () => {
   it('uses fewer only when memory is short', () => {
     assert.equal(simulatorCores(16, 16 * GB), 16);
     assert.equal(simulatorCores(8, 4 * GB), 8);
-    assert.equal(simulatorCores(16, 1 * GB), 7);
+    assert.equal(simulatorCores(16, 1 * GB), 8);
     assert.equal(simulatorCores(2, 1 * GB), 2);
+    assert.equal(simulatorCores(16, 0), 2);
+  });
+
+  it('takes the pictures out of the game code without changing what it does', () => {
+    const source = 'const art="data:image/webp;base64,UklGRvoCAABXRUJQ", star="★ 💎";[star, /[★]/.test(star), `✦`].join()';
+    const lean = leanValorCode(source);
+    assert.ok(!lean.includes('UklG') && !/[^\x00-\xff]/.test(lean));
+    assert.equal((0, eval)(lean), (0, eval)(source.replaceAll('const art', 'var art')));
   });
 });
 

@@ -3,21 +3,14 @@
 const { parentPort, workerData } = require('worker_threads');
 const { abrir } = require('./sim');
 const g = abrir(workerData.save);
-g.ev(`globalThis.__lutaBoss = function(A, stage, seed){
-  const r = __lutaDet(A, stage, seed);
-  return r;
-};`);
+require('jogo').arquivos.length = 0; // já virou código: guardar o texto dobrava a memória de cada trabalhador
 parentPort.on('message', m => {
   const out = [];
   try {
     g.ctx.__st = m.setup; g.ev('__aplica(__st)');
     g.ctx.__A = g.ev('__fotos()');
-    for (const sd of m.seeds) {
-      g.ctx.__sd = sd;
-      const r = g.ev(`(function(){const r=__lutaDet(__A, ${m.stage}, __sd);
-        const b=(B&&false);return r;})()`);
-      out.push(r);
-    }
+    // stage: uma fase para todas as lutas, ou uma para cada.
+    m.seeds.forEach((sd, i) => { g.ctx.__sd = sd; out.push(g.ev(`__lutaDet(__A, ${Array.isArray(m.stage) ? m.stage[i] : m.stage}, __sd)`)); });
     parentPort.postMessage({ id: m.id, out });
   } catch (e) { parentPort.postMessage({ id: m.id, err: String(e && e.message || e).slice(0, 300) }); }
 });

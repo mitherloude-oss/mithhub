@@ -41,8 +41,9 @@ export function nextChests(save: ValorIdleSummary): string {
 }
 
 export function bestStage(save: ValorIdleSummary): string {
-  const best = save.stages[0];
-  return best ? L`Fase ${best.stage} · ${short(best.xpPerMinute)}/min` : L`ainda medindo`;
+  const best = save.chestStage;
+  if (best) return L`Fase ${best.stage} · ${short(best.xpPerMinute)}/min`;
+  return save.stages.length > 0 ? L`nenhum chefe com baú medido` : L`ainda medindo`;
 }
 
 export const stageTime = (save: ValorIdleSummary): string => (save.secondsPerStage === null ? L`ainda medindo` : `${Math.round(save.secondsPerStage)} s`);
@@ -55,6 +56,26 @@ export function dungeonsToday({ dungeons }: ValorIdleSummary): number {
 export const arenaLeft = ({ daily }: ValorIdleSummary): number => (daily.day === gameDay() ? daily.arena : 5);
 export const guildBossLeft = ({ daily }: ValorIdleSummary): number | null => (daily.guildBoss === null ? null : daily.day === gameDay() ? daily.guildBoss : 3);
 export const playedToday = ({ played }: ValorIdleSummary): string => spanOf((played[gameDay()] ?? 0) * 1000);
+
+/** Dungeons open in this stage. */
+const DUNGEON_STAGE = 60;
+
+/** What the day still offers and the chests nobody opened; empty when there is nothing. */
+export function todoToday(save: ValorIdleSummary): string {
+  const dungeons = save.frontier >= DUNGEON_STAGE ? 2 - dungeonsToday(save) : 0;
+  // An account that never fought there has no day noted: it may not be open yet.
+  const arena = save.daily.day === '' ? 0 : arenaLeft(save);
+  const guild = guildBossLeft(save) ?? 0;
+  const chests = save.dungeonChests + Object.values(save.chests).reduce((sum, n) => sum + n, 0);
+  return [
+    dungeons === 1 ? L`1 masmorra` : dungeons > 1 ? L`${dungeons} masmorras` : '',
+    arena === 1 ? L`1 luta de arena` : arena > 1 ? L`${arena} lutas de arena` : '',
+    guild === 1 ? L`1 luta no chefe da guild` : guild > 1 ? L`${guild} lutas no chefe da guild` : '',
+    chests === 1 ? L`1 baú para abrir` : chests > 1 ? L`${num(chests)} baús para abrir` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
 
 /** The numbers worth a look in the home screen, most useful first. */
 export function homeFacts(save: ValorIdleSummary): Array<[string, string]> {

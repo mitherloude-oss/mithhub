@@ -20,8 +20,11 @@ import type { GameLinkInfo } from '../shared/game-link';
 import type { AutoHuntEntry } from '../shared/pokeidle-autohunt';
 import type { BestHuntReport } from '../shared/pokeidle-hunts';
 import type { UpdateSnapshot } from '../shared/updater';
+import type { ValorMarketFilters } from '../shared/valor-market';
 import type { ValorAnalysisKind } from '../shared/valoridle';
+import type { ValorPlan, ValorPlanRequest, ValorRefineTarget } from '../shared/valoridle-actions';
 import type { ValorCopyReport } from '../shared/valoridle-export';
+import type { ValorPart } from '../shared/valoridle-swaps';
 import type {
   AccountGoal,
   AppConfig,
@@ -65,11 +68,22 @@ const IPC_CHANNELS: typeof SharedIpcChannels = {
   setLaunchAtLogin: 'idle-viewer:set-launch-at-login',
   setControlBridge: 'idle-viewer:set-control-bridge',
   setHubAlerts: 'idle-viewer:set-hub-alerts',
+  setReloadHeavy: 'idle-viewer:set-reload-heavy',
   restartToNewVersion: 'idle-viewer:restart-to-new-version',
   valorAnalyze: 'idle-viewer:valor-analyze',
   valorCopy: 'idle-viewer:valor-copy',
   valorApply: 'idle-viewer:valor-apply',
   valorStage: 'idle-viewer:valor-stage',
+  valorPlan: 'idle-viewer:valor-plan',
+  valorRefine: 'idle-viewer:valor-refine',
+  valorTransfer: 'idle-viewer:valor-transfer',
+  valorFuse: 'idle-viewer:valor-fuse',
+  valorEverything: 'idle-viewer:valor-everything',
+  valorStopJob: 'idle-viewer:valor-stop-job',
+  setValorFarm: 'idle-viewer:set-valor-farm',
+  valorFarmNow: 'idle-viewer:valor-farm-now',
+  setValorMarket: 'idle-viewer:set-valor-market',
+  valorListing: 'idle-viewer:valor-listing',
   hideToTray: 'idle-viewer:hide-to-tray',
   setTheme: 'idle-viewer:set-theme',
   setPalette: 'idle-viewer:set-palette',
@@ -267,12 +281,15 @@ const api: IdleViewerApi = {
     return ipcRenderer.invoke(IPC_CHANNELS.restartToNewVersion);
   },
 
+  setReloadHeavy(enabled: boolean): Promise<ViewerStateSnapshot> {
+    return ipcRenderer.invoke(IPC_CHANNELS.setReloadHeavy, enabled);
+  },
   setHubAlerts(enabled: boolean): Promise<ViewerStateSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.setHubAlerts, enabled);
   },
 
-  valorAnalyze(profileId: ProfileId, kind?: ValorAnalysisKind): Promise<ViewerStateSnapshot> {
-    return ipcRenderer.invoke(IPC_CHANNELS.valorAnalyze, profileId, kind);
+  valorAnalyze(profileIds: readonly ProfileId[], kind?: ValorAnalysisKind, allRarities?: boolean): Promise<ViewerStateSnapshot> {
+    return ipcRenderer.invoke(IPC_CHANNELS.valorAnalyze, profileIds, kind, allRarities);
   },
   valorCopy(profileId: ProfileId): Promise<ValorCopyReport> {
     return ipcRenderer.invoke(IPC_CHANNELS.valorCopy, profileId);
@@ -280,8 +297,38 @@ const api: IdleViewerApi = {
   valorStage(profileId: ProfileId, stage: number | null): Promise<ViewerStateSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.valorStage, profileId, stage);
   },
-  valorApply(profileId: ProfileId, undo: boolean): Promise<ViewerStateSnapshot> {
-    return ipcRenderer.invoke(IPC_CHANNELS.valorApply, profileId, undo);
+  valorApply(profileIds: readonly ProfileId[], undo: boolean, part?: ValorPart): Promise<ViewerStateSnapshot> {
+    return ipcRenderer.invoke(IPC_CHANNELS.valorApply, profileIds, undo, part);
+  },
+  valorPlan(profileId: ProfileId, request: ValorPlanRequest): Promise<ValorPlan> {
+    return ipcRenderer.invoke(IPC_CHANNELS.valorPlan, profileId, request);
+  },
+  valorRefine(profileId: ProfileId, targets: ValorRefineTarget[], limit: { fragments: number; gold: number }): Promise<ViewerStateSnapshot> {
+    return ipcRenderer.invoke(IPC_CHANNELS.valorRefine, profileId, targets, limit);
+  },
+  valorTransfer(profileId: ProfileId, pair: { fromHeroId: number; toHeroId: number; fromLabel: string }): Promise<ViewerStateSnapshot> {
+    return ipcRenderer.invoke(IPC_CHANNELS.valorTransfer, profileId, pair);
+  },
+  valorFuse(profileId: ProfileId, to: number, itemIds: number[]): Promise<ViewerStateSnapshot> {
+    return ipcRenderer.invoke(IPC_CHANNELS.valorFuse, profileId, to, itemIds);
+  },
+  valorEverything(profileId: ProfileId, targets: ValorRefineTarget[], limit: { fragments: number; gold: number }): Promise<ViewerStateSnapshot> {
+    return ipcRenderer.invoke(IPC_CHANNELS.valorEverything, profileId, targets, limit);
+  },
+  valorStopJob(profileId: ProfileId): Promise<ViewerStateSnapshot> {
+    return ipcRenderer.invoke(IPC_CHANNELS.valorStopJob, profileId);
+  },
+  setValorFarm(profileId: ProfileId, enabled: boolean): Promise<ViewerStateSnapshot> {
+    return ipcRenderer.invoke(IPC_CHANNELS.setValorFarm, profileId, enabled);
+  },
+  valorFarmNow(profileId: ProfileId): Promise<ViewerStateSnapshot> {
+    return ipcRenderer.invoke(IPC_CHANNELS.valorFarmNow, profileId);
+  },
+  setValorMarket(filters: ValorMarketFilters): Promise<ViewerStateSnapshot> {
+    return ipcRenderer.invoke(IPC_CHANNELS.setValorMarket, filters);
+  },
+  valorListing(profileId: ProfileId, listing: string): Promise<'found' | 'gone' | 'unseen'> {
+    return ipcRenderer.invoke(IPC_CHANNELS.valorListing, profileId, listing);
   },
 
   hideToTray(): Promise<void> {
@@ -440,8 +487,8 @@ const api: IdleViewerApi = {
   livesSetAccount(profileId: string, count: number): Promise<ViewerStateSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.livesSetAccount, profileId, count);
   },
-  livesSetRedeem(accountId: string, bonuses: LiveBonus[]): Promise<ViewerStateSnapshot> {
-    return ipcRenderer.invoke(IPC_CHANNELS.livesSetRedeem, accountId, bonuses);
+  livesSetRedeem(accountId: string, platform: LivePlatform, bonuses: LiveBonus[]): Promise<ViewerStateSnapshot> {
+    return ipcRenderer.invoke(IPC_CHANNELS.livesSetRedeem, accountId, platform, bonuses);
   },
   livesSetMaxOpenStreams(maxOpenStreams: number): Promise<ViewerStateSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.livesSetMaxOpenStreams, maxOpenStreams);

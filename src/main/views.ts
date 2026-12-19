@@ -193,6 +193,7 @@ export class PanelManager {
     | 'misterfcEco'
     | 'pokeIdleSummary'
     | 'valorIdle'
+    | 'valorActions'
     | 'newVersionReady'
     | 'attention' | 'happenings'
     | 'defaultsNotice'
@@ -973,6 +974,8 @@ export class PanelManager {
     };
     const update = (changes: Partial<PanelRuntimeState>): void => {
       if (this.panels.get(key) !== panel) return;
+      // Only a real change is worth redrawing the screen: ads and frames inside the page load all the time.
+      if (Object.entries(changes).every(([name, value]) => state[name as keyof PanelRuntimeState] === value)) return;
       Object.assign(state, changes);
       this.onStateChange();
     };
@@ -1004,7 +1007,9 @@ export class PanelManager {
     webContents.on('did-navigate', (_event, url) => inspectMainGoogleBlock(url));
     webContents.on('did-redirect-navigation', (_event, url) => inspectMainGoogleBlock(url));
 
-    webContents.on('did-start-loading', () => update({ isLoading: true, errorText: null }));
+    webContents.on('did-start-loading', () => {
+      if (webContents.isLoadingMainFrame()) update({ isLoading: true, errorText: null });
+    });
     webContents.on('did-stop-loading', () => update({ isLoading: false }));
     webContents.on('did-fail-load', (_event, code, description, _url, isMainFrame) => {
       if (isMainFrame && code !== -3) update({ isLoading: false, errorText: description });

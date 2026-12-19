@@ -977,3 +977,22 @@
   display: flex;
   gap: 8px;
 }
+
+.home-todo {
+  margin-bottom: 14px;
+}
+
+.home-todo h4 {
+  margin: 0 0 6px;
+  font-size: 14px;
+}
+
+.home-todo p {
+  margin: 4px 0 0;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.home-todo strong {
+  color: var(--text);
+}

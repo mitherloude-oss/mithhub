@@ -982,7 +982,7 @@ export class SimpleView {
     this.updateMaps(card.maps, [
       { tag: L`Agora`, name: read ? L`Fase ${read.stage}` : '—', current: true },
       { tag: L`Fronteira`, name: read ? L`Fase ${read.frontier}` : '—' },
-      { tag: L`Melhor XP`, name: read ? bestStage(read) : '—', ...(read?.stages[0] ? { rate: `${read.stages[0].seconds} s` } : {}) },
+      { tag: L`Melhor XP`, name: read ? bestStage(read) : '—', ...(read?.chestStage ? { rate: `${read.chestStage.seconds} s` } : {}) },
       { tag: L`Tempo por fase`, name: read ? stageTime(read) : '—' },
       { tag: L`Próximos baús`, name: read ? nextChests(read) : '—' },
     ]);
@@ -1073,7 +1073,7 @@ export class SimpleView {
     let leftCol: HTMLElement | null;
     let rightCol: HTMLElement;
     if (game.id === 'valoridle') {
-      parts.actionBtn = button(L`Analisar novos`, 'btn btn-primary btn-sm', () => this.host.run(this.host.api.valorAnalyze(profileId)));
+      parts.actionBtn = button(L`Analisar novos`, 'btn btn-primary btn-sm', () => this.host.run(this.host.api.valorAnalyze([profileId])));
       parts.actionBtn.title = L`Testa em luta os itens e heróis novos. Nada é trocado no jogo.`;
       leftCol = h('div', 'sv-details-col', h('h4', '', L`Conta`), parts.left);
       rightCol = h('div', 'sv-details-col sv-analysis', h('div', 'sv-row-head', h('h4', '', L`Melhor time com o que chegou`), parts.actionBtn), parts.right);
@@ -1168,7 +1168,8 @@ export class SimpleView {
 
   private updateValorDetails(state: ViewerStateSnapshot, profileId: ProfileId, parts: DetailParts): void {
     const save = state.valorIdle.profiles[profileId];
-    const { analysis } = state.valorIdle;
+    const analysis = state.valorIdle.analyses[profileId] ?? null;
+    const busy = analysis !== null && analysis.status !== 'idle';
     const language = state.config.language;
     patch(parts.left, [save, language], () => {
       const fact = (label: string, value: string): HTMLElement => h('div', 'sv-fact', span('', label), span(''), span('sv-num', value));
@@ -1188,22 +1189,22 @@ export class SimpleView {
         : [h('p', 'sv-dim', L`Entre na conta do ValorIdle aqui no hub. A primeira leitura leva até 1 minuto.`)];
     });
     if (!parts.actionBtn) return;
-    setText(parts.actionBtn, analysis.running ? L`Analisando…` : L`Analisar novos`);
-    parts.actionBtn.disabled = analysis.running;
+    setText(parts.actionBtn, analysis?.status === 'queued' ? L`Na fila…` : busy ? L`Analisando…` : L`Analisar novos`);
+    parts.actionBtn.disabled = busy;
     const pending = save ? save.newItems + save.newHeroes : 0;
     patch(parts.right, [analysis, pending, language], () => {
-      const { result } = analysis;
+      const result = busy ? null : (analysis?.result ?? null);
       const pct = (value: number): string => `${Math.round(value * 100)}%`;
       const fact = (label: string, value: string): HTMLElement => h('div', 'sv-fact', span('', label), span(''), span('sv-num', value));
       return [
-        analysis.running
+        busy
           ? h('p', 'sv-dim', L`Simulando as lutas. Costuma levar de 1 a 4 minutos; em PC com poucos núcleos, até 20.`)
-          : analysis.error
+          : analysis?.error
             ? h('p', 'sv-note sv-text--warn', analysis.error)
             : !result
               ? h('p', 'sv-dim', L`${pending} item(ns) e herói(s) novos esperando análise.`)
               : null,
-        result && !analysis.running
+        result
           ? h(
               'div',
               'sv-facts',
@@ -1212,7 +1213,7 @@ export class SimpleView {
               fact(L`Vitória no chefe ${result.nextBossStage}`, `${pct(result.before.nextBoss)} → ${pct(result.after.nextBoss)}`),
             )
           : null,
-        result && !analysis.running
+        result
           ? result.steps.length > 0
             ? h('ol', 'sv-steps', ...result.steps.map((step) => h('li', '', step)))
             : h('p', '', L`Nenhuma troca: o time de hoje continua o melhor.`)

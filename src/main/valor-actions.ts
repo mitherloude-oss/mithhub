@@ -1,0 +1,380 @@
+import { L } from '../shared/messages';
+import {
+  FUSE_OPEN_BELOW,
+  fusePlan,
+  fusePool,
+  gamePool,
+  heroTotalXp,
+  parseValorSave,
+  refineLevel,
+  refineRows,
+  transferPlans,
+  valorPlan,
+  valorRefineStep,
+  type ValorPlan,
+  type ValorPlanRequest,
+  type ValorRefineTarget,
+} from '../shared/valoridle-actions';
+import { farmStageOf, readFarm } from '../shared/valoridle-farm';
+import { valorItemName, valorRarityName } from '../shared/valoridle-export';
+import { assertValorReady, freshValorSave } from './valor-apply';
+import type { ValorJobKind, ValorJobState, ValorPageState } from '../shared/valoridle-jobs';
+import type { ValorAction } from '../shared/valoridle-swaps';
+
+export type RunExclusive = <T>(profileId: string, work: () => Promise<T>) => Promise<T>;
+
+/** One thing at a time in each account; accounts never wait for each other. */
+export function createExclusive(): RunExclusive {
+  const tails = new Map<string, Promise<unknown>>();
+  return (profileId, work) => {
+    const run = (tails.get(profileId) ?? Promise.resolve()).then(work, work);
+    const tail = run.catch(() => undefined);
+    tails.set(profileId, tail);
+    void tail.then(() => tails.get(profileId) === tail && tails.delete(profileId));
+    return run;
+  };
+}
+
+export interface ValorGameDeps {
+  /** Save of the account open in the hub; null when it is closed or loading. */
+  read: (profileId: string) => Promise<string | null>;
+  press: (profileId: string, action: ValorAction) => Promise<void>;
+  inspect: (profileId: string) => Promise<ValorPageState | null>;
+  runExclusive: RunExclusive;
+  onChange: () => void;
+  now?: () => number;
+  wait?: (ms: number) => Promise<void>;
+}
+
+interface Deps extends ValorGameDeps {
+  /** Items the last analysis puts on or refines. */
+  keep: (profileId: string) => number[];
+  /** Heroes the last analysis wants in the team. */
+  keepHeroes: (profileId: string) => number[];
+}
+
+type Save = NonNullable<ReturnType<typeof parseValorSave>>;
+type Item = Record<string, unknown>;
+
+/** The server answers in a second, but the game itself retries for up to 45 s before giving up. */
+const ANSWER_MS = 60_000;
+/** A transfer is only written with the game's own save, every 30 s. */
+const TRANSFER_MS = 100_000;
+const LOOK_MS = 2_000;
+/** A click that changed nothing at all is tried again, this many times in total. */
+const TRIES = 3;
+/** The Forge ignores the button while its animation plays. */
+const REFINE_REST_MS = 3_500;
+const KEPT_LINES = 60;
+/** "Combinar todos" of the game (VIP): how many groups of four go in one call to its server. */
+const GROUPS_PER_CALL = 25;
+/** From Lendário up the game takes ten groups per click. */
+const GROUPS_TOP = 10;
+const TOP_RARITY = 4;
+const MAX_STEPS = 600;
+
+class Stop extends Error {}
+
+const itemOf = (save: Save, id: number): Item | undefined => (save.items as Item[]).find((item) => item.id === id);
+/** What the Forge wrote of the last 80 combinations: the only sure way to tell its items from a drop. */
+const forgeLog = (save: Save): Item[] => (Array.isArray(save.fgLog) ? (save.fgLog as Item[]).filter((row) => row?.k === 'fu' && row.kind === 'item') : []);
+const num = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
+
+/** Forge and EXP transfer, pressed in the game after the person confirmed them, one job per account. */
+export class ValorActions {
+  private readonly jobs = new Map<string, ValorJobState>();
+  private readonly stopping = new Set<string>();
+  private readonly wait: (ms: number) => Promise<void>;
+  private disposed = false;
+
+  constructor(private readonly deps: Deps) {
+    this.wait = deps.wait ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  }
+
+  get snapshot(): Record<string, ValorJobState> {
+    return Object.fromEntries([...this.jobs].map(([id, job]) => [id, { ...job, lines: [...job.lines] }]));
+  }
+
+  busy(profileId: string): boolean {
+    const status = this.jobs.get(profileId)?.status;
+    return status === 'waiting' || status === 'running';
+  }
+
+  async plan(profileId: string, request: ValorPlanRequest): Promise<ValorPlan> {
+    const save = await this.deps.read(profileId);
+    const plan = save ? valorPlan(save, request, new Set(this.deps.keep(profileId)), new Set(this.deps.keepHeroes(profileId)), farmStageOf(save)) : null;
+    if (!plan) throw new Error(L`Não achei o save: abra o ValorIdle no hub e entre na conta.`);
+    return plan;
+  }
+
+  /** Why the last job of the account did not finish; null when it did. */
+  errorOf(profileId: string): string | null {
+    const job = this.jobs.get(profileId);
+    return job && job.status !== 'done' ? (job.error ?? '') : null;
+  }
+
+  stop(profileId: string): void {
+    if (this.busy(profileId)) this.stopping.add(profileId);
+  }
+
+  dispose(): void {
+    this.disposed = true;
+  }
+
+  /** Refines each piece up to its level and no further, inside the cost that was on screen. */
+  refine(profileId: string, targets: ValorRefineTarget[], limit: { fragments: number; gold: number }): Promise<void> {
+    return this.job(profileId, 'refine', async (job) => {
+      const rows = refineRows(await this.save(profileId), targets);
+      job.total = rows.reduce((sum, row) => sum + row.to - row.level, 0);
+      if (rows.length === 0) throw new Stop(L`Nada para refinar: as peças já estão no nível pedido ou saíram da conta.`);
+      const spent = { fragments: 0, gold: 0 };
+      for (const row of rows) {
+        let level = row.level;
+        for (let tries = 0; level < row.to && tries < MAX_STEPS; tries += 1) {
+          this.check(profileId);
+          const save = await this.save(profileId);
+          const item = itemOf(save, row.itemId);
+          if (!item || refineLevel(item) !== level) throw new Stop(L`${row.name} mudou no meio do caminho: parei sem mexer mais.`);
+          const step = valorRefineStep(row.rarity, level);
+          if (num(save.frag) < step.fragments) throw new Stop(L`Faltam fragmentos para levar ${row.name} ao +${level + 1}.`);
+          if (num(save.gold) < step.gold) throw new Stop(L`Falta ouro para levar ${row.name} ao +${level + 1}.`);
+          if (spent.fragments + step.fragments > limit.fragments || spent.gold + step.gold > limit.gold) throw new Stop(L`Parei no limite de gasto que você confirmou.`);
+          // What was spent on the piece tells that the game answered, won or lost.
+          const before = num(item.rfF);
+          let after: Item | null = null;
+          for (let press = 0; press < TRIES && !after; press += 1) {
+            this.check(profileId);
+            await assertValorReady(this.deps, profileId);
+            await this.deps.press(profileId, { act: 'fgGo', id: row.itemId });
+            await this.deps.press(profileId, { act: 'fgRefine' });
+            after = await this.until(profileId, ANSWER_MS, (now) => {
+              const piece = itemOf(now, row.itemId);
+              return piece && (num(piece.rfF) > before || refineLevel(piece) !== level) ? piece : null;
+            });
+          }
+          if (!after) throw new Stop(L`O jogo não confirmou o refino de ${row.name}. Confira na Forja antes de tentar de novo.`);
+          spent.fragments += step.fragments;
+          spent.gold += step.gold;
+          const reached = refineLevel(after);
+          if (reached !== level + 1 && reached !== Math.max(0, level - 1)) throw new Stop(L`${row.name} mudou no meio do caminho: parei sem mexer mais.`);
+          this.line(job, reached > level ? L`${row.name}: agora +${reached}` : L`${row.name}: falhou e voltou para +${reached}`);
+          job.done = Math.max(0, job.done + reached - level);
+          level = reached;
+          this.deps.onChange();
+          await this.wait(REFINE_REST_MS);
+        }
+      }
+    });
+  }
+
+  /**
+   * Combines 4 by 4, lowest rarity first, until what is left is of the chosen rarity. Only the items the
+   * person saw in the confirmation go in, and what comes out of them; below Épico, also what drops meanwhile.
+   * With VIP the game's own "Combinar todos" does a whole rarity at once, whenever it would take nothing
+   * that has to stay.
+   */
+  fuse(profileId: string, to: number, confirmed: readonly number[]): Promise<void> {
+    return this.job(profileId, 'fuse', async (job) => {
+      const keep = new Set(this.deps.keep(profileId));
+      const allowed = new Set(confirmed);
+      const poolOf = (save: Save, rarity: number): number[] => fusePool(save, rarity, keep).flatMap(({ id }) => (allowed.has(id) ? [id] : []));
+      job.total = fusePlan(await this.save(profileId), to, keep, allowed).fusions;
+      if (job.total === 0) throw new Stop(L`Não há 4 itens livres da mesma raridade para combinar.`);
+      await this.deps.press(profileId, { act: 'tab', tab: 'forja' });
+      await this.deps.press(profileId, { act: 'fgTab', v: 'combinar' });
+      await this.deps.press(profileId, { act: 'fgKind', v: 'item' });
+      for (let rarity = 0; rarity < to; rarity += 1) {
+        for (let guard = 0; guard < MAX_STEPS; guard += 1) {
+          this.check(profileId);
+          const save = await this.save(profileId);
+          const everything = gamePool(save, rarity);
+          const free = new Set(rarity < FUSE_OPEN_BELOW ? fusePool(save, rarity, keep).map(({ id }) => id) : poolOf(save, rarity));
+          if (everything.length >= 4 && num(save.vipEnd) > (this.deps.now ?? Date.now)() && everything.every((id) => free.has(id))) {
+            for (const id of await this.fuseAll(profileId, job, save, rarity, everything)) allowed.add(id);
+            continue;
+          }
+          const four = poolOf(save, rarity).slice(0, 4);
+          if (four.length < 4) break;
+          // Chosen again each time: it also clears picks left over from a try that failed.
+          await this.deps.press(profileId, { act: 'fgR', v: rarity });
+          for (const id of four) await this.deps.press(profileId, { act: 'fgPick', id });
+          await this.deps.press(profileId, { act: 'fgFuse' });
+          const had = new Set((save.items as Item[]).map((item) => num(item.id)));
+          const after = await this.until(profileId, ANSWER_MS, (now) => (four.every((id) => !itemOf(now, id)) ? now : null));
+          if (!after) throw new Stop(L`O jogo não confirmou a combinação. Confira na Forja antes de tentar de novo.`);
+          // Nothing else of the Forge's two possible rarities is new in these seconds.
+          const made = (after.items as Item[]).filter((item) => !had.has(num(item.id)) && (num(item.r) === rarity || num(item.r) === rarity + 1));
+          if (made.length === 1) allowed.add(num(made[0].id));
+          job.done = Math.min(job.total, job.done + 1);
+          for (const item of made.filter((one) => num(one.r) > rarity)) this.line(job, L`Subiu: ${valorItemName(item.nm)} (${valorRarityName(item.r)})`);
+          this.deps.onChange();
+        }
+      }
+      job.done = job.total;
+    });
+  }
+
+  /** One click of the game's "Combinar todos": returns what came out of it. */
+  private async fuseAll(profileId: string, job: ValorJobState, save: Save, rarity: number, pool: readonly number[]): Promise<number[]> {
+    const groups = Math.min(Math.floor(pool.length / 4), rarity >= TOP_RARITY ? GROUPS_TOP : Number.POSITIVE_INFINITY);
+    const logged = new Set(forgeLog(save).map((row) => num(row.id)));
+    await this.deps.press(profileId, { act: 'fgR', v: rarity });
+    await this.deps.press(profileId, { act: 'fgFuseAll' });
+    const gone = (now: Save): number => {
+      const left = new Set((now.items as Item[]).map((item) => num(item.id)));
+      return pool.filter((id) => !left.has(id)).length;
+    };
+    // The game may take only part of them: the next round goes on from there.
+    const limit = ANSWER_MS * Math.ceil(groups / GROUPS_PER_CALL);
+    const after = (await this.until(profileId, limit, (now) => (gone(now) >= groups * 4 ? now : null))) ?? (await this.save(profileId));
+    const done = Math.floor(gone(after) / 4);
+    if (done === 0) throw new Stop(L`O jogo não confirmou a combinação. Confira na Forja antes de tentar de novo.`);
+    await this.deps.press(profileId, { act: 'fgAllSkip' });
+    const made = forgeLog(after).filter((row) => num(row.r) === rarity && !logged.has(num(row.id)));
+    const up = made.filter((row) => row.up).length;
+    job.done = Math.min(job.total, job.done + done);
+    this.line(job, L`${valorRarityName(rarity)}: combinou ${done} de uma vez · viraram ${valorRarityName(rarity + 1)}: ${up}`);
+    this.deps.onChange();
+    return made.map((row) => num(row.id));
+  }
+
+  /** Consumes exactly the hero whose name the person confirmed. */
+  transfer(profileId: string, pair: { fromHeroId: number; toHeroId: number; fromLabel: string }): Promise<void> {
+    return this.job(profileId, 'transfer', async (job) => {
+      job.total = 1;
+      const save = await this.save(profileId);
+      const [plan] = transferPlans(save, [pair], new Set(this.deps.keepHeroes(profileId)));
+      if (plan.blocked) throw new Stop(transferBlocked(plan.blocked, plan.fromLabel));
+      // The level may have gone up since the confirmation; the hero must be the same one.
+      if (plan.fromLabel.replace(/\d+$/, '') !== pair.fromLabel.replace(/\d+$/, '')) throw new Stop(L`O herói mudou desde a confirmação: nada foi consumido.`);
+      const hero = (from: Save, id: number): Item | undefined => (from.heroes as Item[]).find((one) => one.id === id);
+      const had = num((save.cons as Item)[plan.kind]);
+      const gained = heroTotalXp(hero(save, pair.toHeroId) ?? {}) + plan.experience * 0.98;
+      await this.deps.press(profileId, { act: 'xferDo', id: pair.toHeroId, src: pair.fromHeroId, k: plan.kind, sure: 1 });
+      const ok = (now: Save): boolean => !hero(now, pair.fromHeroId) && num((now.cons as Item)[plan.kind]) < had && heroTotalXp(hero(now, pair.toHeroId) ?? {}) >= gained;
+      const after = await this.until(profileId, TRANSFER_MS, (now) => (ok(now) ? now : null));
+      if (!after) throw new Stop(L`O jogo não confirmou a transferência. Confira os heróis no jogo antes de tentar de novo.`);
+      job.done = 1;
+      this.line(job, L`${plan.fromLabel} foi consumido. ${plan.toLabel.replace(/ Nv \d+$/, '')} foi do nível ${plan.levelNow} para o ${num(hero(after, pair.toHeroId)?.lv)}.`);
+    });
+  }
+
+  private async job(profileId: string, kind: ValorJobKind, work: (job: ValorJobState) => Promise<void>): Promise<void> {
+    if (this.busy(profileId)) throw new Error(L`Esta conta já está com uma ação em andamento.`);
+    const job: ValorJobState = { kind, status: 'waiting', done: 0, total: 0, lines: [], error: null };
+    this.jobs.set(profileId, job);
+    this.stopping.delete(profileId);
+    this.deps.onChange();
+    const turn = this.deps.runExclusive(profileId, async () => {
+      let tab = '';
+      try {
+        tab = (await assertValorReady(this.deps, profileId)).tab;
+        job.status = 'running';
+        this.deps.onChange();
+        await work(job);
+        job.status = 'done';
+      } catch (error) {
+        job.status = 'stopped';
+        job.error = error instanceof Error ? error.message : String(error);
+        if (!(error instanceof Stop)) console.error('[valoridle] job stopped:', job.error);
+      } finally {
+        this.stopping.delete(profileId);
+        if (tab && job.status !== 'waiting') await this.deps.press(profileId, { act: 'tab', tab }).catch(() => undefined);
+        if (!this.disposed) this.deps.onChange();
+      }
+    });
+    // The lock may refuse instead of queueing: the account says so and stays free.
+    await turn.catch((error: unknown) => {
+      Object.assign(job, { status: 'stopped', error: error instanceof Error ? error.message : String(error) });
+      this.deps.onChange();
+    });
+  }
+
+  private check(profileId: string): void {
+    if (this.disposed || this.stopping.has(profileId)) throw new Stop(L`Parado por você.`);
+  }
+
+
+  private async save(profileId: string): Promise<Save> {
+    await assertValorReady(this.deps, profileId);
+    const save = parseValorSave(await freshValorSave(this.deps, profileId));
+    if (!save) throw new Stop(L`Não achei o save: abra o ValorIdle no hub e entre na conta.`);
+    return save;
+  }
+
+  private async until<T>(profileId: string, limit: number, look: (save: Save) => T | null): Promise<T | null> {
+    for (let spent = 0; spent < limit; spent += LOOK_MS) {
+      await this.wait(LOOK_MS);
+      this.check(profileId);
+      // Nothing is pressed, not even for a fresh save, while the game asks for a person.
+      await assertValorReady(this.deps, profileId);
+      const save = parseValorSave(await freshValorSave(this.deps, profileId));
+      const found = save && look(save);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  private line(job: ValorJobState, text: string): void {
+    job.lines = [...job.lines, text].slice(-KEPT_LINES);
+  }
+}
+
+function transferBlocked(reason: NonNullable<ReturnType<typeof transferPlans>[number]['blocked']>, name: string): string {
+  switch (reason) {
+    case 'locked':
+      return L`${name} está com cadeado no jogo: nada foi consumido.`;
+    case 'in-use':
+      return L`${name} ainda está em uma equipe (mapa, PvP, Torre, guild ou expedição). Tire antes de transferir.`;
+    case 'equipped':
+      return L`${name} está com itens equipados. Tire os itens antes de transferir.`;
+    case 'wanted':
+      return L`${name} está no time que a análise recomendou: nada foi consumido.`;
+    case 'no-item':
+      return L`A conta não tem Transferência de EXP. O hub não compra.`;
+    case 'divine':
+      return L`O jogo não deixa consumir heróis Celestiais e Divinos.`;
+    default:
+      return L`Um dos heróis não está mais na conta: nada foi consumido.`;
+  }
+}
+
+/** A new team fights once before the game tells its Power; a boss stage takes up to 2 minutes. */
+const FIRST_FIGHT_MS = 5 * 60_000;
+const FIRST_FIGHT_LOOK_MS = 5_000;
+
+/**
+ * "Aplicar tudo e farmar": swaps, then refine, then the best boss with a chest. Each step starts only after
+ * the game confirmed the one before; the first that fails ends it, and says why.
+ */
+export async function applyRefineAndFarm(
+  steps: {
+    apply: () => Promise<{ status: string; error: string | null }>;
+    refine: (() => Promise<string | null>) | null;
+    read: () => Promise<string | null>;
+    goTo: (stage: number) => Promise<void>;
+    wait?: (ms: number) => Promise<void>;
+  },
+): Promise<void> {
+  const wait = steps.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const save = async (): Promise<string> => (await steps.read()) ?? '';
+  const applied = await steps.apply();
+  if (applied.status !== 'done') throw new Error(applied.error ?? L`As trocas não terminaram: parei antes do refino.`);
+  const failed = steps.refine ? await steps.refine() : null;
+  if (failed !== null) throw new Error(L`Trocas feitas. O refino parou e não mudei de fase: ${failed}`);
+  const stage = farmStageOf(await save());
+  if (stage === null) return;
+  await steps.goTo(stage);
+  // The team is stronger now: after one fight the game knows how much, and the chest of this boss may be over.
+  const before = readFarm(await save())?.runs[stage]?.at ?? 0;
+  for (let spent = 0; spent < FIRST_FIGHT_MS; spent += FIRST_FIGHT_LOOK_MS) {
+    await wait(FIRST_FIGHT_LOOK_MS);
+    const text = await save();
+    const now = readFarm(text);
+    if (!now || now.stage !== stage || now.advancing) return;
+    if ((now.runs[stage]?.at ?? 0) <= before) continue;
+    const better = farmStageOf(text);
+    if (better !== null && better !== stage) await steps.goTo(better);
+    return;
+  }
+}

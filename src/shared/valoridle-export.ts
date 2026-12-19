@@ -1,7 +1,13 @@
 import { VALOR_DATA, type ValorData } from './valoridle-data';
 
-/** One listing read from the game's Market screen. The seller is never read. */
+/** One listing read from the game's Market screen. The seller's name never leaves the page. */
 export interface ValorMarketRow {
+  /** The game's own id for the listing. */
+  id: string;
+  /** Who sells, as a number (sellerMark in valor-market.ts). */
+  by: number;
+  /** Potential of a hero; 0 for the rest. */
+  pot: number;
   kind: 'hero' | 'item' | 'other';
   name: string;
   r: number;
@@ -49,8 +55,13 @@ export function readValorMarket(root: ParentNode): ValorMarketRow[] {
       }
       const bars = Array.from(card.querySelectorAll('.mkc-b i')).map((el) => Number(/\d+/.exec(el.textContent ?? '')?.[0] ?? 0));
       const hero = bars.length > 0;
+      let by = 7;
+      for (const letter of (card.querySelector('.mkc-s')?.firstChild?.textContent ?? '').trim()) by = (Math.imul(by, 31) + (letter.codePointAt(0) ?? 0)) | 0;
       const other = card.classList.contains('mkc-fr') || info === 'Pet';
       return {
+        id: card.getAttribute('data-id') ?? '',
+        by,
+        pot: Number(card.querySelector('.mkc-pot b')?.textContent ?? 0) || 0,
         kind: other ? ('other' as const) : hero ? ('hero' as const) : ('item' as const),
         name: (card.querySelector('.mkc-n b')?.textContent ?? '').trim(),
         r: Number(/(?:^|\s)r(\d)(?:\s|$)/.exec(card.className)?.[1] ?? 0),
@@ -85,6 +96,9 @@ export function useValorData(text: string): boolean {
     return false;
   }
 }
+
+/** Recommended power of the boss at this stage (9, 19, 29...); null past the stages the list knows. */
+export const valorBossPower = (stage: number): number | null => D.bossPower[Math.floor(stage / 10)] ?? null;
 
 export function valorStageName(stage: number): string {
   const difficulty = D.difficulties[Math.floor(stage / 200)] ?? `Dificuldade ${Math.floor(stage / 200) + 1}`;
@@ -212,3 +226,9 @@ export function valorContext(saveText: string, market: readonly ValorMarketRow[]
   const text = out.join('\n');
   return { text, report: { items: items.length, heroes: heroes.length, market: offers.length, chars: text.length } };
 }
+
+/** Names of the game in use, for what is shown outside the text above. */
+export const valorRarityName = (r: unknown): string => rarity(r);
+export const valorHeroName = (a: unknown): string => agent(a).name;
+export const valorItemName = (nm: unknown): string => D.items[String(nm)]?.[0] ?? String(nm);
+export const valorSlotName = (slot: unknown): string => D.slots[String(slot)] ?? String(slot);

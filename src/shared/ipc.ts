@@ -18,8 +18,11 @@ import type { GameLinkInfo } from './game-link';
 import type { AutoHuntEntry } from './pokeidle-autohunt';
 import type { BestHuntReport } from './pokeidle-hunts';
 import type { UpdateSnapshot } from './updater';
+import type { ValorMarketFilters } from './valor-market';
 import type { ValorAnalysisKind } from './valoridle';
+import type { ValorPlan, ValorPlanRequest, ValorRefineTarget } from './valoridle-actions';
 import type { ValorCopyReport } from './valoridle-export';
+import type { ValorPart } from './valoridle-swaps';
 import type {
   AccountGoal,
   AppConfig,
@@ -62,11 +65,22 @@ export const IPC_CHANNELS = {
   setLaunchAtLogin: 'idle-viewer:set-launch-at-login',
   setControlBridge: 'idle-viewer:set-control-bridge',
   setHubAlerts: 'idle-viewer:set-hub-alerts',
+  setReloadHeavy: 'idle-viewer:set-reload-heavy',
   restartToNewVersion: 'idle-viewer:restart-to-new-version',
   valorAnalyze: 'idle-viewer:valor-analyze',
   valorCopy: 'idle-viewer:valor-copy',
   valorApply: 'idle-viewer:valor-apply',
   valorStage: 'idle-viewer:valor-stage',
+  valorPlan: 'idle-viewer:valor-plan',
+  valorRefine: 'idle-viewer:valor-refine',
+  valorTransfer: 'idle-viewer:valor-transfer',
+  valorFuse: 'idle-viewer:valor-fuse',
+  valorEverything: 'idle-viewer:valor-everything',
+  valorStopJob: 'idle-viewer:valor-stop-job',
+  setValorFarm: 'idle-viewer:set-valor-farm',
+  valorFarmNow: 'idle-viewer:valor-farm-now',
+  setValorMarket: 'idle-viewer:set-valor-market',
+  valorListing: 'idle-viewer:valor-listing',
   hideToTray: 'idle-viewer:hide-to-tray',
   setTheme: 'idle-viewer:set-theme',
   setPalette: 'idle-viewer:set-palette',
@@ -188,13 +202,28 @@ export interface IdleViewerApi {
   setLaunchAtLogin(enabled: boolean, minimized: boolean): Promise<ViewerStateSnapshot>;
   setControlBridge(mode: ControlBridgeMode): Promise<ViewerStateSnapshot>;
   setHubAlerts(enabled: boolean): Promise<ViewerStateSnapshot>;
+  setReloadHeavy(enabled: boolean): Promise<ViewerStateSnapshot>;
   restartToNewVersion(): Promise<void>;
-  /** Starts the analysis of the new items and heroes; the result arrives in the state. */
-  valorAnalyze(profileId: ProfileId, kind?: ValorAnalysisKind): Promise<ViewerStateSnapshot>;
+  /** Puts the accounts in line to be analyzed, one at a time; the results arrive in the state. */
+  valorAnalyze(profileIds: readonly ProfileId[], kind?: ValorAnalysisKind, allRarities?: boolean): Promise<ViewerStateSnapshot>;
   valorCopy(profileId: ProfileId): Promise<ValorCopyReport>;
   /** Plays this ValorIdle stage; null goes back to the frontier. */
   valorStage(profileId: ProfileId, stage: number | null): Promise<ViewerStateSnapshot>;
-  valorApply(profileId: ProfileId, undo: boolean): Promise<ViewerStateSnapshot>;
+  /** Makes the changes of the analysis, one account after the other. */
+  valorApply(profileIds: readonly ProfileId[], undo: boolean, part?: ValorPart): Promise<ViewerStateSnapshot>;
+  /** Costs and predictions from the save of now; changes nothing. */
+  valorPlan(profileId: ProfileId, request: ValorPlanRequest): Promise<ValorPlan>;
+  /** These start the work and return: the progress of each account comes in the snapshot. */
+  valorRefine(profileId: ProfileId, targets: ValorRefineTarget[], limit: { fragments: number; gold: number }): Promise<ViewerStateSnapshot>;
+  valorTransfer(profileId: ProfileId, pair: { fromHeroId: number; toHeroId: number; fromLabel: string }): Promise<ViewerStateSnapshot>;
+  valorFuse(profileId: ProfileId, to: number, itemIds: number[]): Promise<ViewerStateSnapshot>;
+  valorEverything(profileId: ProfileId, targets: ValorRefineTarget[], limit: { fragments: number; gold: number }): Promise<ViewerStateSnapshot>;
+  valorStopJob(profileId: ProfileId): Promise<ViewerStateSnapshot>;
+  setValorFarm(profileId: ProfileId, enabled: boolean): Promise<ViewerStateSnapshot>;
+  valorFarmNow(profileId: ProfileId): Promise<ViewerStateSnapshot>;
+  setValorMarket(filters: ValorMarketFilters): Promise<ViewerStateSnapshot>;
+  /** Shows a listing of the last Market analysis in the game: 'gone' when it was sold or expired. */
+  valorListing(profileId: ProfileId, listing: string): Promise<'found' | 'gone' | 'unseen'>;
   hideToTray(): Promise<void>;
   setTheme(theme: AppTheme): Promise<ViewerStateSnapshot>;
   setPalette(palette: AppPalette): Promise<ViewerStateSnapshot>;
@@ -243,7 +272,7 @@ export interface IdleViewerApi {
   /** How many streams another account keeps open; 0 turns it off. */
   livesSetAccount(profileId: string, count: number): Promise<ViewerStateSnapshot>;
   /** Bonuses an account buys by itself with its channel points; an empty list turns it off. */
-  livesSetRedeem(accountId: string, bonuses: LiveBonus[]): Promise<ViewerStateSnapshot>;
+  livesSetRedeem(accountId: string, platform: LivePlatform, bonuses: LiveBonus[]): Promise<ViewerStateSnapshot>;
   livesSetEnabledGames(gameIds: string[] | null): Promise<ViewerStateSnapshot>;
   livesOpenExternal(channelId: string): Promise<void>;
   checkForUpdates(manual?: boolean): Promise<UpdateSnapshot>;

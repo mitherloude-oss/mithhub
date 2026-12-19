@@ -12,6 +12,8 @@ import {
 import { formatTrayVersion, TRAY_STRINGS, type AppLanguage } from '../shared/i18n';
 
 export interface AppTrayActions {
+  /** The window went to the tray maximized (true), or is back (false). */
+  onMaximizedHidden: (hidden: boolean) => void;
   getLanguage: () => AppLanguage;
   isGlobalMuted: () => boolean;
   onToggleGlobalMute: () => void;
@@ -239,8 +241,22 @@ export class AppTray {
     this.refreshMenu();
   }
 
+  /** Maximizes the window the next time it shows. */
+  maximizeOnShow(): void {
+    this.window.once('show', () => {
+      this.actions.onMaximizedHidden(false);
+      this.window.maximize();
+    });
+  }
+
   hideToTray(notifyFirstTime = true): void {
     if (this.window.isDestroyed()) return;
+    // A window only hidden keeps its pages drawing at full speed; minimized first, they stop and the games' clocks go on.
+    if (this.window.isMaximized()) {
+      this.actions.onMaximizedHidden(true);
+      this.maximizeOnShow();
+    }
+    this.window.minimize();
     this.window.hide();
     this.refreshMenu();
 

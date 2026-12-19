@@ -31,7 +31,7 @@ import {
   type LiveSourceDiagnostic,
   type LoadOnlineLivesResult,
 } from '../shared/lives';
-import { cleanBonuses, LIVE_BONUS_RULES, nextRedemption, redeemInPage, REDEMPTIONS_KEPT, type LiveBonus, type RedeemAnswer } from '../shared/live-redeem';
+import { cleanBonuses, cleanRedeemChoice, LIVE_BONUS_RULES, redeemInPage, redemptionTurn, REDEMPTIONS_KEPT, shownRedemptions, type LiveBonus, type RedeemAnswer } from '../shared/live-redeem';
 import { addLiveGain, liveActivity, normalizeLiveLog, NOT_EARNING_AFTER_MS, type LiveLog } from '../shared/live-log';
 import {
   channelLeftFor,
@@ -50,7 +50,7 @@ import { checkAllLiveAuth, getLivesSession, LiveAuthManager } from './live-auth'
 import { checkLiveChannel } from './live-check';
 import { LiveDiscoveryService, type LiveDiscoveryContext } from './live-discovery';
 import { computeLivePanelRects, LIVES_TOOLBAR_HEIGHT } from './live-layout';
-import { CLAIM_CHEST_JS, CLAIM_KICK_DAILY_JS, READ_PLAYER_JS, READ_POINTS_JS } from './live-scripts';
+import { CLAIM_CHEST_JS, CLAIM_KICK_DAILY_JS, READ_PLAYER_JS, READ_POINTS_JS, REFRESH_KICK_POINTS_JS } from './live-scripts';
 import { PopupManager, restrictWebNavigation } from './popups';
 import { getCleanChromeUserAgent } from './sessions';
 import { L } from '../shared/messages';
@@ -68,8 +68,11 @@ interface LivePanel {
   /** Clicks in a row on a chest that stays there; after some, it is left alone for a while. */
   chestTries: number;
   chestPausedUntil: number;
-  /** No redemption is tried here before this. */
+  /** No redemption is tried here before this, and why. */
   redeemPausedUntil: number;
+  redeemProblem?: string;
+  /** Last time Kick's page was told to ask for the balance again. */
+  pointsAskedAt: number;
   /** The balance was read since the stream opened: only from then on a bigger number is a gain. */
   pointsRead?: boolean;
   /** Where the video was at the last look, and for how many looks it has not moved. */
@@ -90,6 +93,17 @@ const MINI_ZOOM = 0.55;
 const FULL_ZOOM = 1.0;
 const PLAYER_POLL_MS = 8000;
 const POINTS_READ_MS = 60_000;
+/** Kick gives points every 5 minutes. */
+const KICK_POINTS_ASK_MS = 5 * 60_000;
+/** By then the page has shown the balance, when there is one. */
+const POINTS_SHOWN_AFTER_MS = 4 * 60_000;
+/**
+ * Narrower than this, Kick draws its phone page, where the chat and the points do not exist.
+ * A hidden stream gets this size, and one shown small gets a smaller zoom instead.
+ */
+const KICK_MIN_WIDTH = 1100;
+const KICK_HIDDEN_SIZE = { width: 1280, height: 720 };
+const MIN_ZOOM = 0.25;
 /** Memory is given back once the page settled, and then from time to time. */
 const FREE_MEMORY_FIRST_MS = 90_000;
 const FREE_MEMORY_EVERY_MS = 10 * 60_000;
@@ -239,8 +253,6 @@ export class LiveManager {
   private listTimer: NodeJS.Timeout | null = null;
   private startTriedAt = 0;
   private redeeming = false;
-  /** Why the last try of each account bought nothing. */
-  private readonly redeemProblems = new Map<string, string>();
   /** The person asked for lives before the list of channels existed: the free places wait for it. */
   private loadAsked = false;
   private check: LiveCheckReport = { at: null, running: false, offline: false, waiting: [], lastSwitch: null };
@@ -360,10 +372,38 @@ export class LiveManager {
       main: i === 0,
       open: this.openOf(id).length,
       auth: { ...this.authOf(id) },
-      redeem: this.livesConfig.redeemByAccount?.[id] ?? [],
+      redeem: this.livesConfig.redeemByAccount?.[id] ?? { twitch: [], kick: [] },
       lastRedemption: this.livesConfig.redemptions?.filter(({ account }) => account === id).at(-1) ?? null,
-      redeemProblem: this.redeemProblems.get(id) ?? null,
+      redeemNotes: { twitch: this.redeemNote(id, 'twitch'), kick: this.redeemNote(id, 'kick') },
     }));
+  }
+
+  private turnOn({ account, state }: LivePanel): { bonus: LiveBonus; cost: number } | null {
+    const { redeemByAccount, redemptions } = this.livesConfig;
+    return redemptionTurn(redeemByAccount?.[account]?.[state.platform] ?? [], redemptions ?? [], account, state.channelId);
+  }
+
+  /** What the redemptions of an account wait for in one platform: never silent while something is chosen. */
+  private redeemNote(account: string, platform: LivePlatform): { text: string; problem: boolean } | null {
+    if (!this.livesConfig.redeemByAccount?.[account]?.[platform].length) return null;
+    const site = platform === 'twitch' ? 'Twitch' : 'Kick';
+    if (this.authOf(account)[platform] === 'anonymous') return { text: L`Entre na ${site} com esta conta: sem login não há pontos.`, problem: true };
+    const open = [...this.panels.values()].filter((panel) => panel.account === account && panel.state.platform === platform);
+    if (open.length === 0) return { text: L`Nenhuma live da ${site} aberta nesta conta.`, problem: false };
+    const now = Date.now();
+    const failed = open.filter((panel) => panel.redeemProblem && now < panel.redeemPausedUntil);
+    const going = open.filter((panel) => !failed.includes(panel));
+    const unread = going.filter((panel) => panel.pointsRead !== true);
+    const late = unread.filter((panel) => now - panel.openedAt > POINTS_SHOWN_AFTER_MS);
+    const missing = (panel: LivePanel): number => (this.turnOn(panel)?.cost ?? 0) - (panel.state.points ?? 0);
+    const best = going.filter((panel) => panel.pointsRead === true).sort((a, b) => missing(a) - missing(b))[0];
+    const names = (panels: LivePanel[]): string => panels.map(({ state }) => state.name).join(', ');
+    const texts = failed.slice(0, 3).map((panel) => panel.redeemProblem!);
+    if (late.length > 0) texts.push(L`${names(late)}: a página não mostra os pontos. Veja se o canal tem pontos ligados e se a conta está conectada.`);
+    if (best && missing(best) > 0) texts.push(L`Juntando pontos. Maior saldo: ${best.state.points ?? 0} de ${this.turnOn(best)!.cost} (${best.state.name}).`);
+    else if (best) texts.push(this.isWatching(best) ? L`${best.state.name} já tem os pontos. Resgato quando você sair dela.` : L`${best.state.name} já tem os pontos. Resgato em até 1 minuto.`);
+    else if (late.length < unread.length) texts.push(L`Lendo os pontos das lives...`);
+    return { text: texts.join(' '), problem: failed.length + late.length > 0 };
   }
 
   get snapshot(): LivesSnapshot {
@@ -394,6 +434,7 @@ export class LiveManager {
       lastDiscoveredAt: this.lastDiscoveredAt,
       points: this.knownPoints(),
       activity: liveActivity(this.log),
+      redemptions: shownRedemptions(cfg.redemptions ?? [], Date.now()),
       autoClaimChests: cfg.autoClaimChests !== false,
       checkMinutes: cfg.checkMinutes ?? DEFAULT_LIVE_CHECK_MINUTES,
       openOnStart: cfg.openOnStart !== false,
@@ -1203,6 +1244,7 @@ export class LiveManager {
           ? visibleRects.get(id)
           : undefined;
       panel.displayed = rect !== undefined;
+      if (!rect && panel.state.platform === 'kick') panel.bounds = { x: 0, y: 0, ...KICK_HIDDEN_SIZE };
       if (rect) {
         panel.bounds = {
           x: rect.x,
@@ -1213,6 +1255,12 @@ export class LiveManager {
       }
       panel.view.setBounds(panel.bounds);
       panel.view.setVisible(panel.displayed);
+    }
+    for (const { state, view } of this.panels.values()) {
+      const zoom = this.currentTargetZoom(state.platform);
+      if (state.zoomFactor === zoom || view.webContents.isDestroyed()) continue;
+      view.webContents.setZoomFactor(zoom);
+      state.zoomFactor = zoom;
     }
     this.syncLiveEcoRuntime();
 
@@ -1276,6 +1324,11 @@ export class LiveManager {
       [...this.panels.values()].map(async (panel) => {
         const wc = panel.view.webContents;
         if (wc.isDestroyed() || panel.state.isCrashed || panel.state.raidedTo !== null) return;
+        if (panel.state.platform === 'kick' && Date.now() - panel.pointsAskedAt >= KICK_POINTS_ASK_MS) {
+          // The answer is there at the next reading.
+          panel.pointsAskedAt = Date.now();
+          void wc.executeJavaScript(REFRESH_KICK_POINTS_JS).catch(() => {});
+        }
         const text: unknown = await Promise.race([
           wc.executeJavaScript(READ_POINTS_JS).catch(() => null),
           new Promise((resolve) => setTimeout(() => resolve(null), 1500)),
@@ -1334,14 +1387,13 @@ export class LiveManager {
     }
   }
 
-  setRedeem(account: string, bonuses: LiveBonus[]): void {
-    const chosen = cleanBonuses(bonuses);
+  setRedeem(account: string, platform: LivePlatform, bonuses: LiveBonus[]): void {
     this.updateLivesConfig((prev) => {
-      const { [account]: _old, ...others } = prev.redeemByAccount ?? {};
-      return { ...prev, redeemByAccount: chosen.length > 0 ? { ...others, [account]: chosen } : others };
+      const { [account]: old, ...others } = prev.redeemByAccount ?? {};
+      const choice = cleanRedeemChoice({ ...old, [platform]: cleanBonuses(bonuses) });
+      return { ...prev, redeemByAccount: choice ? { ...others, [account]: choice } : others };
     });
-    this.redeemProblems.delete(account);
-    for (const panel of this.panels.values()) if (panel.account === account) panel.redeemPausedUntil = 0;
+    for (const panel of this.panels.values()) if (panel.account === account && panel.state.platform === platform) panel.redeemPausedUntil = 0;
     this.onStateChange();
   }
 
@@ -1361,16 +1413,20 @@ export class LiveManager {
   private async redeemOn(panel: LivePanel): Promise<void> {
     const { account, state, view } = panel;
     const { webContents } = view;
-    if (Date.now() < panel.redeemPausedUntil || panel.pointsRead !== true || state.raidedTo !== null || state.isCrashed || state.isLoading || this.isWatching(panel)) return;
-    const bonus = nextRedemption(this.livesConfig.redeemByAccount?.[account] ?? [], this.livesConfig.redemptions ?? [], account, state.channelId, state.points);
-    if (!bonus) return;
+    if (Date.now() < panel.redeemPausedUntil || panel.pointsRead !== true || state.raidedTo !== null || state.isCrashed || webContents.isLoadingMainFrame() || this.isWatching(panel)) return;
+    const turn = this.turnOn(panel);
+    if (!turn || state.points === null || state.points < turn.cost) return;
+    const { bonus } = turn;
     const balance = async (): Promise<number | null> => {
-      const text: unknown = webContents.isDestroyed() ? null : await webContents.executeJavaScript(READ_POINTS_JS).catch(() => null);
+      // A page that stopped answering must not hold the redemptions of the other streams.
+      const text: unknown = webContents.isDestroyed()
+        ? null
+        : await Promise.race([webContents.executeJavaScript(READ_POINTS_JS).catch(() => null), new Promise((resolve) => setTimeout(resolve, 1500, null))]);
       return typeof text === 'string' ? parseChannelPoints(text) : null;
     };
     const { title, maxCost } = LIVE_BONUS_RULES[bonus];
     const before = await balance();
-    if (before === null || before < maxCost) return;
+    if (before === null || before < turn.cost) return;
     const answer = (await Promise.race([
       webContents.executeJavaScript(`(${redeemInPage.toString()})(${JSON.stringify(state.platform)}, ${JSON.stringify(title)}, ${maxCost})`).catch(() => 'no-panel'),
       // It may still have clicked: without an answer, only the balance tells.
@@ -1385,22 +1441,22 @@ export class LiveManager {
     }
     if (answer === 'clicked' && after !== null && after < before) {
       state.points = after;
-      this.redeemProblems.delete(account);
-      const bought = { at: Date.now(), account, channelId: state.channelId, bonus, cost: before - after };
+      panel.redeemProblem = undefined;
+      const bought = { at: Date.now(), account, channelId: state.channelId, bonus, cost: before - after, name: state.name };
       this.updateLivesConfig((prev) => ({ ...prev, redemptions: [...(prev.redemptions ?? []), bought].slice(-REDEMPTIONS_KEPT) }));
+      const what = { xp: L`+15% XP`, capture: L`+15% Captura`, shiny: L`+15% Shiny` }[bonus];
+      const who = this.getAppConfig().profiles.find(({ id }) => id === account)?.label ?? L`Isolada (Lives)`;
+      this.notify(L`${what} resgatado na live de ${state.name} (${state.platform === 'twitch' ? 'Twitch' : 'Kick'}), na conta ${who}.`);
     } else {
       const reason = answer === 'clicked' ? 'unconfirmed' : answer;
       panel.redeemPausedUntil = Date.now() + REDEEM_PAUSE_MS[reason];
-      this.redeemProblems.set(
-        account,
-        {
-          'no-panel': L`${state.name}: o painel de pontos não abriu. Tento de novo em 10 min.`,
-          'no-reward': L`${state.name}: este canal não tem o bônus escolhido.`,
-          price: L`${state.name}: o preço do bônus é maior que o normal. Nada foi gasto.`,
-          unavailable: L`${state.name}: o bônus está pausado ou esgotado agora.`,
-          unconfirmed: L`${state.name}: o site não confirmou o resgate. Confira nele; tento de novo em 1 h.`,
-        }[reason],
-      );
+      panel.redeemProblem = {
+        'no-panel': L`${state.name}: o painel de pontos não abriu. Tento de novo em 10 min.`,
+        'no-reward': L`${state.name}: este canal não tem o bônus escolhido.`,
+        price: L`${state.name}: o preço do bônus é maior que o normal. Nada foi gasto.`,
+        unavailable: L`${state.name}: o bônus está pausado ou esgotado agora.`,
+        unconfirmed: L`${state.name}: o site não confirmou o resgate. Confira nele; tento de novo em 1 h.`,
+      }[reason];
     }
     this.onStateChange();
   }
@@ -1818,9 +1874,11 @@ export class LiveManager {
    * Chromium shares zoomFactor across WebContents in the same session + origin,
    * so keep one consistent zoom across live tiles based on focus/layout mode.
    */
-  private currentTargetZoom(): number {
-    if (this.focusedChannelId !== null) return FULL_ZOOM;
-    return this.livesConfig.layoutMode === 'mini' ? MINI_ZOOM : FULL_ZOOM;
+  private currentTargetZoom(platform: LivePlatform): number {
+    const zoom = this.focusedChannelId === null && this.livesConfig.layoutMode === 'mini' ? MINI_ZOOM : FULL_ZOOM;
+    if (platform === 'twitch') return zoom;
+    const shown = [...this.panels.values()].filter((panel) => panel.displayed && panel.state.platform === platform);
+    return Math.max(MIN_ZOOM, Math.min(zoom, ...shown.map(({ bounds }) => bounds.width / KICK_MIN_WIDTH)));
   }
 
   async trimMemory(): Promise<number> {
@@ -1853,9 +1911,9 @@ export class LiveManager {
   }
 
   private applyZoomForMode(): void {
-    const zoom = this.currentTargetZoom();
     for (const panel of this.panels.values()) {
       if (panel.view.webContents.isDestroyed()) continue;
+      const zoom = this.currentTargetZoom(panel.state.platform);
       panel.view.webContents.setZoomFactor(zoom);
       panel.state.zoomFactor = zoom;
       void this.syncCompactCss(panel);
@@ -1902,7 +1960,7 @@ export class LiveManager {
     webContents.setUserAgent(getCleanChromeUserAgent(webContents.getUserAgent()));
 
     const initialMuted = this.livesConfig.muteByDefault;
-    const initialZoom = this.currentTargetZoom();
+    const initialZoom = this.currentTargetZoom(channel.platform);
 
     const state: LivePanelRuntimeState = {
       accountId: account,
@@ -1930,7 +1988,7 @@ export class LiveManager {
       account,
       view,
       state,
-      bounds: { x: 0, y: 0, width: 640, height: 380 },
+      bounds: { x: 0, y: 0, ...(channel.platform === 'kick' ? KICK_HIDDEN_SIZE : { width: 640, height: 380 }) },
       displayed: false,
       earnedAt: Date.now(),
       openedAt: Date.now(),
@@ -1938,6 +1996,7 @@ export class LiveManager {
       chestTries: 0,
       chestPausedUntil: 0,
       redeemPausedUntil: 0,
+      pointsAskedAt: Date.now(),
       videoTime: null,
       frozenLooks: 0,
       seenLive: channel.live === true,
@@ -1945,6 +2004,8 @@ export class LiveManager {
 
     const update = (changes: Partial<LivePanelRuntimeState>) => {
       if (this.panels.get(channel.id) !== panel) return;
+      // Only a real change is worth redrawing the screen.
+      if (Object.entries(changes).every(([key, value]) => state[key as keyof LivePanelRuntimeState] === value)) return;
       Object.assign(state, changes);
       this.onStateChange();
     };
@@ -1988,21 +2049,24 @@ export class LiveManager {
       if (isMainFrame && !isSameDocument) panel.chestClicked = false;
     });
 
-    webContents.on('did-start-loading', () => update({ isLoading: true, errorText: null }));
+    webContents.on('did-start-loading', () => {
+      // Ads inside the page start loading all the time: that is not the page loading.
+      if (webContents.isLoadingMainFrame()) update({ isLoading: true, errorText: null });
+    });
     webContents.on('dom-ready', () => {
       panel.compactCssKey = undefined;
       void this.syncCompactCss(panel);
     });
     webContents.on('did-stop-loading', () => {
       update({ isLoading: false });
-      const targetZoom = this.currentTargetZoom();
+      const targetZoom = this.currentTargetZoom(channel.platform);
       if (!webContents.isDestroyed() && webContents.getZoomFactor() !== targetZoom) {
         webContents.setZoomFactor(targetZoom);
         state.zoomFactor = targetZoom;
       }
       void this.syncCompactCss(panel);
       setTimeout(() => {
-        void this.pollPlayerStatuses();
+        if (state.playerStatus === 'unknown' && Date.now() - this.polledAt > 2000) void this.pollPlayerStatuses();
       }, 2500);
     });
     webContents.on('did-fail-load', (_event, code, description, _url, isMainFrame) => {
@@ -2012,7 +2076,7 @@ export class LiveManager {
     webContents.on('did-navigate', (_event, url) => {
       update({ url, isCrashed: false });
       followChannel(url);
-      const targetZoom = this.currentTargetZoom();
+      const targetZoom = this.currentTargetZoom(channel.platform);
       if (!webContents.isDestroyed()) webContents.setZoomFactor(targetZoom);
     });
     webContents.on('render-process-gone', (_event, details) => {

@@ -34,8 +34,14 @@ import {
   type ProfileConfig,
   type ViewerStateSnapshot,
 } from '../shared/types';
+import { VALOR_GAME_ID } from '../shared/summary';
+import { cleanValorMarket } from '../shared/valor-market';
 import { VALOR_ANALYSES } from '../shared/valoridle';
+import type { ValorPlanRequest, ValorRefineTarget } from '../shared/valoridle-actions';
 import type { ExtensionManager } from './extensions';
+import { VALOR_PARTS } from '../shared/valoridle-swaps';
+import { applyRefineAndFarm, type ValorActions } from './valor-actions';
+import type { ValorFarm } from './valoridle-farm';
 import type { ValorIdleManager } from './valoridle';
 import { listInstalledBrowserProfiles } from './external-browser';
 import type { HunteraEcoManager } from './huntera-eco';
@@ -162,6 +168,7 @@ export function registerIpc(
   valorIdle: ValorIdleManager,
   restartToNewVersion: () => void,
   pokeIdle: PokeIdleServices,
+  valor: { actions: ValorActions; farm: ValorFarm },
 ): () => void {
   const channels: IpcChannel[] = [];
   const config = () => panels.currentConfig;
@@ -309,21 +316,98 @@ export function registerIpc(
     requireValid(typeof enabled === 'boolean', L`Estado de alertas inválido`);
     save({ ...config(), hubAlerts: enabled });
   });
+  state(IPC_CHANNELS.setReloadHeavy, (enabled) => {
+    requireValid(typeof enabled === 'boolean', L`Valor inválido`);
+    save({ ...config(), reloadHeavy: enabled || undefined });
+  });
   const valorProfile = (profileId: unknown): string => {
     requireValid(isText(profileId) && config().profiles.some((p) => p.id === profileId), L`Perfil inválido`);
     return profileId;
   };
-  state(IPC_CHANNELS.valorAnalyze, async (profileId, kind = 'new') => {
+  const valorProfiles = (ids: unknown): string[] => {
+    requireValid(Array.isArray(ids) && ids.length > 0, L`Perfil inválido`);
+    return [...new Set(ids.map(valorProfile))];
+  };
+  state(IPC_CHANNELS.valorAnalyze, async (profileIds, kind = 'new', allRarities = false) => {
     const known = VALOR_ANALYSES.find((name) => name === kind);
     requireValid(known !== undefined, L`Análise inválida`);
-    await valorIdle.analyze(valorProfile(profileId), known);
+    await valorIdle.analyze(valorProfiles(profileIds), known, allRarities === true);
   });
   handle(IPC_CHANNELS.valorCopy, (profileId) => valorIdle.copyContext(valorProfile(profileId)));
+  state(IPC_CHANNELS.setValorMarket, (filters) => save({ ...config(), valorMarket: cleanValorMarket(filters) }));
+  handle(IPC_CHANNELS.valorListing, (profileId, listing) => {
+    requireValid(isText(listing), L`Valor inválido`);
+    return valorIdle.showListing(valorProfile(profileId), listing);
+  });
   state(IPC_CHANNELS.valorStage, (profileId, stage) => {
     requireValid(stage === null || (Number.isSafeInteger(stage) && (stage as number) >= 0), L`Fase inválida`);
-    return valorIdle.goToStage(valorProfile(profileId), stage as number | null);
+    const pid = valorProfile(profileId);
+    // The person chose the stage: the farm would take the team out of it.
+    if (game(VALOR_GAME_ID).valorFarmByProfile?.[pid]) {
+      setAccountChoice(VALOR_GAME_ID, pid, 'valorFarmByProfile', undefined);
+      valor.farm.restart(pid);
+    }
+    return valorIdle.goToStage(pid, stage as number | null);
   });
-  state(IPC_CHANNELS.valorApply, (profileId, undo) => valorIdle.applySwaps(valorProfile(profileId), undo === true));
+  state(IPC_CHANNELS.valorApply, (profileIds, undo, part = 'all') => {
+    const known = VALOR_PARTS.find((name) => name === part);
+    requireValid(known !== undefined, L`Valor inválido`);
+    return valorIdle.applySwaps(valorProfiles(profileIds), undo === true, known);
+  });
+  const whole = (value: unknown, max = Number.MAX_SAFE_INTEGER): value is number => Number.isSafeInteger(value) && (value as number) >= 0 && (value as number) <= max;
+  const refineTargets = (raw: unknown): ValorRefineTarget[] => {
+    requireValid(Array.isArray(raw) && raw.length <= 60 && raw.every((row) => whole(row?.itemId) && whole(row?.to, 9)), L`Valor inválido`);
+    return (raw as ValorRefineTarget[]).map(({ itemId, to }) => ({ itemId, to }));
+  };
+  handle(IPC_CHANNELS.valorPlan, (profileId, raw) => {
+    const request = (raw ?? {}) as ValorPlanRequest;
+    const pairs = request.transfers ?? [];
+    requireValid(Array.isArray(pairs) && pairs.length <= 30 && pairs.every((pair) => whole(pair?.fromHeroId) && whole(pair?.toHeroId)), L`Valor inválido`);
+    requireValid(request.fuseTo === undefined || whole(request.fuseTo, 6), L`Valor inválido`);
+    return valor.actions.plan(valorProfile(profileId), { refine: refineTargets(request.refine ?? []), transfers: pairs, fuseTo: request.fuseTo });
+  });
+  /** Starts the job and answers at once: no account waits for the game of another. */
+  const startJob = (profileId: unknown, start: (pid: string) => Promise<void>): void => {
+    const pid = valorProfile(profileId);
+    requireValid(!valor.actions.busy(pid), L`Esta conta já está com uma ação em andamento.`);
+    start(pid).catch((error: unknown) => console.error('[valoridle] job failed:', error instanceof Error ? error.message : error));
+  };
+  state(IPC_CHANNELS.valorRefine, (profileId, targets, limit) => {
+    const { fragments, gold } = (limit ?? {}) as { fragments?: unknown; gold?: unknown };
+    requireValid(whole(fragments) && whole(gold), L`Valor inválido`);
+    const wanted = refineTargets(targets);
+    startJob(profileId, (pid) => valor.actions.refine(pid, wanted, { fragments, gold }));
+  });
+  state(IPC_CHANNELS.valorEverything, (profileId, targets, limit) => {
+    const { fragments, gold } = (limit ?? {}) as { fragments?: unknown; gold?: unknown };
+    requireValid(whole(fragments) && whole(gold), L`Valor inválido`);
+    const [pid, wanted] = [valorProfile(profileId), refineTargets(targets)];
+    requireValid(!valor.actions.busy(pid), L`Esta conta já está com uma ação em andamento.`);
+    return applyRefineAndFarm({
+      apply: async () => {
+        await valorIdle.applySwaps([pid], false);
+        return valorIdle.snapshot.analyses[pid].swaps;
+      },
+      refine: wanted.length === 0 ? null : async () => {
+        await valor.actions.refine(pid, wanted, { fragments, gold });
+        return valor.actions.errorOf(pid);
+      },
+      read: () => valorIdle.readSave(pid),
+      // With the farm on, it is the one that chooses the stage, now with the new team.
+      goTo: async (stage) => (game(VALOR_GAME_ID).valorFarmByProfile?.[pid] ? valor.farm.restart(pid) : valorIdle.goToStage(pid, stage)),
+    });
+  });
+  state(IPC_CHANNELS.valorTransfer, (profileId, raw) => {
+    const { fromHeroId, toHeroId, fromLabel } = (raw ?? {}) as Record<string, unknown>;
+    requireValid(whole(fromHeroId) && whole(toHeroId) && isText(fromLabel), L`Valor inválido`);
+    startJob(profileId, (pid) => valor.actions.transfer(pid, { fromHeroId, toHeroId, fromLabel }));
+  });
+  state(IPC_CHANNELS.valorFuse, (profileId, to, itemIds) => {
+    requireValid(whole(to, 6) && to > 0, L`Valor inválido`);
+    requireValid(Array.isArray(itemIds) && itemIds.length <= 5_000 && itemIds.every((id) => whole(id)), L`Valor inválido`);
+    startJob(profileId, (pid) => valor.actions.fuse(pid, to, itemIds as number[]));
+  });
+  state(IPC_CHANNELS.valorStopJob, (profileId) => valor.actions.stop(valorProfile(profileId)));
   handle(IPC_CHANNELS.hideToTray, () => {
     tray.hideToTray(true);
   });
@@ -381,6 +465,7 @@ export function registerIpc(
         autoRecoverCrashedTabs: value.autoRecoverCrashedTabs ?? config().autoRecoverCrashedTabs,
         controlBridge: config().controlBridge,
         hubAlerts: value.hubAlerts ?? config().hubAlerts,
+        reloadHeavy: value.reloadHeavy ?? config().reloadHeavy,
         launchAtLogin: value.launchAtLogin ?? config().launchAtLogin,
         launchAtLoginMinimized: value.launchAtLoginMinimized ?? config().launchAtLoginMinimized,
         timers: value.timers ?? config().timers,
@@ -394,6 +479,7 @@ export function registerIpc(
         valorLight: value.valorLight ?? config().valorLight,
         valorLightNotice: config().valorLightNotice,
         firstSteps: config().firstSteps,
+        valorMarket: config().valorMarket,
         playerName: value.playerName ?? config().playerName,
       }),
     );
@@ -416,10 +502,10 @@ export function registerIpc(
     validateGameProfiles(value, current.profiles);
     validateAccountLimit(value, target.profileIds.length);
     // The edit form doesn't know about zoom or the account choices: the stored ones always stay.
-    const { zoomFactor, zoomByProfile, goalByProfile, mapTipsByProfile, autoHuntByProfile } = target;
+    const { zoomFactor, zoomByProfile, goalByProfile, mapTipsByProfile, autoHuntByProfile, valorFarmByProfile } = target;
     const inviteUrl = normalizeInvite(target.id, String(value.inviteUrl ?? target.inviteUrl ?? ''));
     requireValid(inviteUrl !== null, L`Link de convite inválido.`);
-    const updated = { ...value, inviteUrl: inviteUrl || undefined, zoomFactor, zoomByProfile, goalByProfile, mapTipsByProfile, autoHuntByProfile };
+    const updated = { ...value, inviteUrl: inviteUrl || undefined, zoomFactor, zoomByProfile, goalByProfile, mapTipsByProfile, autoHuntByProfile, valorFarmByProfile };
     save({ ...current, games: current.games.map((entry) => entry === target ? updated : entry) });
     syncHunteraEcoProfiles();
   });
@@ -516,10 +602,11 @@ export function registerIpc(
     requireValid(typeof count === 'number' && Number.isInteger(count) && count >= 0 && count <= MAX_LIVES_PER_ACCOUNT, L`Limite de lives inválido`);
     await lives.setAccountLives(profileId, count);
   });
-  state(IPC_CHANNELS.livesSetRedeem, (accountId, bonuses) => {
+  state(IPC_CHANNELS.livesSetRedeem, (accountId, platform, bonuses) => {
     requireValid(accountId === LIVES_ISOLATED_PROFILE_KEY || (isText(accountId) && config().profiles.some((p) => p.id === accountId)), L`Perfil inválido`);
+    requireValid(isLivePlatform(platform), L`Plataforma inválida`);
     requireValid(Array.isArray(bonuses) && bonuses.every(isLiveBonus), L`Valor inválido`);
-    lives.setRedeem(accountId as string, bonuses as LiveBonus[]);
+    lives.setRedeem(accountId as string, platform, bonuses as LiveBonus[]);
   });
   state(IPC_CHANNELS.livesOpenChannel, (input, fallbackPlatform, pin, accountId) => {
     requireValid(isText(input), L`Canal inválido`);
@@ -863,7 +950,7 @@ export function registerIpc(
     save({ ...current, profiles: current.profiles.map((p) => (p.id === profileId ? { ...p, label: clean } : p)) });
   });
   /** Changes one account's entry in a per-account map of a game, keeping only non-default values. */
-  const setAccountChoice = <K extends 'goalByProfile' | 'mapTipsByProfile' | 'autoHuntByProfile'>(
+  const setAccountChoice = <K extends 'goalByProfile' | 'mapTipsByProfile' | 'autoHuntByProfile' | 'valorFarmByProfile'>(
     gameId: unknown,
     profileId: unknown,
     key: K,
@@ -897,6 +984,13 @@ export function registerIpc(
     setAccountChoice(gameId, profileId, 'autoHuntByProfile', enabled ? true : undefined);
     pokeIdle.autoHuntToggled(pid, enabled);
   });
+  state(IPC_CHANNELS.setValorFarm, (profileId, enabled) => {
+    requireValid(typeof enabled === 'boolean', L`Valor inválido`);
+    const pid = valorProfile(profileId);
+    setAccountChoice(VALOR_GAME_ID, pid, 'valorFarmByProfile', enabled ? true : undefined);
+    valor.farm.restart(pid);
+  });
+  state(IPC_CHANNELS.valorFarmNow, (profileId) => valor.farm.restart(valorProfile(profileId)));
   handle(IPC_CHANNELS.inspectGameLink, async (raw) => {
     const text = typeof raw === 'string' ? raw.trim() : '';
     const url = parseGameLink(/^[a-z]+:\/\//i.test(text) ? text : `https://${text}`);

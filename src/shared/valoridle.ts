@@ -1,3 +1,4 @@
+import { bestChestStage, chestPowerLimit, chestStillDrops, isValorBoss } from './valor-stages';
 import { valorStageName } from './valoridle-export';
 
 /** Read-only overview of a ValorIdle save: counters only, never the account id. */
@@ -43,6 +44,12 @@ export interface ValorIdleSummary {
   passXp: number;
   /** Yield the game itself measured in each stage, best experience first. */
   stages: ValorStageYield[];
+  /** Power of the team in its last fight; null before the first one. */
+  power: number | null;
+  /** Among the measured stages, the boss that still gives a chest and the most experience. */
+  chestStage: ValorStageYield | null;
+  /** The boss of the frontier, when the team keeps losing to it. */
+  stuck: { stage: number; losses: number } | null;
 }
 
 export interface ValorStageYield {
@@ -55,7 +62,12 @@ export interface ValorStageYield {
   seconds: number;
   /** Share of the fights won, 0 to 1. */
   wins: number;
+  /** Highest team power that still gets the chest here; null when the stage has no boss. */
+  chestPower: number | null;
 }
+
+/** Losses without a single win that make a boss a wall. */
+const STUCK_LOSSES = 3;
 
 /** Dungeon runs the game gives per day. */
 export const VALOR_DUNGEONS_PER_DAY = 2;
@@ -88,10 +100,53 @@ export interface ValorAnalysisResult {
   after: ValorAnalysisScore;
   /** Ready-to-follow steps in Portuguese, exactly as the analysis tool writes them. */
   steps: string[];
+  /** Steps that are a listing of the Market, to buy by hand. */
+  buys: ValorBuy[];
   rejected: string[];
   /** Both teams with the levels of today, when the new one has a hero still behind; else null. */
   duels: ValorDuel[];
   today: { before: ValorAnalysisScore; after: ValorAnalysisScore; behind: string[] } | null;
+  /** Pieces the fights counted as already refined; nothing here refines them. */
+  refine: ValorRefine[];
+  /** Heroes that come in below the level of the one that leaves, which can give its EXP (the game consumes it). */
+  transfers: ValorTransfer[];
+  /** What fought for a place. */
+  tested: { heroes: number; items: number };
+  /** Left out before fighting: weak items, weak heroes and weaker copies of the same hero. */
+  skipped: { items: number; heroes: number; copies: number };
+  /** Why each hero rarer than the one it would replace stayed out, as the tool writes it. */
+  stayedOut: string[];
+  /** The best use of each rare piece that is still free and what it would lose or gain there, as the tool writes it. */
+  spareItems: string[];
+}
+
+export interface ValorBuy {
+  /** Place in `steps`. */
+  step: number;
+  id: string;
+  kind: 'hero' | 'item';
+  name: string;
+  r: number;
+  price: number;
+  cur: 'dia' | 'gold';
+  mode: 'compra' | 'leilao';
+}
+
+export interface ValorRefine {
+  itemId: number;
+  hero: string;
+  label: string;
+  from: number;
+  to: number;
+}
+
+export interface ValorTransfer {
+  fromHeroId: number;
+  toHeroId: number;
+  fromLabel: string;
+  toLabel: string;
+  fromLevel: number;
+  toLevel: number;
 }
 
 /** A hero that comes in against the one that leaves. */
@@ -115,31 +170,77 @@ export interface ValorStageResult {
   name: string;
   xpPerMinute: number;
   wins: number;
+  seconds: number;
+  /** Highest team power that still gets the boss chest here; null when the stage has no boss. */
+  chestPower: number | null;
+  /** The same as a level of the strongest hero, with the whole team going up together. */
+  chestLevel: number | null;
+}
+
+export interface ValorStagesResult {
+  now: ValorStageResult;
+  /** Best experience first. */
+  best: ValorStageResult[];
+  /** The one to stay in: a boss the team beats, with the chest still dropping. */
+  chest: ValorStageResult | null;
+  /** The boss the account still has to beat, when it is at one. */
+  wall: ValorStageResult | null;
+  power: number;
 }
 
 export interface ValorSwapState {
-  status: 'idle' | 'running' | 'done' | 'partial' | 'undone';
+  status: 'idle' | 'queued' | 'running' | 'done' | 'partial' | 'undone';
   /** Changes the game has not confirmed yet. */
   left: number;
   total: number;
   canUndo: boolean;
+  /** Why the last try stopped. */
+  error: string | null;
 }
 
+/** What each account has: its last result and its stages stay until the next analysis of the same account. */
 export interface ValorAnalysisState {
-  running: boolean;
+  /** Only one fights at a time; the others wait. */
+  status: 'idle' | 'queued' | 'running';
   startedAt: number | null;
-  error: string | null;
+  /** Of the last analysis asked for. */
   kind: ValorAnalysisKind;
-  /** Account of the analysis running or shown. */
-  profileId: string | null;
+  error: string | null;
   result: ValorAnalysisResult | null;
-  stages: { now: ValorStageResult; best: ValorStageResult[] } | null;
+  /** Which analysis made `result`. */
+  resultKind: ValorAnalysisKind | null;
+  /** What the Market search had and what was left to fight; null in the other analyses. */
+  market: { readAt: number; read: number; tested: number; dia: number | null } | null;
+  stages: ValorStagesResult | null;
+  /** Simulated chance of the team of today against the boss of the frontier. */
+  boss: { stage: number; wins: number } | null;
   swaps: ValorSwapState;
+  /** The hub is changing the stage in the game; 'late' while the game is still to obey. */
+  moving: 'now' | 'late' | null;
 }
 
 export interface ValorIdleSnapshot {
   profiles: Record<string, ValorIdleSummary>;
-  analysis: ValorAnalysisState;
+  /** By account; one without an entry was never analyzed. */
+  analyses: Record<string, ValorAnalysisState>;
+  /** The account whose Market the hub is reading for all, and how many listings it has so far. */
+  readingMarket: { profileId: string; read: number } | null;
+}
+
+export function emptyValorAnalysis(): ValorAnalysisState {
+  return {
+    status: 'idle',
+    startedAt: null,
+    kind: 'new',
+    error: null,
+    result: null,
+    resultKind: null,
+    market: null,
+    stages: null,
+    boss: null,
+    swaps: { status: 'idle', left: 0, total: 0, canUndo: false, error: null },
+    moving: null,
+  };
 }
 
 type Dict = Record<string, unknown>;
@@ -182,9 +283,30 @@ export function summarizeValorSave(text: string): ValorIdleSummary | null {
     .map(({ stage, row }) => ({ stage, row, fights: num(row.w) + num(row.l) }));
   const recent = runs.filter(({ fights }) => fights > 0).sort((a, b) => num(b.row.at) - num(a.row.at)).slice(0, RECENT_STAGES);
   const recentFights = recent.reduce((sum, { fights }) => sum + fights, 0);
+  const frontier = num(prog.max);
+  // The game notes the team's power at the end of each fight.
+  const power = recent.map(({ row }) => num(row.p)).find((value) => value > 0) ?? null;
+  const wall = runs.find(({ stage }) => stage === frontier);
+  const losses = wall && isValorBoss(frontier) && num(wall.row.w) === 0 ? num(wall.row.l) : 0;
+  // With "Avançar sozinho" a loss sends the team to train one stage below before trying again.
+  const trying = prog.auto === true || num(prog.cur) === frontier;
+  const stages = runs
+    // The game itself ignores anything under 30 seconds; a whole fight shorter than that still says something.
+    .filter(({ row, fights }) => num(row.t) >= 30 || (num(row.t) >= 15 && fights > 0))
+    .map(({ stage, row, fights }) => ({
+      stage,
+      name: valorStageName(stage),
+      xpPerMinute: Math.round((num(row.x) / num(row.t)) * 60),
+      goldPerMinute: Math.round((num(row.g) / num(row.t)) * 60),
+      minutes: Math.round(num(row.t) / 60),
+      seconds: Math.round(num(row.t) / Math.max(1, fights)),
+      wins: fights > 0 ? num(row.w) / fights : 1,
+      chestPower: chestPowerLimit(stage),
+    }))
+    .sort((a, b) => b.xpPerMinute - a.xpPerMinute);
   return {
     savedAt: time(save.savedAt),
-    frontier: num(prog.max),
+    frontier,
     advancing: prog.auto === true,
     stage: num(prog.cur),
     partyLevel: Math.max(0, ...heroes.filter((hero) => party.has(hero.id)).map((hero) => num(hero.lv))),
@@ -217,21 +339,18 @@ export function summarizeValorSave(text: string): ValorIdleSummary | null {
     king: num(king.lv) > 0 ? { kind: king.g === 'rainha' ? 'rainha' : 'rei', level: num(king.lv) } : null,
     pets: Object.keys(dict(save.pets)).length,
     passXp: num(dict(save.bp).xp),
-    stages: runs
-      // The game itself ignores anything under 30 seconds; a whole fight shorter than that still says something.
-      .filter(({ row, fights }) => num(row.t) >= 30 || (num(row.t) >= 15 && fights > 0))
-      .map(({ stage, row, fights }) => ({
-        stage,
-        name: valorStageName(stage),
-        xpPerMinute: Math.round((num(row.x) / num(row.t)) * 60),
-        goldPerMinute: Math.round((num(row.g) / num(row.t)) * 60),
-        minutes: Math.round(num(row.t) / 60),
-        seconds: Math.round(num(row.t) / Math.max(1, fights)),
-        wins: fights > 0 ? num(row.w) / fights : 1,
-      }))
-      .sort((a, b) => b.xpPerMinute - a.xpPerMinute)
-      .slice(0, 8),
+    stages: stages.filter(({ stage, chestPower }) => (power === null ? chestPower !== null : chestStillDrops(power, stage))).slice(0, 8),
+    power,
+    chestStage: power === null ? null : bestChestStage({ power, frontier, stages }),
+    stuck: trying && losses >= STUCK_LOSSES ? { stage: frontier, losses } : null,
   };
+}
+
+/** Chance of the team of today against this boss, when the analysis fought it. */
+export function simulatedBoss(result: ValorAnalysisResult, stage: number): ValorAnalysisState['boss'] {
+  const { before } = result.today ?? result;
+  if (stage === result.bossStage) return { stage, wins: before.boss };
+  return stage === result.nextBossStage ? { stage, wins: before.nextBoss } : null;
 }
 
 function score(value: unknown): ValorAnalysisScore {
@@ -240,7 +359,7 @@ function score(value: unknown): ValorAnalysisScore {
 }
 
 /** Reads the file written by the stage tool (`fases.js`). */
-export function parseValorStages(text: string): ValorAnalysisState['stages'] {
+export function parseValorStages(text: string): ValorStagesResult | null {
   let raw: Dict;
   try {
     raw = dict(JSON.parse(text));
@@ -249,14 +368,50 @@ export function parseValorStages(text: string): ValorAnalysisState['stages'] {
   }
   if (!raw.atual || !Array.isArray(raw.fases)) return null;
   const row = (value: unknown): ValorStageResult => {
-    const { fase, xp, vit } = dict(value);
-    return { stage: num(fase), name: valorStageName(num(fase)), xpPerMinute: num(xp), wins: num(vit) };
+    const { fase, xp, vit, seg, teto, nivel } = dict(value);
+    return { stage: num(fase), name: valorStageName(num(fase)), xpPerMinute: num(xp), wins: num(vit), seconds: num(seg), chestPower: num(teto) || null, chestLevel: num(nivel) || null };
   };
-  return { now: row(raw.atual), best: raw.fases.slice(0, 8).map(row) };
+  const stages = raw.fases.slice(0, 30).map(row);
+  const [power, frontier] = [num(raw.poder), num(raw.fronteira)];
+  return {
+    now: row(raw.atual),
+    best: stages.filter(({ stage }) => chestStillDrops(power, stage)).slice(0, 8),
+    chest: bestChestStage({ power, frontier, stages }),
+    wall: stages.find(({ stage }) => stage === frontier && isValorBoss(stage)) ?? null,
+    power,
+  };
 }
 
-/** Reads the file written by the analysis tool (`triagem.js`). */
-export function parseValorAnalysis(text: string, finishedAt: number, seconds: number): ValorAnalysisResult | null {
+/** Celestial and Divino heroes cannot give EXP. */
+const FIRST_DIVINE = 7;
+
+/**
+ * A hero that enters far behind can take the EXP of the one it replaces: the game deletes the giver, so
+ * it is only offered for one that is free in every way the game asks, and not rarer than who receives.
+ */
+function transfersOf(duels: readonly Dict[], newTeam: readonly unknown[], saveText: string, now: number): ValorTransfer[] {
+  let save: Dict;
+  try {
+    save = dict(JSON.parse(saveText));
+  } catch {
+    return [];
+  }
+  const heroes = new Map((Array.isArray(save.heroes) ? save.heroes.map(dict) : []).map((hero) => [num(hero.id), hero]));
+  const pvp = dict(save.pvp);
+  // PvP, guild boss, tower and saved teams; a hero out on an expedition has `ex`.
+  const saved = Array.isArray(save.presets) ? save.presets.map((preset) => dict(preset).ids) : [];
+  const teams = [newTeam, pvp.atk, pvp.def, save.gbt, save.twt, ...saved].flatMap((team) => (Array.isArray(team) ? team.map(num) : []));
+  return duels.flatMap((duel) => {
+    const [from, to] = [heroes.get(num(duel.idSai)), heroes.get(num(duel.idEntra))];
+    if (!from || !to || num(from.lv) <= num(to.lv)) return [];
+    const locked = from.lk === true || Boolean(from.ex) || (Boolean(from.vs) && num(from.vl) > now);
+    if (locked || teams.includes(num(from.id)) || num(from.r) > num(to.r) || num(from.r) >= FIRST_DIVINE) return [];
+    return [{ fromHeroId: num(from.id), toHeroId: num(to.id), fromLabel: String(duel.sai ?? ''), toLabel: String(duel.entra ?? ''), fromLevel: num(from.lv), toLevel: num(to.lv) }];
+  });
+}
+
+/** Reads the file written by the analysis tool (`triagem.js`); `save` is the one it fought with. */
+export function parseValorAnalysis(text: string, finishedAt: number, seconds: number, save = ''): ValorAnalysisResult | null {
   let raw: Dict;
   try {
     raw = dict(JSON.parse(text));
@@ -274,6 +429,16 @@ export function parseValorAnalysis(text: string, finishedAt: number, seconds: nu
     before: score(raw.hoje),
     after: score(raw.depois),
     steps: lines(raw.passos),
+    buys: (Array.isArray(raw.compras) ? raw.compras.map(dict) : []).slice(0, 60).map((buy) => ({
+      step: num(buy.passo),
+      id: String(buy.id ?? ''),
+      kind: buy.kind === 'hero' ? ('hero' as const) : ('item' as const),
+      name: String(buy.name ?? ''),
+      r: num(buy.r),
+      price: num(buy.price),
+      cur: buy.cur === 'dia' ? ('dia' as const) : ('gold' as const),
+      mode: buy.mode === 'leilao' ? ('leilao' as const) : ('compra' as const),
+    })),
     rejected: lines(raw.fora),
     duels: (Array.isArray(raw.duelos) ? raw.duelos.map(dict) : []).slice(0, 5).map((duel) => ({
       enters: String(duel.entra ?? ''),
@@ -283,6 +448,12 @@ export function parseValorAnalysis(text: string, finishedAt: number, seconds: nu
       better: num(duel.melhor),
       winsFrom: typeof duel.aPartir === 'number' ? duel.aPartir : null,
     })),
+    refine: (Array.isArray(raw.refino) ? raw.refino.map(dict) : []).slice(0, 30).map((piece) => ({ itemId: num(piece.id), hero: String(piece.heroi ?? ''), label: String(piece.peca ?? ''), from: num(piece.de), to: num(piece.ate) })),
+    transfers: transfersOf(Array.isArray(raw.duelos) ? raw.duelos.map(dict) : [], (dict(raw.estado).party as unknown[] | undefined) ?? [], save, finishedAt),
+    tested: { heroes: num(dict(raw.cortes).testados), items: num(dict(raw.cortes).pecas) },
+    stayedOut: lines(raw.explica),
+    spareItems: lines(raw.paradas),
+    skipped: { items: num(dict(raw.cortes).itens), heroes: num(dict(raw.cortes).herois), copies: num(dict(raw.cortes).copias) },
     today: raw.agora ? { before: score(dict(raw.agora).hoje), after: score(dict(raw.agora).depois), behind: lines(dict(raw.agora).baixos) } : null,
   };
 }

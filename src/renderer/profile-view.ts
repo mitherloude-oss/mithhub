@@ -84,12 +84,9 @@ export class ProfileView {
       .filter((account) => account.ms > 0)
       .sort((a, b) => b.ms - a.ms);
     const perPlatform = (platform: string): { total: number; best: string | null } => {
-      const byChannel = new Map<string, number>();
-      for (const day of Object.values(live.days)) {
-        for (const [id, n] of Object.entries(day.points)) if (id.startsWith(`${platform}:`)) byChannel.set(id, (byChannel.get(id) ?? 0) + n);
-      }
-      const best = [...byChannel].sort((a, b) => b[1] - a[1])[0];
-      return { total: [...byChannel.values()].reduce((a, b) => a + b, 0), best: best ? best[0].slice(platform.length + 1) : null };
+      const byChannel = Object.entries(live.channels).filter(([id]) => id.startsWith(`${platform}:`));
+      const best = byChannel.sort((a, b) => b[1] - a[1])[0];
+      return { total: byChannel.reduce((total, [, n]) => total + n, 0), best: best ? best[0].slice(platform.length + 1) : null };
     };
     const twitch = perPlatform('twitch');
     const kick = perPlatform('kick');

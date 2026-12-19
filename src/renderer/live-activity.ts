@@ -1,4 +1,6 @@
 import type { LiveDay } from '../shared/live-log.js';
+import type { LiveBonus, LiveRedemption } from '../shared/live-redeem.js';
+import type { LivePlatform } from '../shared/lives.js';
 import type { ViewerStateSnapshot } from '../shared/types.js';
 import { button, h } from './eco-views.js';
 import { lastDays } from './home-math.js';
@@ -11,6 +13,27 @@ const DAYS_LISTED = 7;
 const lang = (): string => document.documentElement.lang || 'pt-BR';
 export const num = (value: number): string => Math.round(value).toLocaleString(lang());
 const shortDay = (key: string): string => `${key.slice(8)}/${key.slice(5, 7)}`;
+
+export const platformName = (platform: LivePlatform): string => (platform === 'twitch' ? 'Twitch' : 'Kick');
+
+export function bonusName(bonus: LiveBonus): string {
+  return { xp: L`+15% XP`, capture: L`+15% Captura`, shiny: L`+15% Shiny` }[bonus];
+}
+
+/** "AxT (Kick)": the stream whose points were used. */
+export function redemptionPlace({ channelId, name }: LiveRedemption): string {
+  const [platform, slug] = channelId.split(':');
+  return `${name ?? slug} (${platformName(platform as LivePlatform)})`;
+}
+
+/** Only the hour for today, the day too for the others. */
+export function redemptionTime(at: number): string {
+  const date = new Date(at);
+  const time: Intl.DateTimeFormatOptions = { hour: '2-digit', minute: '2-digit' };
+  return isToday(date) ? date.toLocaleTimeString(lang(), time) : date.toLocaleString(lang(), { day: '2-digit', month: '2-digit', ...time });
+}
+
+const isToday = (date: Date): boolean => date.toDateString() === new Date().toDateString();
 
 /** All channels together, or only the ones of a platform ("twitch:"). */
 export const sumOf = (amounts: Record<string, number> | undefined, prefix = ''): number =>
@@ -54,6 +77,9 @@ export class LiveActivityPanel {
   private readonly firstDay = h('span', '');
   private readonly empty: HTMLElement;
   private readonly list = h('ul', 'lv-days');
+  private readonly redeemed = h('p', 'lv-fact-note');
+  private readonly redeemedList = h('ul', 'lv-days lv-redeemed');
+  private redeemedSignature = '';
   private range: number = RANGES[0];
   private signature = '';
   private days: Record<string, LiveDay> = {};
@@ -82,6 +108,7 @@ export class LiveActivityPanel {
     this.axis = h('div', 'lv-axis', this.firstDay, this.readout, h('span', '', L`hoje`));
     this.root.append(
       h('section', 'lv-card', h('h2', 'lv-title', L`Hoje`), h('div', 'lv-facts', this.points.root, this.chests.root, this.watched.root, this.playing.root)),
+      h('section', 'lv-card', h('div', 'lv-card-head', h('h2', 'lv-title', L`Resgates`), this.redeemed), this.redeemedList),
       h(
         'section',
         'lv-card',
@@ -108,6 +135,8 @@ export class LiveActivityPanel {
     const playing = openChannelIds.filter((id) => ['playing', 'player-muted'].includes(panels[id]?.playerStatus ?? '')).length;
     this.playing.set(L`${playing} de ${openChannelIds.length}`);
 
+    this.renderRedeemed(state);
+
     // Watched time moves every few seconds; a whole minute is what shows.
     const shown = Object.entries(activity.days).map(([day, d]) => [day, d.points, d.chests, Math.floor(sumOf(d.watchedMs) / 60_000)]);
     const signature = JSON.stringify([todayKey, shown]);
@@ -115,6 +144,31 @@ export class LiveActivityPanel {
     this.signature = signature;
     this.days = activity.days;
     this.drawHistory();
+  }
+
+  /** What the points bought, newest first. */
+  private renderRedeemed(state: ViewerStateSnapshot): void {
+    const { redemptions, accounts } = state.lives;
+    const today = redemptions.filter(({ at }) => isToday(new Date(at)));
+    const spent = today.reduce((sum, { cost }) => sum + cost, 0);
+    setText(this.redeemed, today.length === 0 ? L`Nenhum hoje` : today.length === 1 ? L`1 hoje, ${num(spent)} pontos` : L`${today.length} hoje, ${num(spent)} pontos`);
+    this.redeemedList.hidden = redemptions.length === 0;
+    const names = new Map(state.config.profiles.map(({ id, label }) => [id, label]));
+    const signature = JSON.stringify([redemptions, [...names], accounts.length, new Date().toDateString()]);
+    if (signature === this.redeemedSignature) return;
+    this.redeemedSignature = signature;
+    this.redeemedList.replaceChildren(
+      ...redemptions.map((one) =>
+        h(
+          'li',
+          'lv-redeemed-row',
+          h('strong', '', bonusName(one.bonus)),
+          h('span', '', redemptionTime(one.at)),
+          h('span', 'lv-redeemed-place', [redemptionPlace(one), names.get(one.account) ?? L`Separada dos jogos`].join(' · ')),
+          h('span', '', L`${num(one.cost)} pontos`),
+        ),
+      ),
+    );
   }
 
   private drawHistory(): void {

@@ -6,7 +6,10 @@ import type { HubAlert } from './hub-alerts';
 import type { AccountTotals, ProgressHistory } from './history';
 import type { PokeIdleViewSnapshot } from './pokeidle';
 import type { AutoHuntStatus } from './pokeidle-autohunt';
+import type { ValorMarketFilters } from './valor-market';
 import type { ValorIdleSnapshot } from './valoridle';
+import type { ValorFarmState } from './valoridle-farm';
+import type { ValorJobState } from './valoridle-jobs';
 import type { ReminderTimer } from './timers';
 import type { AppLanguage } from './i18n';
 import type { ActiveSection, LivesConfig, LivesSnapshot, OptionalTab } from './lives';
@@ -92,6 +95,8 @@ export interface GameConfig {
   mapTipsByProfile?: Record<string, boolean>;
   /** Accounts whose map the hub may change by itself; off unless turned on. */
   autoHuntByProfile?: Record<string, boolean>;
+  /** ValorIdle accounts whose stage the hub may change by itself; off unless turned on. */
+  valorFarmByProfile?: Record<string, boolean>;
 }
 
 export const HUB_SWITCHES = ['returnToHunt', 'reloadStopped', 'autoSimple', 'valorLight', 'valorLightNotice', 'firstSteps'] as const;
@@ -119,6 +124,8 @@ export interface AppConfig {
   controlBridge?: ControlBridgeMode;
   /** Windows notifications (and Discord, when its webhook is on) about the accounts. On unless turned off. */
   hubAlerts?: boolean;
+  /** Reloads by itself a PokeIdle page that passed HEAVY_PAGE_MB. Off unless the user turns it on. */
+  reloadHeavy?: boolean;
   launchAtLogin?: boolean;
   launchAtLoginMinimized?: boolean;
   timers?: ReminderTimer[];
@@ -137,6 +144,8 @@ export interface AppConfig {
   autoSimple?: boolean;
   /** ValorIdle accounts side by side use the game's own economy mode. On unless turned off. */
   valorLight?: boolean;
+  /** Last choice of what to look for in ValorIdle's Market, for every account. */
+  valorMarket?: ValorMarketFilters;
   /** The home screen tells about it until it is closed. */
   valorLightNotice?: boolean;
   /** Shows the welcome on the home screen; only in a new installation, until it is closed. */
@@ -188,6 +197,8 @@ export interface ViewerStateSnapshot {
   misterfcEco: MisterFcEcoSnapshot;
   pokeIdleSummary: PokeIdleViewSnapshot;
   valorIdle: ValorIdleSnapshot;
+  /** By account: Forge and EXP transfer under way, and the automatic farm. */
+  valorActions: { jobs: Record<string, ValorJobState>; farm: Record<string, ValorFarmState> };
   /** What needs the player right now. */
   /** A newer version built on this PC is waiting for a restart. */
   newVersionReady: boolean;

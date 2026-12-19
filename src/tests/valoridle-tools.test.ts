@@ -21,10 +21,10 @@ const save = {
   prog: { cur: 0, max: 549 },
   prof: { nick: 'SegredoDoNick' },
   guild: { name: 'GuildaSecreta' },
-  rend: { '10': { t: 600, x: 6000, g: 1200, w: 9, l: 1 }, '20': { t: 10, x: 9999, w: 1, l: 0 }, '30': { t: 60, x: 1000, g: 0, w: 1, l: 1 } },
+  rend: { '10': { t: 600, x: 6000, g: 1200, w: 9, l: 1 }, '20': { t: 10, x: 9999, w: 1, l: 0 }, '30': { t: 60, x: 1000, g: 0, w: 1, l: 1 }, '39': { t: 60, x: 900, g: 0, w: 1, l: 1 }, '19': { t: 600, x: 5000, g: 0, w: 9, l: 1 } },
 };
 const text = JSON.stringify(save);
-const offer: ValorMarketRow = { kind: 'item', name: 'Anel Rúnico', r: 5, info: 'Acessório', lines: ['+20% de dano crítico'], bars: [], price: 12, cur: 'dia', mode: 'leilao', mine: false };
+const offer: ValorMarketRow = { id: 'a', by: 0, pot: 0, kind: 'item', name: 'Anel Rúnico', r: 5, info: 'Acessório', lines: ['+20% de dano crítico'], bars: [], price: 12, cur: 'dia', mode: 'leilao', mine: false };
 
 describe('valoridle text for an AI', () => {
   it('names team, items, pets, sets and listings, and leaves the player out', () => {
@@ -41,10 +41,10 @@ describe('valoridle text for an AI', () => {
 });
 
 describe('valoridle stages', () => {
-  it('names the stage as the game does and ranks what was measured long enough', () => {
+  it('names the stage as the game does and ranks only bosses that still give a chest', () => {
     assert.match(valorStageName(549), /Mundo 15 · Fase 10$/);
-    assert.deepEqual(summarizeValorSave(text)?.stages.map(({ stage, xpPerMinute, wins }) => [stage, xpPerMinute, wins]), [[30, 1000, 0.5], [10, 600, 0.9]]);
-    const read = parseValorStages(JSON.stringify({ atual: { fase: 5, xp: 10, vit: 1 }, fases: [{ fase: 3, xp: 20, vit: 1 }] }));
+    assert.deepEqual(summarizeValorSave(text)?.stages.map(({ stage, xpPerMinute, wins }) => [stage, xpPerMinute, wins]), [[39, 900, 0.5], [19, 500, 0.9]]);
+    const read = parseValorStages(JSON.stringify({ atual: { fase: 5, xp: 10, vit: 1 }, fases: [{ fase: 3, xp: 99, vit: 1 }, { fase: 19, xp: 20, vit: 1 }], poder: 1, fronteira: 30 }));
     assert.deepEqual([read?.now.stage, read?.best[0].xpPerMinute], [5, 20]);
     assert.equal(parseValorStages('x'), null);
   });

@@ -93,14 +93,14 @@ describe('valoridle overview', () => {
     const at = NOON;
     const full = {
       ...JSON.parse(save()), savedAt: at, play: 1000, cd: { branco: 1060, azul: 900 }, dchests: [{}, {}], daily: { day: '2026-12-18' }, arena: { left: 4 }, guild: { name: 'G', boss: { left: 2 } },
-      ptime: { d: { '2026-12-18': [1350, 0, 394] } }, rend: { 10: { t: 20, x: 300, g: 100, w: 1, l: 0, at: 1 }, 11: { t: 60, x: 800, g: 100, w: 1, l: 1, at: 2 }, 12: { t: 5, x: 9, w: 0, l: 0, at: 3 } },
+      ptime: { d: { '2026-12-18': [1350, 0, 394] } }, rend: { 19: { t: 20, x: 300, g: 100, w: 1, l: 0, at: 1 }, 29: { t: 60, x: 800, g: 100, w: 1, l: 1, at: 2 }, 12: { t: 5, x: 9, w: 0, l: 0, at: 3 } },
     };
     const summary = summarizeValorSave(JSON.stringify(full))!;
     assert.deepEqual([summary.chestReadyAt.branco - at, summary.chestReadyAt.azul - at, summary.dungeonChests], [60_000, 0, 2]);
     assert.deepEqual(summary.daily, { day: '2026-12-18', arena: 4, guildBoss: 2 });
     assert.equal(summary.played['2026-12-18'], 1350);
     assert.equal(Math.round(summary.secondsPerStage!), 27);
-    assert.deepEqual(summary.stages.map(({ stage, seconds }) => [stage, seconds]), [[10, 20], [11, 30]]);
+    assert.deepEqual(summary.stages.map(({ stage, seconds }) => [stage, seconds]), [[19, 20], [29, 30]]);
     assert.equal(summarizeValorSave(save())?.daily.guildBoss, null);
   });
 
@@ -127,10 +127,25 @@ describe('account alerts', () => {
     return currentHubAlerts({ pokeidle: {}, valoridle: { 'profile-1': summary } }, now).map((a) => a.key.split(':')[2]);
   };
 
+  it('warns once about a PokeIdle page that grew too much', () => {
+    const alerts = currentHubAlerts({ pokeidle: {}, valoridle: {}, heavy: ['a'] }, NOON);
+    assert.deepEqual(alerts.map(({ key }) => key), ['pokeidle:a:memory']);
+    assert.equal(newHubAlerts(new Set(alerts.map(({ key }) => key)), alerts).length, 0);
+  });
+
+  it('warns about a full bag, chests that do not fit and a boss without a chest', () => {
+    const base = summarizeValorSave(save())!;
+    const kinds = (change: object): string[] => currentHubAlerts({ pokeidle: {}, valoridle: { a: { ...base, itemCap: 100, heroCap: 100, heroes: 1, ...change } } }, NOON).map((a) => a.key.split(':')[2]);
+    assert.deepEqual(kinds({ items: 100 }), ['items-full']);
+    assert.deepEqual(kinds({ items: 93, chests: { branco: 8, azul: 3, dourado: 0, vermelho: 0 } }), ['chest-room']);
+    assert.deepEqual(kinds({ items: 1, advancing: false, stage: 9, power: 9e9 }), ['no-chest']);
+    assert.deepEqual(kinds({ items: 1, advancing: true, stage: 9, power: 9e9 }), []);
+  });
+
   it('warns about space, VIP and a game that stopped saving', () => {
     assert.deepEqual(alertsFor(save()), []);
-    assert.deepEqual(alertsFor(save({ invCap: 2 })), ['items']);
-    assert.deepEqual(alertsFor(save({ heroCap: 2 })), ['heroes']);
+    assert.deepEqual(alertsFor(save({ invCap: 2 })), ['items-full']);
+    assert.deepEqual(alertsFor(save({ heroCap: 2 })), ['heroes-full']);
     assert.deepEqual(alertsFor(save({ vipEnd: NOON + 3_600_000 })), ['vip']);
     assert.deepEqual(alertsFor(save({ vipEnd: NOON - 1 })), []);
     assert.deepEqual(alertsFor(save(), NOON + 16 * 60_000), ['stuck']);

@@ -158,9 +158,9 @@ describe('translations', () => {
   it('finds no Portuguese text left outside the translation system', () => {
     const portuguese =
       /[ãõç]|\b(não|você|para|clique|abrir|fechar|jogos?|perfis|perfil|erro|aviso|lembretes?|canal|canais|navegador|inválid[oa]|falha|nenhum[a]?|aguardando|parado|faltam|todos|janela)\b/i;
-    // valoridle-data and valoridle-export: names of a game that only exists in Portuguese, and the text about it.
+    // valoridle-data, valoridle-rules-data and valoridle-export: names of a game that only exists in Portuguese, and the text about it.
     const skippedFiles =
-      /(i18n|messages|messages-data|catalog|catalog-view|defaults|control-bridge|valoridle-data|valoridle-export)\.ts$/;
+      /(i18n|messages|messages-data|catalog|catalog-view|defaults|control-bridge|valoridle-data|valoridle-rules-data|valoridle-export)\.ts$/;
     const allowed = new Set(['Extensão Chrome']);
     const leftovers: string[] = [];
     for (const file of sourceFiles('main', 'shared', 'renderer', 'config', 'preload')) {

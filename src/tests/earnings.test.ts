@@ -24,6 +24,22 @@ describe('stream earnings', () => {
     assert.equal(liveActivity(log).since, localDay(NOW));
   });
 
+  it('sends today channel by channel and the days before only per platform, with the same totals', () => {
+    const log: LiveLog = {};
+    addLiveGain(log, 'points', 'kick:axt', 30, NOW - DAY);
+    addLiveGain(log, 'points', 'kick:rodil', 20, NOW - DAY);
+    addLiveGain(log, 'points', 'twitch:rodil', 5, NOW - DAY);
+    addLiveGain(log, 'points', 'kick:axt', 7, NOW);
+    const sent = liveActivity(log, NOW);
+    assert.deepEqual(sent.days[localDay(NOW - DAY)].points, { 'kick:': 50, 'twitch:': 5 });
+    assert.deepEqual(sent.days[localDay(NOW)].points, { 'kick:axt': 7 });
+    assert.deepEqual(sent.channels, { 'kick:axt': 37, 'kick:rodil': 20, 'twitch:rodil': 5 });
+    assert.deepEqual(log[localDay(NOW - DAY)].points, { 'kick:axt': 30, 'kick:rodil': 20, 'twitch:rodil': 5 });
+    addLiveGain(log, 'points', 'kick:axt', 3, NOW);
+    assert.equal(liveActivity(log, NOW).channels['kick:axt'], 40);
+    assert.deepEqual(liveActivity(log, NOW + DAY).days[localDay(NOW)].points, { 'kick:': 10 });
+  });
+
   it('keeps 90 days and drops anything malformed from the file', () => {
     const log: LiveLog = {};
     for (let i = 0; i < LIVE_LOG_DAYS_KEPT + 5; i++) addLiveGain(log, 'watchedMs', 'twitch:a1', 1000, NOW + i * DAY);

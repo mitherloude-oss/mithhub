@@ -1,0 +1,271 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { applyRefineAndFarm, createExclusive, ValorActions } from '../main/valor-actions';
+import { fusePlan, fusePool, heroTotalXp, levelWith, parseValorSave, refineCost, transferPlans, valorKeepIds, xpToNext } from '../shared/valoridle-actions';
+import { bossPower, farmStageOf } from '../shared/valoridle-farm';
+import { VALOR_RULES } from '../shared/valoridle-rules-data';
+import { filterValorSetup, valorActions, type ValorAction, type ValorSetup } from '../shared/valoridle-swaps';
+
+type Item = { id: number; s: string; r: number; nm: string; eq: number; lk?: boolean; pn?: number; nw?: boolean; rf?: number; rfF?: number; st?: Record<string, number> };
+type Hero = { id: number; a: number; r: number; lv: number; xp: number; txp: number; ab: number[]; eq: Record<string, number>; pt?: string; lk?: boolean };
+interface World { heroes: Hero[]; items: Item[]; party: number[]; gold: number; frag: number; cons: Record<string, number>; vipEnd: number; pets: Record<string, object>; presets: unknown[]; fgLog?: object[] }
+
+const item = (id: number, r: number, extra: Partial<Item> = {}): Item => ({ id, s: 'arma', r, nm: 'Arco e Flecha', eq: 0, ...extra });
+const hero = (id: number, lv: number, extra: Partial<Hero> = {}): Hero => ({ id, a: id % 14, r: 2, lv, xp: 0, txp: 0, ab: [0, 1], eq: {}, ...extra });
+const world = (extra: Partial<World> = {}): World => ({ heroes: [hero(1, 50, { eq: { arma: 101 }, pt: 'p1' }), hero(2, 40, { eq: { arma: 102 } }), hero(3, 1)], items: [item(101, 4, { eq: 1 }), item(102, 4, { eq: 2 }), item(103, 4)], party: [1, 2], gold: 1e6, frag: 500, cons: { xp20: 1, xp80: 1 }, vipEnd: 0, pets: { p1: {}, p2: {} }, presets: [], ...extra });
+const text = (save: World): string => JSON.stringify(save);
+const parsed = (save: World) => parseValorSave(text(save))!;
+
+/** The Forge and the transfer of the game, as its code does them, for a save kept here. */
+function game(saves: Record<string, World>, options: { fail?: boolean; mute?: boolean; delay?: number; wanted?: number[]; drop?: Item } = {}) {
+  const log: string[] = [];
+  const picks: Record<string, { sel: number; r: number; pick: number[] }> = {};
+  let clock = 0;
+  let next = 1000;
+  let needs: 'human' | 'login' | null = null;
+  const press = async (id: string, action: ValorAction): Promise<void> => {
+    const save = saves[id];
+    const ui = (picks[id] ??= { sel: 0, r: 0, pick: [] });
+    log.push(`${id}:${action.act}`);
+    await new Promise((resolve) => setTimeout(resolve, options.delay ?? 0));
+    if (options.mute) return;
+    if (action.act === 'fgGo') ui.sel = Number(action.id);
+    if (action.act === 'fgRefine') {
+      const it = save.items.find((one) => one.id === ui.sel)!;
+      const level = it.rf ?? 0;
+      save.frag -= VALOR_RULES.refine.fragments[level];
+      save.gold -= VALOR_RULES.refine.rarityGold[it.r] * VALOR_RULES.refine.gold[level];
+      it.rfF = (it.rfF ?? 0) + VALOR_RULES.refine.fragments[level];
+      it.rf = options.fail && level >= 3 ? level - 1 : level + 1;
+    }
+    if (action.act === 'fgR') Object.assign(ui, { r: Number(action.v), pick: [] });
+    if (action.act === 'fgPick') ui.pick.push(Number(action.id));
+    if (action.act === 'fgFuse') {
+      save.items = [...save.items.filter((one) => !ui.pick.includes(one.id)), item(next++, ui.r + 1)];
+      ui.pick = [];
+      if (options.drop) save.items.push(options.drop);
+      delete options.drop;
+    }
+    if (action.act === 'fgFuseAll') {
+      const pool = save.items.filter((one) => one.r === ui.r && !one.lk && !one.eq && !one.rf && one.nm !== 'Presa da Hidra');
+      for (let i = 0; i + 4 <= pool.length; i += 4) {
+        const made = item(next++, ui.r + (i % 8 === 0 ? 1 : 0));
+        save.items = [...save.items.filter((one) => !pool.slice(i, i + 4).includes(one)), made];
+        save.fgLog = [{ k: 'fu', kind: 'item', r: ui.r, to: made.r, up: made.r - ui.r, id: made.id }, ...(save.fgLog ?? [])];
+      }
+    }
+    if (action.act === 'xferDo') {
+      const from = save.heroes.find((one) => one.id === action.src)!;
+      const to = save.heroes.find((one) => one.id === action.id)!;
+      const amount = Math.floor(heroTotalXp({ ...from }) * VALOR_RULES.transfer[String(action.k)]);
+      save.heroes = save.heroes.filter((one) => one !== from);
+      save.cons[String(action.k)] -= 1;
+      to.lv = levelWith({ ...to }, amount);
+      to.txp += amount;
+    }
+  };
+  const actions = new ValorActions({
+    read: async (id) => (saves[id] ? text(saves[id]) : null),
+    press,
+    inspect: async () => ({ tab: 'itens', fight: '', needs, inputAt: 0 }),
+    runExclusive: createExclusive(),
+    keep: () => [205],
+    keepHeroes: () => options.wanted ?? [],
+    onChange: () => undefined,
+    now: () => clock,
+    wait: async (ms) => { clock += ms; await new Promise((resolve) => setImmediate(resolve)); },
+  });
+  return { actions, log, ask: (what: typeof needs) => { needs = what; } };
+}
+
+describe('part of the analysis', () => {
+  const setup: ValorSetup = { party: [1, 3], heroes: { 1: { ab: [2, 3], eq: { arma: 103 }, pt: 'p2' }, 3: { ab: [4, 1], eq: { arma: 101 } } } };
+  const acts = (part: Parameters<typeof filterValorSetup>[2]) => (valorActions(text(world()), filterValorSetup(text(world()), setup, part)!) ?? []).map((one) => `${one.act}:${one.id}:${one.h ?? one.slot ?? one.i}`);
+
+  it('puts on only what was chosen', () => {
+    assert.equal(acts('all').length, 8);
+    assert.deepEqual(acts('items'), ['equipTo:103:1', 'ptEq:p2:1']);
+    assert.deepEqual(acts('skills'), ['abilSet:1:2', 'abilSet:1:3']);
+    assert.deepEqual(acts('refine'), []);
+    assert.ok(!acts('gear').some((one) => one.startsWith('abilSet:1')));
+    assert.ok(acts('gear').includes('partySwap:3:1') && acts('gear').includes('equipTo:103:1'));
+  });
+
+  it('gives who enters the pieces of who leaves when only heroes change', () => {
+    assert.deepEqual(acts('heroes'), ['partySwap:3:1', 'equipTo:102:3', 'abilSet:3:4', 'abilSet:3:1']);
+  });
+});
+
+describe('refine', () => {
+  it('costs what the Forge charges', () => {
+    const sure = refineCost(4, 0, 3);
+    assert.deepEqual([sure.fragments, sure.gold, sure.noFail, sure.maxFragments], [60, 6000 * 7, 1, 60]);
+    const risky = refineCost(4, 3, 5);
+    assert.ok(risky.fragments === 90 && risky.likelyFragments > 90 && risky.maxFragments > risky.likelyFragments);
+    assert.ok(Math.abs(risky.noFail - 0.8 * 0.65) < 1e-9);
+  });
+
+  it('stops at the level asked and goes back to the tab', async () => {
+    const save = world();
+    const { actions, log } = game({ a: save });
+    await actions.refine('a', [{ itemId: 101, to: 2 }], { fragments: 30, gold: 18_000 });
+    assert.equal(save.items[0].rf, 2);
+    assert.deepEqual([actions.snapshot.a.status, save.frag, log.at(-1)], ['done', 470, 'a:tab']);
+  });
+
+  it('never spends past the confirmed cost, and gives up after three clicks without an answer', async () => {
+    const save = world({ frag: 100_000, gold: 1e9 });
+    save.items[0].rf = 3;
+    const failing = game({ a: save }, { fail: true });
+    await failing.actions.refine('a', [{ itemId: 101, to: 5 }], { fragments: 200, gold: 1e9 });
+    assert.equal(failing.actions.snapshot.a.status, 'stopped');
+    assert.ok(100_000 - save.frag <= 200);
+    const mute = game({ a: world() }, { mute: true });
+    await mute.actions.refine('a', [{ itemId: 101, to: 2 }], { fragments: 30, gold: 18_000 });
+    assert.equal(mute.log.filter((one) => one.endsWith('fgRefine')).length, 3);
+    assert.equal(mute.actions.snapshot.a.status, 'stopped');
+  });
+
+  it('stops when something is missing or the game wants a person', async () => {
+    const poor = game({ a: world({ frag: 15 }) });
+    await poor.actions.refine('a', [{ itemId: 101, to: 2 }], { fragments: 30, gold: 18_000 });
+    assert.match(poor.actions.snapshot.a.error ?? '', /fragmentos/);
+    const human = game({ a: world() });
+    human.ask('human');
+    await human.actions.refine('a', [{ itemId: 101, to: 2 }], { fragments: 30, gold: 18_000 });
+    assert.deepEqual([human.log, human.actions.snapshot.a.status], [[], 'stopped']);
+  });
+});
+
+describe('combine', () => {
+  const ALL = Array.from({ length: 2000 }, (_, id) => id);
+  const bag = (): World => world({ items: [item(101, 4, { eq: 1 }), ...Array.from({ length: 12 }, (_, i) => item(201 + i, 0)), item(301, 0, { lk: true }), item(302, 0, { pn: 1 }), item(303, 0, { rf: 1 }), item(304, 0, { nm: 'Presa da Hidra' }), item(401, 2)], presets: [{ eq: { 1: { arma: 206 } } }] });
+
+  it('leaves out what is worn, locked, pinned, refined, of another team or wanted', () => {
+    assert.deepEqual(fusePool(parsed(bag()), 0, new Set([205])).map((one) => one.id), [201, 202, 203, 204, 207, 208, 209, 210, 211, 212]);
+    const plan = fusePlan(parsed(bag()), 3, new Set([205]));
+    assert.deepEqual([plan.rows.map((row) => row.have), plan.kept], [[10, 0, 1], 1]);
+    assert.ok(plan.fusions >= 2 && plan.results.length === 4);
+  });
+
+  it('runs four accounts at once, each with its own state', async () => {
+    const saves = { a: bag(), b: bag(), c: bag(), d: { ...bag(), items: [] } };
+    const { actions, log } = game(saves, { delay: 1 });
+    await Promise.all(Object.keys(saves).map((id) => actions.fuse(id, 3, ALL)));
+    assert.deepEqual(Object.values(actions.snapshot).map((job) => job.status), ['done', 'done', 'done', 'stopped']);
+    for (const id of ['a', 'b', 'c'] as const) {
+      const left = saves[id].items.map((one) => one.id);
+      assert.ok([101, 205, 206, 301, 302, 303, 304].every((one) => left.includes(one)));
+      assert.equal(fusePool(parsed(saves[id]), 0, new Set([205])).length, 2);
+    }
+    const starts = ['a', 'b', 'c'].map((id) => log.indexOf(`${id}:fgFuse`));
+    const ends = ['a', 'b', 'c'].map((id) => log.lastIndexOf(`${id}:fgFuse`));
+    assert.ok(Math.max(...starts) < Math.min(...ends));
+  });
+
+  it('consumes only what was in the confirmation, even when the same kind drops meanwhile', async () => {
+    const save = bag();
+    const shown = fusePlan(parsed(save), 1, new Set([205])).items;
+    assert.deepEqual([shown.length, shown[0].name, shown[0].rarity], [10, 'Arco do Andarilho', 0]);
+    const { actions } = game({ a: save }, { drop: item(900, 0) });
+    await actions.fuse('a', 1, [201, 202, 203, 204, 101, 301]);
+    assert.equal(actions.snapshot.a.status, 'done');
+    assert.deepEqual(save.items.filter((one) => one.id < 1000).map((one) => one.id), [101, 205, 206, 207, 208, 209, 210, 211, 212, 301, 302, 303, 304, 401, 900]);
+  });
+
+  it('uses "Combinar todos" of the game with VIP, and never when it would take a wanted item', async () => {
+    const free = (): World => world({ vipEnd: 9e15, items: [item(101, 4, { eq: 1 }), ...Array.from({ length: 40 }, (_, i) => item(301 + i, 0)), item(401, 3)] });
+    const wanted = free();
+    wanted.items.push(item(205, 0));
+    const { actions, log } = game({ a: free(), b: wanted });
+    await Promise.all(['a', 'b'].map((id) => actions.fuse(id, 3, ALL)));
+    const count = (act: string): number => log.filter((line) => line === act).length;
+    assert.deepEqual([actions.snapshot.a.status, actions.snapshot.b.status], ['done', 'done']);
+    assert.ok(count('a:fgFuseAll') >= 3 && count('a:fgFuse') <= 3, log.filter((line) => line.startsWith('a')).join());
+    assert.equal(log.slice(0, log.indexOf('b:fgFuse')).filter((line) => line === 'b:fgFuseAll').length, 0);
+    assert.ok(wanted.items.some((one) => one.id === 205));
+  });
+
+  it('holds only the account that is busy', async () => {
+    const { actions } = game({ a: bag(), b: bag() }, { delay: 2 });
+    const first = actions.fuse('a', 3, ALL);
+    await assert.rejects(actions.refine('a', [{ itemId: 101, to: 1 }], { fragments: 10, gold: 6000 }));
+    await actions.refine('b', [{ itemId: 101, to: 1 }], { fragments: 10, gold: 6000 });
+    assert.equal(actions.snapshot.b.status, 'done');
+    await first;
+  });
+});
+
+describe('experience transfer', () => {
+  it('uses the best consumable and predicts the level', () => {
+    const save = world({ party: [2, 3] });
+    save.heroes[0].eq = {};
+    const [plan] = transferPlans(parsed(save), [{ fromHeroId: 1, toHeroId: 3 }]);
+    const total = Array.from({ length: 49 }, (_, i) => xpToNext(i + 1, 2)).reduce((a, b) => a + b, 0);
+    assert.deepEqual([plan.kind, plan.blocked, plan.experience], ['xp80', null, Math.floor(total * 0.8)]);
+    assert.ok(plan.levelAfter > 40 && plan.levelAfter < 50);
+  });
+
+  it('never consumes a hero in a team, locked, with items or chosen by the analysis', async () => {
+    const pair = { fromHeroId: 1, toHeroId: 3 };
+    const reason = (save: World, wanted: number[] = []) => transferPlans(parsed(save), [pair], new Set(wanted))[0].blocked;
+    assert.equal(reason(world()), 'in-use');
+    assert.equal(reason(world({ party: [2, 3] })), 'equipped');
+    const free = world({ party: [2, 3] });
+    free.heroes[0].eq = {};
+    assert.deepEqual([reason(free), reason(free, [1])], [null, 'wanted']);
+    const { actions, log } = game({ a: free }, { wanted: [1] });
+    await actions.transfer('a', { ...pair, fromLabel: transferPlans(parsed(free), [pair])[0].fromLabel });
+    assert.deepEqual([actions.snapshot.a.status, log.includes('a:xferDo'), free.heroes.length], ['stopped', false, 3]);
+    free.heroes[0].lk = true;
+    assert.equal(reason(free), 'locked');
+  });
+
+  it('consumes only the hero that was confirmed', async () => {
+    const save = world({ party: [2, 3] });
+    save.heroes[0].eq = {};
+    const { actions, log } = game({ a: save });
+    const { fromLabel, levelAfter } = transferPlans(parsed(save), [{ fromHeroId: 1, toHeroId: 3 }])[0];
+    await actions.transfer('a', { fromHeroId: 1, toHeroId: 3, fromLabel: 'Outro Comum Nv 9' });
+    assert.deepEqual([actions.snapshot.a.status, log.includes('a:xferDo')], ['stopped', false]);
+    await actions.transfer('a', { fromHeroId: 1, toHeroId: 3, fromLabel });
+    assert.deepEqual([actions.snapshot.a.status, save.heroes.map((one) => one.id), save.heroes[1].lv], ['done', [2, 3], levelAfter]);
+  });
+});
+
+describe('apply, refine and farm', () => {
+  const save = (extra: object): string => JSON.stringify({ party: [1], heroes: [{ id: 1, lv: 40 }], items: [], prog: { max: 60, cur: 59, auto: false }, rend: { 59: { t: 100, w: 2, l: 0, p: bossPower(59), at: 5 } }, ...extra });
+  const run = async (options: { status?: string; refine?: string | null; saves?: string[] }) => {
+    const log: string[] = [];
+    const saves = options.saves ?? [save({})];
+    const error = await applyRefineAndFarm({
+      apply: async () => (log.push('apply'), { status: options.status ?? 'done', error: null }),
+      refine: async () => (log.push('refine'), options.refine ?? null),
+      read: async () => (saves.length > 1 ? saves.shift()! : saves[0]),
+      goTo: async (stage) => void log.push(`go ${stage}`),
+      wait: async () => undefined,
+    }).then(() => null, (reason: Error) => reason.message);
+    return { log, error };
+  };
+
+  it('starts each step only after the one before was confirmed', async () => {
+    assert.deepEqual((await run({ status: 'partial' })).log, ['apply']);
+    const poor = await run({ refine: 'Faltam fragmentos' });
+    assert.deepEqual(poor.log, ['apply', 'refine']);
+    assert.match(poor.error ?? '', /Faltam fragmentos/);
+    assert.deepEqual((await run({})).log, ['apply', 'refine', 'go 59']);
+  });
+
+  it('changes boss after the first fight when the stronger team loses the chest', async () => {
+    const weak = (at: number, power: number): string => save({ prog: { max: 80, cur: 59, auto: false }, rend: { 59: { t: 100, w: 2, l: 0, p: power, at } } });
+    const first = farmStageOf(weak(5, bossPower(59) * 1.9));
+    const strong = save({ prog: { max: 80, cur: first, auto: false }, rend: { [String(first)]: { t: 100, w: 3, l: 0, p: bossPower(79) * 1.9, at: 9 } } });
+    const { log } = await run({ saves: [weak(5, bossPower(59) * 1.9), weak(5, bossPower(59) * 1.9), strong] });
+    assert.deepEqual(log, ['apply', 'refine', `go ${first}`, 'go 79']);
+    assert.notEqual(first, 79);
+  });
+});
+
+it('keeps what the analysis puts on and refines', () => {
+  assert.deepEqual(valorKeepIds({ party: [1], heroes: { 1: { eq: { arma: 5 } } } }, [{ itemId: 7 }]), [5, 7]);
+});

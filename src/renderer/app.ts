@@ -306,6 +306,7 @@ class IdleViewerController {
   private gameTabsSignature = '';
   private readonly btnHomeTab = getRequiredElement<HTMLElement>('btn-home-tab');
   private readonly btnProfileTab = getRequiredElement<HTMLElement>('btn-profile-tab');
+  private readonly toggleReloadHeavy = getRequiredElement<HTMLInputElement>('toggle-reload-heavy');
   private readonly toggleHubAlerts = getRequiredElement<HTMLInputElement>('toggle-hub-alerts');
   /** Captured before anything renders, while the document still holds its Portuguese source. */
   private readonly staticTexts = new StaticTexts(document.body);
@@ -1595,6 +1596,7 @@ class IdleViewerController {
         }),
       );
     });
+    this.toggleReloadHeavy.addEventListener('change', () => this.runAction(this.api.setReloadHeavy(this.toggleReloadHeavy.checked)));
     this.toggleHubAlerts.addEventListener('change', () => {
       const enabled = this.toggleHubAlerts.checked;
       this.runAction(
@@ -2285,6 +2287,7 @@ class IdleViewerController {
     this.toggleMinimizeTray.checked = nextState.config.minimizeToTray !== false;
     this.toggleLaunchLogin.checked = nextState.config.launchAtLogin === true;
     this.toggleAutoRecover.checked = nextState.config.autoRecoverCrashedTabs !== false;
+    this.toggleReloadHeavy.checked = nextState.config.reloadHeavy === true;
     this.toggleHubAlerts.checked = nextState.config.hubAlerts !== false;
     this.selectControlBridge.value = nextState.config.controlBridge ?? 'off';
     const showSettingsModal =
@@ -3127,6 +3130,7 @@ class IdleViewerController {
         ...state,
         pokeIdleSummary: null,
         valorIdle: null,
+        valorActions: null,
         history: null,
         attention: null,
         happenings: null,

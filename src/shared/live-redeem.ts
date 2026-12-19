@@ -1,3 +1,4 @@
+import { localDay } from './history';
 import type { LivePlatform } from './lives';
 
 /** PokeIdle's one-hour bonuses sold for channel points. Longer ones cost the same per hour. */
@@ -15,15 +16,28 @@ export const LIVE_BONUS_RULES: Record<LiveBonus, { title: string; maxCost: numbe
   shiny: { title: '^(b[oô]nus (de )?)?\\+15% shiny boost( pokeidle)?$', maxCost: 1000 },
 };
 
+/** What PokeIdle charges today in its partners' channels: with this balance it is worth trying. */
+export const LIVE_BONUS_COSTS: Record<LivePlatform, Record<LiveBonus, number>> = {
+  twitch: { xp: 300, capture: 500, shiny: 1000 },
+  kick: { xp: 200, capture: 500, shiny: 1000 },
+};
+
+/** Bonuses one account buys in each platform. */
+export type LiveRedeemChoice = Record<LivePlatform, LiveBonus[]>;
+
 export interface LiveRedemption {
   at: number;
   account: string;
   channelId: string;
   bonus: LiveBonus;
   cost: number;
+  /** The channel's name; purchases of older versions have none. */
+  name?: string;
 }
 
-export const REDEMPTIONS_KEPT = 200;
+export const REDEMPTIONS_KEPT = 500;
+/** The screen gets today's, and at least this many. */
+const REDEMPTIONS_SHOWN = 20;
 
 export const isLiveBonus = (value: unknown): value is LiveBonus => LIVE_BONUSES.includes(value as LiveBonus);
 
@@ -32,16 +46,29 @@ export function cleanBonuses(value: unknown): LiveBonus[] {
   return Array.isArray(value) ? LIVE_BONUSES.filter((bonus) => value.includes(bonus)) : [];
 }
 
+/** Older versions kept one list for both platforms: it becomes the choice of each. Null when nothing is chosen. */
+export function cleanRedeemChoice(value: unknown): LiveRedeemChoice | null {
+  const of = (platform: LivePlatform): LiveBonus[] => cleanBonuses(Array.isArray(value) ? value : (value as Partial<LiveRedeemChoice> | null)?.[platform]);
+  const choice = { twitch: of('twitch'), kick: of('kick') };
+  return choice.twitch.length + choice.kick.length > 0 ? choice : null;
+}
+
+/** Newest first: all of today, and never fewer than the last ones. */
+export function shownRedemptions(all: readonly LiveRedemption[], now: number): LiveRedemption[] {
+  const today = localDay(now);
+  return all.filter((one, i) => i >= all.length - REDEMPTIONS_SHOWN || localDay(one.at) === today).reverse();
+}
+
 /**
  * The chosen bonuses take turns in each channel, so a cheap one never eats the points of a dear one.
- * Null while the channel has not enough for the one whose turn it is.
+ * Answers whose turn it is and its price there; null when nothing is chosen.
  */
-export function nextRedemption(chosen: readonly LiveBonus[], history: readonly LiveRedemption[], account: string, channelId: string, balance: number | null): LiveBonus | null {
-  if (chosen.length === 0 || balance === null) return null;
+export function redemptionTurn(chosen: readonly LiveBonus[], history: readonly LiveRedemption[], account: string, channelId: string): { bonus: LiveBonus; cost: number } | null {
+  if (chosen.length === 0) return null;
   const last = history.filter((one) => one.account === account && one.channelId === channelId).at(-1)?.bonus;
   const after = LIVE_BONUSES.indexOf(last ?? 'shiny');
-  const turn = LIVE_BONUSES.map((_, i) => LIVE_BONUSES[(after + 1 + i) % LIVE_BONUSES.length]).find((bonus) => chosen.includes(bonus))!;
-  return balance >= LIVE_BONUS_RULES[turn].maxCost ? turn : null;
+  const bonus = LIVE_BONUSES.map((_, i) => LIVE_BONUSES[(after + 1 + i) % LIVE_BONUSES.length]).find((one) => chosen.includes(one))!;
+  return { bonus, cost: LIVE_BONUS_COSTS[channelId.startsWith('kick:') ? 'kick' : 'twitch'][bonus] };
 }
 
 export function normalizeRedemptions(value: unknown, accounts: ReadonlySet<string>): LiveRedemption[] {
@@ -51,7 +78,7 @@ export function normalizeRedemptions(value: unknown, accounts: ReadonlySet<strin
       const { at, account, channelId, bonus, cost } = (one ?? {}) as Partial<LiveRedemption>;
       return Number.isFinite(at) && accounts.has(account ?? '') && /^(twitch|kick):[\w-]{1,64}$/.test(channelId ?? '') && isLiveBonus(bonus) && Number.isInteger(cost);
     })
-    .map(({ at, account, channelId, bonus, cost }) => ({ at, account, channelId, bonus, cost }))
+    .map(({ at, account, channelId, bonus, cost, name }) => ({ at, account, channelId, bonus, cost, ...(typeof name === 'string' && name.trim() ? { name: name.trim().slice(0, 64) } : {}) }))
     .slice(-REDEMPTIONS_KEPT);
 }
 
@@ -87,8 +114,13 @@ export async function redeemInPage(platform: LivePlatform, title: string, maxCos
   const panel = (): Element | null => document.querySelector(twitch ? '[role="dialog"][aria-labelledby="channel-points-reward-center-header"]' : '#rewards-panel');
   const opener = (): HTMLElement | null =>
     document.querySelector<HTMLElement>(twitch ? '[data-test-selector="community-points-summary"] button, .community-points-summary button' : '[data-testid="channel-points-button"]');
+  /** On a wide page Kick keeps the closed panel in place, folded and inert. */
+  const isOpen = (): boolean => panel() !== null && (twitch || panel()!.querySelector('[inert]') === null);
+  /** Kick's buttons beside the panel's title: "back" comes first and "close" last. */
+  const heading = (): HTMLElement[] => [...(panel()?.querySelector('h3, h4')?.parentElement?.querySelectorAll('button') ?? [])];
   const done = (answer: RedeemAnswer): RedeemAnswer => {
-    if (panel()) opener()?.click();
+    // Kick's own "close" also goes back to the list, for the next time.
+    if (isOpen()) ((twitch ? null : heading().at(-1)) ?? opener())?.click();
     return answer;
   };
   const items = (): HTMLElement[] =>
@@ -96,12 +128,15 @@ export async function redeemInPage(platform: LivePlatform, title: string, maxCos
       ? [...(panel()?.querySelectorAll('[class*="rewardListItem--"]') ?? [])].filter((item) => named(item.querySelector('p[title]')?.getAttribute('title'))).flatMap((item) => item.querySelector('button') ?? [])
       : [...(panel()?.querySelectorAll('button') ?? [])].filter((item) => [...item.querySelectorAll('*')].some((part) => part.childElementCount === 0 && named(part.textContent)));
 
-  if (!panel()) {
-    const button = opener();
+  if (!isOpen()) {
+    // Kick swaps the button for a loading one while it asks for the balance.
+    const button = await until(opener, 5000);
     if (!button) return 'no-panel';
     button.click();
   }
-  if (!(await until(panel, 5000))) return 'no-panel';
+  if (!(await until(isOpen, 5000))) return 'no-panel';
+  // Left on a reward by someone: back to the list.
+  if (!twitch && panel()?.querySelector('form')) heading()[0]?.click();
   const item = await until(() => {
     const [first] = items();
     if (first) return first;
@@ -129,6 +164,6 @@ export async function redeemInPage(platform: LivePlatform, title: string, maxCos
   if (twitch && props.find((one) => typeof one.cost === 'number' && typeof one.onClick === 'function')?.cost !== cost) return done('price');
   if (button.disabled || offer.is_paused === true || offer.is_user_input_required === true || offer.isUserInputRequired === true) return done('unavailable');
   button.click();
-  await until(() => !panel(), 5000);
+  await until(() => !isOpen(), 5000);
   return done('clicked');
 }

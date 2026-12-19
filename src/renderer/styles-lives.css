@@ -112,8 +112,18 @@ details.lv-auto > summary {
 }
 
 .lv-account-bonus {
+  display: flex;
+  flex-direction: column;
   grid-column: 1 / -1;
-  flex-wrap: wrap;
+  gap: 8px;
+  padding-bottom: 6px;
+}
+
+.lv-redeem {
+  display: grid;
+  grid-template-columns: 130px max-content minmax(160px, 1fr);
+  align-items: center;
+  gap: 4px 12px;
 }
 
 .lv-chip {
@@ -535,8 +545,31 @@ details.lv-auto > summary {
   font-variant-numeric: tabular-nums;
 }
 
-.lv-day span {
+.lv-day span,
+.lv-redeemed-row span {
   color: var(--text-muted);
+}
+
+.lv-redeemed {
+  max-height: 340px;
+  overflow-y: auto;
+}
+
+.lv-redeemed-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 14px;
+  padding: 8px 4px 8px 0;
+  border-top: 1px solid var(--border);
+  font-variant-numeric: tabular-nums;
+}
+
+.lv-redeemed-row span:nth-child(even) {
+  text-align: right;
+}
+
+.lv-redeemed-place {
+  overflow-wrap: anywhere;
 }
 
 @container (max-width: 940px) {
@@ -555,6 +588,10 @@ details.lv-auto > summary {
 }
 
 @container (max-width: 640px) {
+  .lv-redeem {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .lv-row {
     grid-template-columns: 40px minmax(0, 1fr) auto;
   }

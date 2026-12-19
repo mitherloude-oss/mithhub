@@ -1,12 +1,12 @@
 import type { IdleViewerApi } from '../shared/ipc.js';
 import type { LiveDay } from '../shared/live-log.js';
-import type { LiveBonus } from '../shared/live-redeem.js';
+import type { LiveBonus, LiveRedeemChoice } from '../shared/live-redeem.js';
 import type { LiveAccountState, LiveChannel, LiveLayoutMode, LivePanelRuntimeState, LivePlatform, LivesSnapshot } from '../shared/lives.js';
 import type { GameConfig, ViewerStateSnapshot } from '../shared/types.js';
 import { button, formatCompactNumber, h, type Tone } from './eco-views.js';
 import { lastDays } from './home-math.js';
 import { icon, type IconName } from './icons.js';
-import { LiveActivityPanel, num, setText } from './live-activity.js';
+import { bonusName, LiveActivityPanel, num, platformName, redemptionPlace, redemptionTime, setText } from './live-activity.js';
 import { L } from './messages.js';
 
 /** Same values as LIVE_CHECK_CHOICES and LIVE_STREAM_LIMIT_CHOICES in shared (the renderer imports only types from there). */
@@ -23,18 +23,12 @@ const LIVES_AT_ONCE = 48;
 const GB_PER_LIVE = 0.45;
 /** Past this, the note about the memory turns into a warning. */
 const HEAVY_GB = 6;
-/** Same bonuses and prices as LIVE_BONUS_RULES in shared. */
-const BONUSES: ReadonlyArray<{ id: LiveBonus; cost: number }> = [
-  { id: 'xp', cost: 300 },
-  { id: 'capture', cost: 500 },
-  { id: 'shiny', cost: 1000 },
-];
+/** Same bonuses and prices as LIVE_BONUS_COSTS in shared. */
+const BONUS_COSTS: Record<LivePlatform, ReadonlyArray<[LiveBonus, number]>> = {
+  twitch: [['xp', 300], ['capture', 500], ['shiny', 1000]],
+  kick: [['xp', 200], ['capture', 500], ['shiny', 1000]],
+};
 
-function bonusName(bonus: LiveBonus): string {
-  return { xp: L`+15% XP`, capture: L`+15% Captura`, shiny: L`+15% Shiny` }[bonus];
-}
-
-const platformName = (platform: LivePlatform): string => (platform === 'twitch' ? 'Twitch' : 'Kick');
 const lang = (): string => document.documentElement.lang || 'pt-BR';
 const clock = (at: number): string => new Date(at).toLocaleTimeString(lang(), { hour: '2-digit', minute: '2-digit' });
 
@@ -278,9 +272,10 @@ class AccountRow {
   private readonly count = document.createElement('select');
   private readonly open = h('span', 'lv-note');
   private readonly logins: Record<LivePlatform, HTMLButtonElement>;
-  private readonly bonuses: HTMLButtonElement[];
-  private readonly bonusNote = h('span', 'lv-note');
-  private redeem: LiveBonus[] = [];
+  private readonly bonuses: Record<LivePlatform, HTMLButtonElement[]>;
+  private readonly bonusNotes: Record<LivePlatform, HTMLElement> = { twitch: h('span', 'lv-note'), kick: h('span', 'lv-note') };
+  private readonly last = h('span', 'lv-note lv-account-bonus');
+  private redeem: LiveRedeemChoice = { twitch: [], kick: [] };
   private main = false;
 
   constructor(
@@ -300,16 +295,29 @@ class AccountRow {
       const count = Number(this.count.value);
       run(this.main ? api.livesSetMaxOpenStreams(count) : api.livesSetAccount(this.id, count));
     });
-    this.bonuses = BONUSES.map(({ id: bonus, cost }) => {
-      const el = button(`${bonusName(bonus)} · ${num(cost)}`, 'lv-chip', () =>
-        run(api.livesSetRedeem(this.id, this.redeem.includes(bonus) ? this.redeem.filter((one) => one !== bonus) : [...this.redeem, bonus])),
-      );
-      el.title = L`1 hora de bônus no PokeIdle por ${num(cost)} pontos do canal`;
-      return el;
+    const chips = (platform: LivePlatform): HTMLButtonElement[] =>
+      BONUS_COSTS[platform].map(([bonus, cost]) => {
+        const el = button(`${bonusName(bonus)} · ${num(cost)}`, 'lv-chip', () => {
+          const chosen = this.redeem[platform];
+          run(api.livesSetRedeem(this.id, platform, chosen.includes(bonus) ? chosen.filter((one) => one !== bonus) : [...chosen, bonus]));
+        });
+        el.title = L`1 hora de bônus no PokeIdle por ${num(cost)} pontos do canal`;
+        return el;
+      });
+    this.bonuses = { twitch: chips('twitch'), kick: chips('kick') };
+    const lines = PLATFORMS.map((platform) => {
+      const line = h('div', 'lv-redeem', h('span', 'lv-note', L`Resgatar na ${platformName(platform)}`), h('div', 'lv-inline', ...this.bonuses[platform]), this.bonusNotes[platform]);
+      line.setAttribute('role', 'group');
+      line.setAttribute('aria-label', L`Resgatar na ${platformName(platform)}`);
+      return line;
     });
-    const bonuses = h('div', 'lv-inline', h('span', 'lv-note', L`Resgatar:`), ...this.bonuses, this.bonusNote);
-    bonuses.classList.add('lv-account-bonus');
-    this.root.append(h('div', 'lv-account-who', this.name, this.games), this.count, h('div', 'lv-inline', this.logins.twitch, this.logins.kick), this.open, bonuses);
+    this.root.append(
+      h('div', 'lv-account-who', this.name, this.games),
+      this.count,
+      h('div', 'lv-inline', this.logins.twitch, this.logins.kick),
+      this.open,
+      h('div', 'lv-account-bonus', ...lines, this.last),
+    );
   }
 
   update(account: LiveAccountState, name: string, games: string, mainLimit: number): void {
@@ -330,14 +338,18 @@ class AccountRow {
     }
     this.redeem = account.redeem;
     const off = account.max === 0;
-    this.bonuses.forEach((el, i) => {
-      el.setAttribute('aria-pressed', String(account.redeem.includes(BONUSES[i].id)));
-      el.disabled = off;
-    });
+    for (const platform of PLATFORMS) {
+      this.bonuses[platform].forEach((el, i) => {
+        el.setAttribute('aria-pressed', String(account.redeem[platform].includes(BONUS_COSTS[platform][i][0])));
+        el.disabled = off;
+      });
+      const note = off ? null : account.redeemNotes[platform];
+      setText(this.bonusNotes[platform], note?.text ?? '');
+      this.bonusNotes[platform].classList.toggle('is-warn', note?.problem === true);
+    }
     const last = account.lastRedemption;
-    const at = last ? new Date(last.at).toLocaleString(lang(), { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
-    setText(this.bonusNote, off || account.redeem.length === 0 ? '' : account.redeemProblem ?? (last ? L`Último: ${bonusName(last.bonus)} em ${at}` : L`Assim que um canal tiver os pontos.`));
-    this.bonusNote.classList.toggle('is-warn', !off && account.redeem.length > 0 && account.redeemProblem !== null);
+    this.last.hidden = !last;
+    setText(this.last, last ? L`Último: ${bonusName(last.bonus)} em ${redemptionPlace(last)}, ${redemptionTime(last.at)}` : '');
     setText(this.open, account.max === 0 ? '' : account.open === 1 ? L`1 aberta` : L`${account.open} abertas`);
   }
 }
@@ -542,7 +554,7 @@ class LivesPage {
       h('p', 'lv-note', L`Cada conta usa o próprio login da Twitch e da Kick, e um canal nunca abre em duas contas ao mesmo tempo. Escolha quantas lives cada uma mantém abertas.`),
       this.accounts,
       this.accountsNote,
-      h('p', 'lv-note', L`Resgatar troca os pontos do canal por 1 hora de bônus no PokeIdle, e as horas somam. Com mais de um marcado, eles se revezam em cada canal. A Twitch ou a Kick precisa estar vinculada na sua ficha do jogo. O hub nunca usa Bits nem dinheiro.`),
+      h('p', 'lv-note', L`Resgatar troca os pontos do canal por 1 hora de bônus no PokeIdle, e as horas somam. Com mais de um marcado na mesma plataforma, eles se revezam em cada canal. A Twitch ou a Kick precisa estar vinculada na sua ficha do jogo. O hub nunca usa Bits nem dinheiro.`),
       h('p', 'lv-note', L`A Twitch pune audiência falsa. Usar mais de uma conta sua é por sua conta e risco.`),
     );
     return this.accountsBox;

@@ -25,8 +25,27 @@ export const READ_POINTS_JS = `(() => {
   }
   const kick = document.querySelector('[data-testid="channel-points-value"]');
   if (!kick) return null;
+  // The number on the screen is rounded ("1.2K"); the whole one is in its title.
+  const exact = kick.querySelector('[title]')?.getAttribute('title') ?? '';
+  if (/^\\d+$/.test(exact)) return exact;
   const flow = kick.querySelector('number-flow-react, number-flow');
   return (flow && flow.data && flow.data.valueAsString) || kick.textContent || null;
+})()`;
+
+/**
+ * Kick's page only asks for the balance when it opens or when someone comes back to the window, which never
+ * happens to a hidden stream. This makes the page ask again, with its own request.
+ */
+export const REFRESH_KICK_POINTS_JS = `(() => {
+  const start = document.querySelector('[data-testid="channel-points-button"], [data-testid="channel-points-error-button"]');
+  const key = start && Object.keys(start).find((name) => name.startsWith('__reactFiber$'));
+  for (let node = key ? start[key] : null, steps = 0; node && steps < 1000; node = node.return, steps += 1) {
+    const client = node.memoizedProps?.client;
+    if (typeof client?.refetchQueries !== 'function') continue;
+    void client.refetchQueries({ queryKey: ['ChannelPoints', 'points'] });
+    return true;
+  }
+  return false;
 })()`;
 
 /** Clicks Twitch's own "claim bonus" chest when it is there. Answers whether there was one. */

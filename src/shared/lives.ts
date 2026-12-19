@@ -1,5 +1,5 @@
 import type { LiveActivity } from './live-log';
-import type { LiveBonus, LiveRedemption } from './live-redeem';
+import type { LiveRedeemChoice, LiveRedemption } from './live-redeem';
 import type { LiveCheckMinutes, LiveCheckReport } from './live-rotation';
 
 export type ActiveSection = 'home' | 'profile' | 'games' | 'lives' | 'catalog';
@@ -64,7 +64,7 @@ export interface LivesConfig {
   /** Other accounts that also keep streams open, each with its own login: profile ID and how many (1 to 12). */
   livesByAccount?: Record<string, number>;
   /** PokeIdle bonuses each account buys by itself with its channel points; nothing unless chosen. */
-  redeemByAccount?: Record<string, LiveBonus[]>;
+  redeemByAccount?: Record<string, LiveRedeemChoice>;
   /** The last ones bought: whose turn is next, and what the screen shows. */
   redemptions?: LiveRedemption[];
   /** Per-profile game IDs selected for loading online lives (key = profileId or '__isolated__'; omitted = all supported games). */
@@ -132,11 +132,11 @@ export interface LiveAccountState {
   open: number;
   auth: Record<LivePlatform, LiveAuthStatus>;
   /** Bonuses it buys with channel points. */
-  redeem: LiveBonus[];
+  redeem: LiveRedeemChoice;
   /** The last one bought. */
   lastRedemption: LiveRedemption | null;
-  /** Why the last try bought nothing. */
-  redeemProblem: string | null;
+  /** What each platform is waiting for, or why it could not buy; null when nothing is chosen there. */
+  redeemNotes: Record<LivePlatform, { text: string; problem: boolean } | null>;
 }
 
 export interface LivePanelRuntimeState {
@@ -390,6 +390,8 @@ export function parseInterceptableLiveChannelUrl(
 
 export interface LivesSnapshot {
   activity: LiveActivity;
+  /** Newest first: all of today, and at least the last 20. */
+  redemptions: LiveRedemption[];
   autoClaimChests: boolean;
   checkMinutes: LiveCheckMinutes;
   openOnStart: boolean;

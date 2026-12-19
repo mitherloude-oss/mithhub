@@ -1,8 +1,29 @@
 /** The changes of an analysis as buttons of the game itself, in the order they are pressed. */
 export interface ValorAction {
-  act?: 'partySwap' | 'equipTo' | 'eqRemove' | 'abilSet' | 'ptEq' | 'closeModal' | 'goStage' | 'goFront';
+  act?:
+    | 'partySwap'
+    | 'equipTo'
+    | 'eqRemove'
+    | 'abilSet'
+    | 'ptEq'
+    | 'ptUneq'
+    | 'closeModal'
+    | 'goStage'
+    | 'goFront'
+    | 'tab'
+    | 'fgGo'
+    | 'fgRefine'
+    | 'fgTab'
+    | 'fgKind'
+    | 'fgR'
+    | 'fgPick'
+    | 'fgFill'
+    | 'fgFuse'
+    | 'fgFuseAll'
+    | 'fgAllSkip'
+    | 'xferDo';
   /** A switch instead of a button. */
-  chg?: 'auto';
+  chg?: 'auto' | 'fps60';
   [key: string]: string | number | undefined;
 }
 
@@ -70,6 +91,8 @@ export function valorActions(saveText: string, setup: ValorSetup, strict = false
   const party = ids(save.party);
   const actions: ValorAction[] = [];
   const wanted = Object.entries(setup.heroes);
+  const petsWanted = new Set(wanted.map(([, hero]) => hero.pt));
+  if (!strict && wanted.some(([, hero]) => hero.pt && !(hero.pt in pets))) return null;
   if (setup.party.some((id) => id && !heroes.has(id))) return null;
   if (wanted.some(([id, hero]) => (!heroes.has(Number(id)) && !strict) || Object.values(hero.eq ?? {}).some((item) => !items.has(item)))) return null;
   setup.party.forEach((id, slot) => {
@@ -83,8 +106,58 @@ export function valorActions(saveText: string, setup: ValorSetup, strict = false
     const [first, second] = hero.ab ?? [];
     if (hero.ab?.length === 2 && first !== second && (now.ab[0] !== first || now.ab[1] !== second)) actions.push({ act: 'abilSet', id: Number(id), i: first, s: 0 }, { act: 'abilSet', id: Number(id), i: second, s: 1 });
     if (hero.pt && now.pt !== hero.pt && hero.pt in pets) actions.push({ act: 'ptEq', id: hero.pt, h: Number(id) });
+    if (strict && !hero.pt && now.pt && !petsWanted.has(now.pt)) actions.push({ act: 'ptUneq', id: now.pt });
   }
   return actions;
+}
+
+/** What of the analysis to put on. 'refine' swaps nothing: the Forge has its own buttons. */
+export const VALOR_PARTS = ['all', 'gear', 'items', 'heroes', 'skills', 'refine'] as const;
+export type ValorPart = (typeof VALOR_PARTS)[number];
+
+/**
+ * The part of the analysis that was chosen, as a setup for `valorActions`. Who stays out of the part
+ * stays as it is in the save. Null when the save is not whole.
+ *
+ * - items: pieces and pets of the heroes already in the team; nobody enters or leaves.
+ * - heroes: who enters takes the place, the pieces and the pet of who leaves, and uses the skills the
+ *   analysis tested with it. The others do not change.
+ * - skills: only the skills of the heroes already in the team.
+ * - gear: heroes and items together, without touching the skills of who was already in the team.
+ */
+export function filterValorSetup(saveText: string, setup: ValorSetup, part: ValorPart): ValorSetup | null {
+  if (part === 'all') return setup;
+  const save = parse(saveText);
+  const heroes = heroesOf(save);
+  const party = ids(save.party);
+  if (heroes.size === 0 || party.length === 0) return null;
+  if (part === 'refine') return { party, heroes: {} };
+  const wanted = Object.entries(setup.heroes);
+  const here = new Set(party.filter(Boolean));
+  const pick = (hero: ValorSetup['heroes'][string], keys: Array<'ab' | 'eq' | 'pt'>): ValorSetup['heroes'][string] => Object.fromEntries(keys.filter((key) => hero[key] !== undefined).map((key) => [key, hero[key]]));
+  switch (part) {
+    case 'items':
+      return { party, heroes: Object.fromEntries(wanted.filter(([id]) => here.has(Number(id))).map(([id, hero]) => [id, pick(hero, ['eq', 'pt'])])) };
+    case 'skills':
+      return { party, heroes: Object.fromEntries(wanted.filter(([id]) => here.has(Number(id))).map(([id, hero]) => [id, pick(hero, ['ab'])])) };
+    case 'gear':
+      return { party: setup.party, heroes: Object.fromEntries(wanted.map(([id, hero]) => [id, here.has(Number(id)) ? pick(hero, ['eq', 'pt']) : hero])) };
+    default: {
+      const entering = setup.party.filter((id) => id && !here.has(id));
+      const leaving = party.filter((id) => id && !setup.party.includes(id));
+      return {
+        party: setup.party,
+        heroes: Object.fromEntries(
+          entering.map((id) => {
+            // The place decides who passes the pieces on; when both moved around, whoever is left does.
+            const at = leaving.indexOf(party[setup.party.indexOf(id)]);
+            const out = heroes.get(leaving.splice(at >= 0 ? at : 0, 1)[0]);
+            return [id, { ...pick(setup.heroes[id] ?? {}, ['ab']), ...(out && Object.keys(out.eq).length > 0 ? { eq: out.eq } : {}), ...(out?.pt ? { pt: out.pt } : {}) }];
+          }),
+        ),
+      };
+    }
+  }
 }
 
 /** Stage to play, or null to go back to the frontier and move on by itself after each win. */

@@ -16,9 +16,10 @@ import {
   type LivesConfig,
   type PinnedLiveChannel,
 } from '../shared/lives';
-import { cleanBonuses, normalizeRedemptions } from '../shared/live-redeem';
+import { cleanRedeemChoice, normalizeRedemptions, type LiveRedeemChoice } from '../shared/live-redeem';
 import { DEFAULT_LIVE_CHECK_MINUTES, isAvatarUrl, LIVE_CHECK_CHOICES } from '../shared/live-rotation';
 import { APP_PALETTES, DEFAULT_APP_PALETTE } from '../shared/palette';
+import { cleanValorMarket } from '../shared/valor-market';
 import {
   HUB_SWITCHES,
   CONTROL_BRIDGE_MODES,
@@ -332,6 +333,8 @@ function normalizeGame(
   if (mapTipsByProfile) game.mapTipsByProfile = mapTipsByProfile;
   const autoHuntByProfile = perProfile(rawGame.autoHuntByProfile, (value): value is boolean => value === true);
   if (autoHuntByProfile) game.autoHuntByProfile = autoHuntByProfile;
+  const valorFarmByProfile = perProfile(rawGame.valorFarmByProfile, (value): value is boolean => value === true);
+  if (valorFarmByProfile) game.valorFarmByProfile = valorFarmByProfile;
 
   return game;
 }
@@ -477,8 +480,8 @@ function normalizeLivesConfig(
   const accounts = new Set([...validProfileIds, LIVES_ISOLATED_PROFILE_KEY]);
   if (isPlainObject(rawLives.redeemByAccount)) {
     const chosen = Object.entries(rawLives.redeemByAccount)
-      .map(([account, bonuses]) => [account, cleanBonuses(bonuses)] as const)
-      .filter(([account, bonuses]) => accounts.has(account) && bonuses.length > 0);
+      .map(([account, choice]) => [account, cleanRedeemChoice(choice)] as const)
+      .filter((entry): entry is [string, LiveRedeemChoice] => accounts.has(entry[0]) && entry[1] !== null);
     if (chosen.length > 0) result.redeemByAccount = Object.fromEntries(chosen);
   }
   const redemptions = normalizeRedemptions(rawLives.redemptions, accounts);
@@ -569,6 +572,7 @@ export function validateAndNormalizeConfig(raw: unknown): AppConfig {
   if (raw.hubAlerts !== undefined) {
     result.hubAlerts = raw.hubAlerts !== false;
   }
+  if (raw.reloadHeavy === true) result.reloadHeavy = true;
   if (raw.launchAtLogin !== undefined) {
     result.launchAtLogin = typeof raw.launchAtLogin === 'boolean' ? raw.launchAtLogin : false;
   }
@@ -598,6 +602,7 @@ export function validateAndNormalizeConfig(raw: unknown): AppConfig {
   if (raw.keepAwake === true) result.keepAwake = true;
   for (const key of HUB_SWITCHES) if (key !== 'firstSteps' && raw[key] === false) result[key] = false;
   if (raw.firstSteps === true) result.firstSteps = true;
+  if (raw.valorMarket !== undefined) result.valorMarket = cleanValorMarket(raw.valorMarket);
   if (Array.isArray(raw.hiddenTabs)) {
     const hidden = new Set<unknown>(raw.hiddenTabs);
     result.hiddenTabs = OPTIONAL_TABS.filter((tab) => hidden.has(tab));
@@ -617,6 +622,7 @@ export function keepAccountChoices(edited: GameConfig, stored: GameConfig | unde
     goalByProfile: edited.goalByProfile ?? stored?.goalByProfile,
     mapTipsByProfile: edited.mapTipsByProfile ?? stored?.mapTipsByProfile,
     autoHuntByProfile: edited.autoHuntByProfile ?? stored?.autoHuntByProfile,
+    valorFarmByProfile: edited.valorFarmByProfile ?? stored?.valorFarmByProfile,
   };
 }
 

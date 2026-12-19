@@ -10,7 +10,7 @@ import { compareToday, daySeries, HOME_DAYS, lastDays, type DaySeries } from './
 import { icon } from './icons.js';
 import { L } from './messages.js';
 import { hoursText } from './profile-view.js';
-import { homeFacts } from './valor-facts.js';
+import { homeFacts, todoToday } from './valor-facts.js';
 
 /** Longer than the entrance movement; the class goes away after it, so data updates never replay it. */
 const ENTRANCE_MS = 900;
@@ -249,15 +249,23 @@ class GameSection {
   private drawValor(state: ViewerStateSnapshot, game: GameConfig, names: readonly string[]): void {
     const accounts = game.profileIds.flatMap((id, i) => {
       const save = state.valorIdle.profiles[id];
-      return save ? [{ name: names[i], facts: homeFacts(save) }] : [];
+      return save ? [{ name: names[i], facts: homeFacts(save), todo: todoToday(save) }] : [];
     });
     this.extra.classList.toggle('hidden', accounts.length === 0);
-    const signature = JSON.stringify(accounts);
+    const pending = accounts.filter(({ todo }) => todo !== '');
+    const turns = Math.ceil((86_400_000 - ((Date.now() - 3 * 3_600_000) % 86_400_000)) / 3_600_000);
+    const signature = JSON.stringify([accounts, turns]);
     if (signature === this.extraSignature) return;
     this.extraSignature = signature;
     if (accounts.length === 0) return;
     // One account reads better as a sheet; more of them, as one line each under the same titles.
     this.extra.replaceChildren(
+      h(
+        'div',
+        'home-todo',
+        h('h4', '', pending.length === 0 ? L`Tudo feito por hoje nas contas lidas.` : L`Falta fazer hoje (o dia vira em ${turns} h)`),
+        ...pending.map(({ name, todo }) => h('p', '', h('strong', '', name), ` ${todo}`)),
+      ),
       accounts.length === 1
         ? h('dl', '', ...accounts[0].facts.map(([label, value]) => h('div', '', h('dt', '', label), h('dd', '', value))))
         : h(
@@ -394,7 +402,7 @@ function emptyText(game: GameConfig): string {
 }
 
 /** Already stopped or run out, against something that is only coming. */
-const URGENT = /:(human|stranded|abandoned|falls|session-taken|stopped|ball|potion|revive|stuck)$/;
+const URGENT = /:(human|stranded|abandoned|falls|session-taken|stopped|ball|potion|revive|stuck|signed-out|items-full|heroes-full)$/;
 /** The game waits for a person: nothing else goes on until it is answered. */
 const HUMAN = /:human$/;
 
