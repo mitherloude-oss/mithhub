@@ -227,7 +227,7 @@ confirmar.n = 0;
     return mudou;
   };
   await acertarHab('habilidades', 2); await acharParede();
-  let entrouHeroi = false;
+  let entrouHeroi = false; const poucoGanho = [], NIVEIS_BAIXO = 10, GANHO_BAIXO = 0.05;
   // Conta nova troca vários heróis de uma vez: repete enquanto um herói novo ainda ajudar.
   for (let vez = 1, fila = herois; vez <= 3 && fila.length; vez++) {
     const herois = fila; fila = [];
@@ -241,6 +241,12 @@ confirmar.n = 0;
       for (const a of porA.keys()) ops.filter(c => H.get(c.hid).a === a).sort((x, y) => y.etapa - x.etapa || y.r.g - x.r.g).slice(0, 3).forEach(c => boas.add(c.dupla));
       const o2 = opcoesHeroi(atual.st, resto, boas); if (o2.length) { const t2 = await etapas(atual, o2, 'outras cópias'); anota(o2, 'hid'); top = top.concat(t2).sort((x, y) => y.r.g - x.r.g); } }
     for (const c of top.filter(c => c.r.g > 0.012).slice(0, 3)) { const r = await confirmar(atual, c); c.conf = r;
+      // Herói mais baixo que quem sai só entra se a diferença no mesmo nível pagar o tempo de upar de novo (pedido do João, 19/12):
+      // 5% mais 0,1% por nível de diferença, até 15%.
+      const sai = atual.st.party.find(p => !c.st.party.includes(p)), nE = NIVEL_REAL.get(c.hid) || 1, nS = sai ? NIVEL_REAL.get(sai) || 1 : 1;
+      const precisa = Math.min(0.15, GANHO_BAIXO + 0.001 * (nS - nE));
+      if (r.ok && sai && nS - nE >= NIVEIS_BAIXO && r.g < precisa) { r.ok = false;
+        poucoGanho.push(`${nomeH(c.hid)}: rende só ${Math.round(r.g * 100)}% a mais que ${nomeH(sai)} no mesmo nível, mas está no nível ${nE} (o outro no ${nS}). Com essa diferença de nível, precisaria render ${Math.round(precisa * 100)}%: fica de fora.`); }
       console.log(`  ${r.ok ? 'ENTRA' : 'não confirmou'}: ${c.d} (${pct(r.g)} ± ${(r.ep * 100).toFixed(1)})`);
       if (r.ok) { feitas.push({ d: c.d, r }); atual = novo(c.st, 'com herói'); entrouHeroi = true;
         fila = herois.filter(i => !atual.st.party.includes(i) && (ops.some(x => x.hid === i && (x.etapa >= 1 || x.r.g > 0)) || top.some(x => x.hid === i))); break; } }
@@ -343,7 +349,7 @@ confirmar.n = 0;
   [...visto].filter(([k]) => !usados.has(+k.slice(3))).map(([, c]) => c).sort((a, b) => b.r.g - a.r.g).forEach(c => { const nm = c.hid ? nomeH(c.hid) : nomeI(c.iid); fora2.push(`${nm}: ${pct(c.r.g)}`); console.log(`  ${pct(c.r.g).padStart(7)} (${c.r.n + c.r.m} lutas de chefe) ${nm}`); });
   for (const [id, m] of fora) console.log(`  cópia mais fraca que ${nomeH(m)}: ${nomeH(id)}`);
   // Herói de raridade maior que a de quem ele substituiria: quem olha a lista quer saber por que ele ficou de fora.
-  const explica = [], vagaDe = h => atual.st.party.find(p => H.get(p).a === h.a);
+  const explica = [...poucoGanho], vagaDe = h => atual.st.party.find(p => H.get(p).a === h.a);
   for (const id of herois) { const h = H.get(id), c = visto.get('hid' + id); if (atual.st.party.includes(id) || !c) continue;
     const sai = vagaDe(h) || +c.dupla.split('>')[1]; if (!H.get(sai) || h.r <= H.get(sai).r) continue; const g = (c.conf || c.r).g, n = Math.abs(g * 100).toFixed(0);
     explica.push(`${nomeH(id)}: ${g < 0 ? `rende ${n}% a menos que ${nomeH(sai)} no mesmo nível` : `empata com ${nomeH(sai)} no mesmo nível (+${n}%, dentro da margem de erro)`}`); }
