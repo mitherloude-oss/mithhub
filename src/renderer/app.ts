@@ -287,7 +287,7 @@ function createPanelButton(
 
 class IdleViewerController {
   private drawGoodNews(config: GoodNewsConfig | undefined): void {
-    for (const [kind, input] of this.goodNewsSwitches) input.checked = config?.[kind] !== false;
+    for (const [kind, inputs] of this.goodNewsSwitches) for (const input of inputs) input.checked = config?.[kind] !== false;
   }
 
   private readonly api: IdleViewerApi;
@@ -390,7 +390,8 @@ class IdleViewerController {
   private readonly btnHunteraAlertsCfg = getRequiredElement<HTMLButtonElement>('btn-huntera-alerts-cfg');
   private readonly btnGlobalAlerts = getRequiredElement<HTMLButtonElement>('btn-global-alerts');
   private readonly goodNewsBox = getRequiredElement<HTMLElement>('ha-good');
-  private readonly goodNewsSwitches = new Map<GoodNewsKind, HTMLInputElement>();
+  private readonly goodNewsSwitches = new Map<GoodNewsKind, HTMLInputElement[]>();
+  private readonly goodNewsSettings = getRequiredElement<HTMLElement>('set-good-news');
   private readonly hunteraAlertsCfgLabelEl = getRequiredElement<HTMLElement>('huntera-alerts-cfg-label');
   private readonly hunteraMultiSummaryEl = getRequiredElement<HTMLElement>('huntera-multi-summary');
   private readonly hunteraAlertsModalEl = getRequiredElement<HTMLElement>('huntera-alerts-modal');
@@ -1604,32 +1605,35 @@ class IdleViewerController {
       );
     });
     this.toggleReloadHeavy.addEventListener('change', () => this.runAction(this.api.setReloadHeavy(this.toggleReloadHeavy.checked)));
-    this.goodNewsBox.replaceChildren();
-    const goodTitle = document.createElement('h3');
-    goodTitle.id = 'ha-good-title';
-    goodTitle.textContent = L`Notificações boas`;
-    const goodHint = document.createElement('p');
-    goodHint.className = 'huntera-discord-hint';
-    goodHint.textContent = L`Uma notificação do Windows quando algo bom acontece. Toque nela para abrir a conta.`;
-    this.goodNewsBox.append(goodTitle, goodHint);
     const names: Record<GoodNewsKind, string> = {
       shiny: L`Shiny capturado no PokeIdle`,
       analysis: L`Análise pronta no ValorIdle`,
       sale: L`Venda no Mercado do ValorIdle`,
       boss: L`Passou do chefe em que estava travado`,
     };
-    for (const kind of Object.keys(names) as GoodNewsKind[]) {
-      const row = document.createElement('label');
-      row.className = 'set-row';
-      const text = document.createElement('span');
-      text.textContent = names[kind];
-      const input = document.createElement('input');
-      Object.assign(input, { type: 'checkbox', className: 'switch' });
-      input.setAttribute('role', 'switch');
-      input.addEventListener('change', () => this.runAction(this.api.setGoodNews(kind, input.checked)));
-      row.append(text, input);
-      this.goodNewsBox.append(row);
-      this.goodNewsSwitches.set(kind, input);
+    // The same switches in the bell window and in Settings.
+    for (const box of [this.goodNewsBox, this.goodNewsSettings]) {
+      box.replaceChildren();
+      const title = document.createElement('h3');
+      if (box === this.goodNewsBox) title.id = 'ha-good-title';
+      title.textContent = L`Notificações boas`;
+      const hint = document.createElement('p');
+      hint.className = 'huntera-discord-hint';
+      hint.textContent = L`Uma notificação do Windows quando algo bom acontece. Toque nela para abrir a conta.`;
+      box.append(title, hint);
+      for (const kind of Object.keys(names) as GoodNewsKind[]) {
+        const row = document.createElement('label');
+        row.className = 'set-row';
+        const text = document.createElement('span');
+        text.textContent = names[kind];
+        const input = document.createElement('input');
+        Object.assign(input, { type: 'checkbox', className: 'switch' });
+        input.setAttribute('role', 'switch');
+        input.addEventListener('change', () => this.runAction(this.api.setGoodNews(kind, input.checked)));
+        row.append(text, input);
+        box.append(row);
+        this.goodNewsSwitches.set(kind, [...(this.goodNewsSwitches.get(kind) ?? []), input]);
+      }
     }
     this.toggleHubAlerts.addEventListener('change', () => {
       const enabled = this.toggleHubAlerts.checked;

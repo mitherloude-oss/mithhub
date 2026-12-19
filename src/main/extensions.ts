@@ -144,9 +144,16 @@ export class ExtensionManager {
         // try next locale
       }
     }
-    const fallbackRootFiles = ['home.html', 'popup.html'].filter((file) =>
-      fs.existsSync(path.join(dir, file)),
-    );
+    // An extension that opens its page from a click on the Chrome bar (no popup) still has it at the root, like
+    // "cockpit.html": with no bar here, that page is the one to open.
+    const notWindows = /^(background|offscreen|sandbox|_generated_background_page)\b/i;
+    let otherPages: string[] = [];
+    try {
+      otherPages = fs.readdirSync(dir).filter((file) => file.toLowerCase().endsWith('.html') && !notWindows.test(file)).sort();
+    } catch {
+      // no other page
+    }
+    const fallbackRootFiles = [...new Set(['home.html', 'popup.html', ...otherPages])].filter((file) => fs.existsSync(path.join(dir, file)));
     return parseExtensionManifest(rawJson, messages, fallbackRootFiles);
   }
 

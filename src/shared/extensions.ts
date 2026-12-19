@@ -133,6 +133,9 @@ export function parseExtensionManifest(
       popupPath = 'home.html';
     } else if (fileSet.has('popup.html')) {
       popupPath = 'popup.html';
+    } else {
+      // The page the extension opens from the Chrome bar, like cockpit.html.
+      popupPath = availableRootFiles.find((file) => file.toLowerCase().endsWith('.html')) ?? null;
     }
   }
 
