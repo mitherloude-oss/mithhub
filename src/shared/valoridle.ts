@@ -1,3 +1,4 @@
+import type { ValorWorth } from './valor-worth';
 import { bestChestStage, chestPowerLimit, chestStillDrops, isValorBoss } from './valor-stages';
 import { valorStageName, valorHeroName, valorPetText } from './valoridle-export';
 
@@ -130,6 +131,8 @@ export interface ValorBuy {
   price: number;
   cur: 'dia' | 'gold';
   mode: 'compra' | 'leilao';
+  /** Middle price of listings like it; null when there are too few. */
+  usual?: number | null;
 }
 
 export interface ValorRefine {
@@ -162,7 +165,7 @@ export interface ValorDuel {
 }
 
 /** What the analysis looks at: the new things, the whole bag, the Market on the screen or the stages. */
-export const VALOR_ANALYSES = ['new', 'all', 'pets', 'market', 'stages'] as const;
+export const VALOR_ANALYSES = ['new', 'all', 'pets', 'market', 'worth', 'stages'] as const;
 export type ValorAnalysisKind = (typeof VALOR_ANALYSES)[number];
 
 export const VALOR_PET_GOALS = ['xp', 'boss'] as const;
@@ -224,6 +227,8 @@ export interface ValorAnalysisState {
   /** What the Market search had and what was left to fight; null in the other analyses. */
   market: { readAt: number; read: number; tested: number; dia: number | null } | null;
   stages: ValorStagesResult | null;
+  /** Guessed prices of what the account has. */
+  worth: ValorWorth | null;
   /** Best pets for each goal; `applied` is the goal whose pets were last asked for. */
   pets: (Record<ValorPetGoal, ValorPetPlan> & { applied: ValorPetGoal | null }) | null;
   /** Simulated chance of the team of today against the boss of the frontier. */
@@ -251,6 +256,7 @@ export function emptyValorAnalysis(): ValorAnalysisState {
     resultKind: null,
     market: null,
     stages: null,
+    worth: null,
     pets: null,
     boss: null,
     swaps: { status: 'idle', left: 0, total: 0, canUndo: false, error: null },

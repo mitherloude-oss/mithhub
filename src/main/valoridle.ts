@@ -21,6 +21,7 @@ import {
   type ValorIdleSnapshot,
   type ValorIdleSummary,
 } from '../shared/valoridle';
+import { usualPrice, valorWorth } from '../shared/valor-worth';
 import { readValorMarket, useValorData, valorContext, valorDataBuild, valorSlotName, type ValorCopyReport, type ValorMarketRow } from '../shared/valoridle-export';
 import { parseValorSave, valorKeepIds } from '../shared/valoridle-actions';
 import { filterValorSetup, parseValorSetup, pressValorAction, setupOfSave, valorActions, type ValorAction, type ValorPart, type ValorSetup } from '../shared/valoridle-swaps';
@@ -170,15 +171,16 @@ export class ValorIdleManager {
     const free = profileIds.filter((id) => this.stateOf(id).status === 'idle' && !this.isApplying(id));
     if (free.length === 0) throw new Error(profileIds.some((id) => this.isApplying(id)) ? L`Espere as trocas terminarem.` : L`A análise já está rodando.`);
     for (const id of free) {
-      this.change(id, { status: 'queued', startedAt: null, kind, error: null, ...(kind === 'stages' ? { stages: null } : { result: null, resultKind: null, market: null, pets: null, swaps: { ...IDLE_SWAPS } }) });
-      if (kind === 'stages') continue;
+      this.change(id, { status: 'queued', startedAt: null, kind, error: null, ...(kind === 'stages' ? { stages: null } : kind === 'worth' ? { worth: null } : { result: null, resultKind: null, market: null, pets: null, swaps: { ...IDLE_SWAPS } }) });
+      if (kind === 'stages' || kind === 'worth') continue;
       this.wanted.delete(id);
       this.before.delete(id);
       this.analyzed.delete(id);
     }
     let market: MarketReading | null = null;
-    if (kind === 'market') {
-      const turn = this.marketTurn.then(() => this.readMarket(this.marketFilters()));
+    if (kind === 'market' || kind === 'worth') {
+      // The prices need everything that is for sale, not what the person is looking for.
+      const turn = this.marketTurn.then(() => this.readMarket(kind === 'worth' ? defaultValorMarket() : this.marketFilters()));
       this.marketTurn = turn.catch(() => undefined);
       try {
         market = await turn;
@@ -186,6 +188,17 @@ export class ValorIdleManager {
         for (const id of free) this.change(id, { status: 'idle', error: messageOf(error) });
         return;
       }
+    }
+    if (kind === 'worth') {
+      // No fights: it does not wait for the simulator.
+      await Promise.all(
+        free.map(async (id) => {
+          const page = await this.read(id).catch(() => null);
+          const worth = page?.save && market ? valorWorth(page.save, market.rows, market.at) : null;
+          this.change(id, worth ? { status: 'idle', worth } : { status: 'idle', error: L`Não achei o save: abra o ValorIdle no hub e entre na conta.` });
+        }),
+      );
+      return;
     }
     for (const profileId of free) this.waiting.push({ profileId, kind, allRarities, market });
     void this.simulateAll();
@@ -338,6 +351,7 @@ export class ValorIdleManager {
       market: ['--mercado', 'market'],
       stages: [],
       pets: [],
+      worth: [],
     };
     const job: ValorLabJob = {
       entry: kind === 'stages' ? 'fases.js' : kind === 'pets' ? 'pets.js' : 'triagem.js',
@@ -379,6 +393,12 @@ export class ValorIdleManager {
       this.analyzed.set(profileId, save);
     }
     const total = (setup && valorActions(save, setup)?.length) ?? 0;
+    if (market) {
+      for (const buy of result.buys) {
+        const row = market.rows.find(({ id }) => id === buy.id);
+        buy.usual = row ? usualPrice(row, market.rows) : null;
+      }
+    }
     const seen = market && { readAt: market.at, read: market.rows.length, tested: offers.length, dia: page.dia };
     return { result, resultKind: kind, market: seen, boss: simulatedBoss(result, summary.frontier) ?? this.stateOf(profileId).boss, swaps: { ...IDLE_SWAPS, total, left: total } };
   }

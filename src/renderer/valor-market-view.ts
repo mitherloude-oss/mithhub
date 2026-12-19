@@ -2,11 +2,13 @@ import type { IdleViewerApi } from '../shared/ipc.js';
 import type { ProfileId, ViewerStateSnapshot } from '../shared/types.js';
 import type { ValorMarketFilters } from '../shared/valor-market.js';
 import type { ValorAnalysisResult, ValorBuy } from '../shared/valoridle.js';
+import type { ValorPrice, ValorWorth, ValorWorthRow } from '../shared/valor-worth.js';
 import { h } from './eco-views.js';
 import { compactNumber } from './format.js';
 import { L } from './messages.js';
 import { patch } from './simple-view.js';
 
+const ORDER = ['same', 'near', 'kind'];
 const DEFAULTS: ValorMarketFilters = { kind: 'both', rarities: [3, 4, 5, 6], pot: 0, cur: '', maxGold: 0, maxDia: 0, auctions: false, slot: '', sort: 'new' };
 
 const money = (value: number, cur: 'dia' | 'gold'): string => {
@@ -25,6 +27,8 @@ export class ValorMarketView {
   readonly root = h('div', 'vt-result');
   private state: ViewerStateSnapshot | null = null;
   private moreOpen = false;
+  /** Looking for something to buy, or at what the account has. */
+  mode: 'market' | 'worth' = 'market';
   /** By account and listing: what came of the last "Ver anúncio". */
   readonly seen = new Map<string, string>();
 
@@ -37,7 +41,7 @@ export class ValorMarketView {
   update(state: ViewerStateSnapshot): void {
     this.state = state;
     const filters = state.config.valorMarket ?? DEFAULTS;
-    patch(this.root, [filters, state.config.language], () => this.form(filters));
+    patch(this.root, [filters, this.mode, state.config.language], () => this.form(filters));
   }
 
   /** "Lendo o Mercado", while the account that reads for all is at it. */
@@ -101,11 +105,54 @@ export class ValorMarketView {
     ) as HTMLDetailsElement;
     more.open = this.moreOpen;
     more.addEventListener('toggle', () => (this.moreOpen = more.open));
+    const mode = (value: 'market' | 'worth', label: string): HTMLButtonElement =>
+      this.toggle(label, this.mode === value, () => {
+        this.mode = value;
+        this.refresh();
+      });
+    const modes = h('div', 'vt-buttons', mode('market', L`O que vale comprar`), mode('worth', L`Quanto valem os meus`));
+    const risk = h('p', 'sv-text--warn', L`Por sua conta e risco: os termos do ValorIdle proíbem robôs, e a conta pode ser bloqueada. O hub só abre o Mercado, filtra e lê. Nunca compra, dá lance, anuncia ou vende.`);
+    if (this.mode === 'worth') return [modes, risk];
     return [
+      modes,
       h('div', 'vt-buttons', ...kinds.map(([value, label]) => this.toggle(label, value === kind, () => this.set({ kind: value })))),
       h('div', 'vt-buttons', ...tiers.map(([r, label]) => this.toggle(label, rarities.includes(r), () => tier(r)))),
       more,
-      h('p', 'sv-text--warn', L`Por sua conta e risco: os termos do ValorIdle proíbem robôs, e a conta pode ser bloqueada. O hub só abre o Mercado, filtra e lê. Nunca compra, dá lance, anuncia ou vende.`),
+      risk,
+    ];
+  }
+
+  /** Whether a suggestion is cheap next to others like it. */
+  private deal(buy: ValorBuy): HTMLElement | null {
+    if (!buy.usual || buy.mode === 'leilao') return null;
+    const off = Math.round((1 - buy.price / buy.usual) * 100);
+    const usual = money(buy.usual, buy.cur);
+    if (off >= 10) return h('span', 'vt-strong', L`Bom preço: ${off}% abaixo dos parecidos (${usual}).`);
+    return off <= -10 ? h('span', 'sv-text--warn', L`Caro: ${-off}% acima dos parecidos (${usual}).`) : h('span', 'sv-dim', L`Preço normal: os parecidos custam ${usual}.`);
+  }
+
+  /** Guessed prices of one account: who plays, who waits, what is worn and what is loose. */
+  worth(worth: ValorWorth): HTMLElement[] {
+    const row = ({ name, detail, prices }: ValorWorthRow): HTMLElement => {
+      const main = [...prices].sort((a, b) => ORDER.indexOf(a.like) - ORDER.indexOf(b.like) || b.count - a.count);
+      const how = (price: ValorPrice): string => {
+        const base = price.like === 'same' ? L`${price.count} anúncios iguais` : price.like === 'near' ? L`${price.count} anúncios do mesmo, com outros números` : L`só ${price.count} anúncios do mesmo tipo: estimativa fraca`;
+        return L`${base}, a partir de ${money(price.from, price.cur)}`;
+      };
+      return h(
+        'div',
+        'vt-buy',
+        h('p', '', h('strong', '', name), ` · ${detail}`),
+        ...(main.length === 0 ? [h('span', 'sv-dim', L`Sem anúncio parecido agora.`)] : main.flatMap((price) => [h('span', 'vt-strong', money(price.price, price.cur)), h('span', price.count < 3 || price.like === 'kind' ? 'sv-text--warn' : 'sv-dim', how(price))])),
+      );
+    };
+    const part = (title: string, rows: ValorWorthRow[]): HTMLElement[] => [h('h3', '', title), ...(rows.length > 0 ? rows.map(row) : [h('p', 'sv-dim', L`Nenhum.`)])];
+    return [
+      ...part(L`Heróis no time`, worth.team),
+      ...part(L`5 melhores heróis do banco`, worth.bench),
+      ...part(L`5 melhores itens em uso`, worth.worn),
+      ...part(L`5 melhores itens parados`, worth.loose),
+      h('p', 'bm-note', L`Estimativa: o preço do meio dos parecidos, entre ${worth.read} anúncios abertos às ${new Date(worth.at).toLocaleTimeString(document.documentElement.lang || 'pt-BR', { hour: '2-digit', minute: '2-digit' })}. É o que pedem, não o que pagaram, e o jogo ainda desconta a taxa de venda. Antes de vender, veja o "Preço sugerido" na tela de venda do jogo.`),
     ];
   }
 
@@ -134,7 +181,7 @@ export class ValorMarketView {
     go.disabled = busy || this.seen.get(key) === L`Procurando no Mercado…`;
     go.setAttribute('aria-label', L`Ver anúncio: ${buy.name}`);
     const note = this.seen.get(key);
-    return h('li', 'vt-buy', h('span', '', text), this.fits(buy, buy.cur === 'dia' ? dia : gold), h('div', 'vt-buttons', go, note ? h('span', 'sv-dim', note) : null));
+    return h('li', 'vt-buy', h('span', '', text), this.deal(buy), this.fits(buy, buy.cur === 'dia' ? dia : gold), h('div', 'vt-buttons', go, note ? h('span', 'sv-dim', note) : null));
   }
 
   /** Each purchase may fit alone and not all together. */

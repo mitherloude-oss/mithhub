@@ -229,6 +229,7 @@ export function valorContext(saveText: string, market: readonly ValorMarketRow[]
 
 /** Names of the game in use, for what is shown outside the text above. */
 export const valorRarityName = (r: unknown): string => rarity(r);
+export const valorHeroRole = (a: unknown): string => agent(a).role;
 export const valorHeroName = (a: unknown): string => agent(a).name;
 /** Name, rarity and bonus of a pet of the save; empty when there is none. */
 export function valorPetText(value: unknown): string {

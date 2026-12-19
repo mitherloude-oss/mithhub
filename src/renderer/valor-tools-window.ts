@@ -166,9 +166,9 @@ export class ValorToolsWindow {
       return;
     }
     this.action.disabled = !save || (this.tool !== 'copy' && !this.isFree(analysis));
-    this.action.textContent = this.tool === 'copy' ? L`Copiar tudo` : analysis?.status === 'queued' ? L`Na fila…` : analysis?.status === 'running' ? L`Analisando…` : this.tool === 'stages' ? L`Simular as fases` : L`Analisar`;
+    this.action.textContent = this.tool === 'copy' ? L`Copiar tudo` : analysis?.status === 'queued' ? L`Na fila…` : analysis?.status === 'running' ? L`Analisando…` : this.tool === 'stages' ? L`Simular as fases` : this.tool === 'market' && this.market.mode === 'worth' ? L`Ver os preços` : L`Analisar`;
     const copied = this.copied.get(pid) ?? '';
-    patch(this.body, [this.tool, pid, this.confirming.has(`${pid}:xp`), this.confirming.has(`${pid}:boss`), analysis, save?.stages, save?.chestStage, save?.power, save?.stage, save?.advancing, save?.stuck, copied, Boolean(save), language, this.farms(pid), this.farmOff.has(pid), ...(this.tool === 'market' ? [save?.gold, state.valorIdle.readingMarket, [...this.market.seen]] : [])], () => [
+    patch(this.body, [this.tool, this.market.mode, pid, this.confirming.has(`${pid}:xp`), this.confirming.has(`${pid}:boss`), analysis, save?.stages, save?.chestStage, save?.power, save?.stage, save?.advancing, save?.stuck, copied, Boolean(save), language, this.farms(pid), this.farmOff.has(pid), ...(this.tool === 'market' ? [save?.gold, state.valorIdle.readingMarket, [...this.market.seen]] : [])], () => [
       ...(this.tool === 'copy' ? copied.split('\n').filter(Boolean).map((line, i) => h('p', i === 0 ? 'vt-strong' : '', line)) : this.result(save, analysis)),
     ]);
     const list = analysis !== null && analysis.status === 'idle' && analysis.resultKind === this.tool && analysis.swaps.total > 0 ? analysis.swaps : null;
@@ -212,13 +212,18 @@ export class ValorToolsWindow {
     );
   }
 
+  /** The Market tool has two analyses. */
+  private kind(tool: ValorAnalysisKind): ValorAnalysisKind {
+    return tool === 'market' ? this.market.mode : tool;
+  }
+
   private start(): void {
     const pid = this.profileId;
     if (!pid) return;
     if (isAction(this.tool)) return;
     if (this.tool === 'market') this.market.seen.clear();
     if (this.tool !== 'copy') {
-      this.runFor(pid, this.api.valorAnalyze([pid], this.tool satisfies ValorAnalysisKind, this.rarities.checked));
+      this.runFor(pid, this.api.valorAnalyze([pid], this.kind(this.tool), this.rarities.checked));
       return;
     }
     this.runFor(
@@ -232,22 +237,27 @@ export class ValorToolsWindow {
 
   /** The same tool for every account of the game: the line for the simulator, the results and one button to apply. */
   private updateAll(state: ViewerStateSnapshot, game: GameConfig): void {
-    const { tool } = this;
-    if (isAction(tool)) return;
+    if (isAction(this.tool)) return;
+    const tool = this.tool === 'copy' ? this.tool : this.kind(this.tool);
     this.all.hidden = false;
     const read = game.profileIds.filter((id) => state.valorIdle.profiles[id]);
     const rows = read.map((id) => ({ id, label: this.labelOf(id), analysis: state.valorIdle.analyses[id] ?? null }));
     const shown = tool !== 'copy' && read.length > 1;
     const ready = tool === 'stages' ? [] : rows.filter(({ analysis }) => analysis?.resultKind === tool && this.isFree(analysis) && analysis.swaps.left > 0).map(({ id }) => id);
     if (ready.length === 0) this.confirming.delete(ALL);
-    patch(this.all, [shown, tool, rows, ready, this.confirming.has(ALL), state.config.language], () => {
+    patch(this.all, [shown, tool, tool === 'worth' ? this.profileId : null, rows, ready, this.confirming.has(ALL), state.config.language], () => {
       if (!shown) return [];
-      const start = this.button(L`Analisar todas as contas`, 'btn-secondary', () => this.run(this.api.valorAnalyze(read, tool, this.rarities.checked)));
+      const start = this.button(tool === 'worth' ? L`Ver os preços em todas as contas` : L`Analisar todas as contas`, 'btn-secondary', () => this.run(this.api.valorAnalyze(read, tool, this.rarities.checked)));
       start.disabled = !rows.some(({ analysis }) => this.isFree(analysis));
-      const started = rows.filter(({ analysis }) => analysis !== null && (analysis.kind === tool || (tool === 'stages' ? analysis.stages : analysis.resultKind === tool)));
+      const started = rows.filter(({ analysis }) => analysis !== null && (analysis.kind === tool || (tool === 'stages' ? analysis.stages : tool === 'worth' ? analysis.worth : analysis.resultKind === tool)));
       return [
         h('h3', '', L`Todas as contas`),
-        ...started.map(({ label, analysis }) => h('p', '', h('strong', '', `${label}: `), this.accountLine(analysis!, tool))),
+        ...started.map(({ id, label, analysis }) => {
+          const line = h('p', '', h('strong', '', `${label}: `), this.accountLine(analysis!, tool));
+          // The whole list of the other accounts, one touch away; the one on screen is already above.
+          if (tool !== 'worth' || !analysis?.worth || analysis.status !== 'idle' || id === this.profileId) return line;
+          return h('details', 'vt-more', h('summary', '', L`Ver ${label}`), ...this.market.worth(analysis.worth));
+        }),
         ...(this.confirming.has(ALL)
           ? this.riskQuestion(ALL, `${valorPartName(this.part)}. ${L`Contas: ${ready.map((id) => this.labelOf(id)).join(', ')}.`}`, () => this.run(this.api.valorApply(ready, false, this.part)))
           : [h('div', 'vt-buttons', start, ready.length > 0 ? this.button(L`Aplicar em todas (${ready.length})`, 'btn-primary', () => this.setConfirming(ALL, true)) : null)]),
@@ -256,11 +266,11 @@ export class ValorToolsWindow {
   }
 
   /** One account in one line: where it is in the queue, or what came out. */
-  private accountLine(analysis: ValorAnalysisState, tool: Exclude<ValorTool, 'copy' | ValorActionTool>): string {
+  private accountLine(analysis: ValorAnalysisState, tool: ValorAnalysisKind): string {
     if (analysis.kind === tool && analysis.status === 'queued') return L`na fila`;
     if (analysis.kind === tool && analysis.status === 'running') return L`analisando`;
     if (analysis.kind === tool && analysis.error) return analysis.error;
-    if (tool === 'pets') return L`pronto · toque na conta para ver`;
+    if (tool === 'pets' || tool === 'worth') return L`pronto · toque na conta para ver`;
     if (tool === 'stages') return analysis.stages?.chest ? L`pronto · fica na fase ${analysis.stages.chest.stage}, ${short(analysis.stages.chest.xpPerMinute)}/min` : L`pronto · nenhum chefe com baú que o time vença`;
     const { result, swaps } = analysis;
     if (!result) return '';
@@ -415,6 +425,7 @@ export class ValorToolsWindow {
       case 'stages':
         return L`O chefe com baú onde o seu time ganha mais XP por minuto.`;
       case 'market':
+        if (this.market.mode === 'worth') return L`Mostra por quanto estão vendendo coisas parecidas com os seus 5 heróis do time, 5 do banco, 5 itens em uso e 5 parados. Não simula lutas: leva cerca de 1 minuto.`;
         return L`O hub abre o Mercado em uma conta, lê os anúncios e volta para a aba de antes. A leitura vale para todas as contas.`;
       default:
         return L`Copia time, heróis, itens, pets, regras do jogo e os anúncios do Mercado que estiverem na tela. Seu nick e seu login não vão junto.`;
@@ -427,12 +438,14 @@ export class ValorToolsWindow {
       const { stage, losses } = save.stuck;
       out.push(h('p', 'sv-text--warn', analysis?.boss?.stage === stage ? L`Travado no chefe da fase ${stage}: ${losses} derrotas, nenhuma vitória. Chance simulada: ${percent(analysis.boss.wins)}.` : L`Travado no chefe da fase ${stage}: ${losses} derrotas, nenhuma vitória.`));
     }
-    if (analysis?.kind === this.tool) {
+    const worth = this.tool === 'market' && this.market.mode === 'worth';
+    if (analysis?.kind === (worth ? 'worth' : this.tool)) {
       const reading = this.tool === 'market' && this.state ? this.market.reading(this.state) : '';
       if (analysis.status === 'queued') out.push(h('p', 'sv-dim', reading || L`Na fila: o hub simula uma conta por vez.`));
       if (analysis.status === 'running') out.push(h('p', 'sv-dim', L`Simulando as lutas. Costuma levar de 1 a 4 minutos; em PC com poucos núcleos, até 20.`));
       if (analysis.error) out.push(h('p', 'sv-text--warn', analysis.error));
     }
+    if (worth) return [...out, ...(analysis?.worth ? this.market.worth(analysis.worth) : [])];
     if (this.tool === 'pets') return [...out, ...this.petsResult(analysis)];
     if (this.tool === 'stages') return [...out, ...this.stagesResult(save, analysis)];
     if (!analysis?.result || analysis.resultKind !== this.tool) return out;
