@@ -8,7 +8,7 @@ function abrir(savePath) {
   globalThis.__reset = function(){ S = JSON.parse(__base); rebuildMaps(); };
   // aplica um setup: {party:[ids], heroes:{id:{ab:[i,j], eq:{slot:itemId|0}}}, pets:{chave:pet de teste}}
   globalThis.__aplica = function(st){
-    __reset(); globalThis.__eq = st && st.equipe ? {xpGain:1,goldGain:1,petXp:1,petGold:1,petMs:1} : undefined;
+    __reset(); globalThis.__eq = st && st.equipe === 0 ? undefined : {xpGain:1,goldGain:1,petXp:1,petGold:1,petMs:1}; // EXP da equipe (acessório e pet) conta sempre desde 19/12
     if(!st) return;
     if(st.heroes) for(const id in st.heroes){
       const h = heroMap.get(+id), d = st.heroes[id];

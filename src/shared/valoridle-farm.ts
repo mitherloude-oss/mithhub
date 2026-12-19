@@ -244,7 +244,15 @@ export function chooseFarmStage(read: FarmRead, memory: FarmMemory): number | nu
   for (let stage = 9; stage < read.frontier; stage += 10) bosses.push(stage);
   if (read.frontier >= LAST_STAGE && (read.runs[LAST_STAGE]?.w ?? 0) > 0) bosses.push(LAST_STAGE);
   const beatable = bosses.filter((stage) => !(memory.hard[stage] > 0 && read.power < memory.hard[stage] * HARD_RETRY));
-  const giving = beatable.filter((stage) => bossGivesChest(stage, read.power) && !memory.dry[stage]);
+  // With a simulation of today's team, a stage nobody measured is only a guess, and the guess counts every fight as
+  // won: it sent MITH_3 (19/12) to bosses it loses. Then only stages measured or simulated, and won often enough.
+  const simulatedNow = !!read.simulated && samePower(read.simulated.power, read.power);
+  const known = (stage: number): boolean => {
+    if (!simulatedNow) return true;
+    const row = measured(read, memory, stage);
+    return row !== null && row.wins >= HARD_WINS;
+  };
+  const giving = beatable.filter((stage) => bossGivesChest(stage, read.power) && !memory.dry[stage] && known(stage));
   return giving.reduce<number | null>((best, stage) => (best === null || farmValue(read, memory, stage) > farmValue(read, memory, best) ? stage : best), null);
 }
 
