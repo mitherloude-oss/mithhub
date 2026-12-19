@@ -12,6 +12,7 @@ import type {
   LivePlatform,
   LoadOnlineLivesResult,
 } from '../shared/lives';
+import type { LiveBonus } from '../shared/live-redeem';
 import type { LiveCheckMinutes } from '../shared/live-rotation';
 import type { SystemMetricsSnapshot } from '../shared/metrics';
 import type { AppPalette } from '../shared/palette';
@@ -109,6 +110,7 @@ const IPC_CHANNELS: typeof SharedIpcChannels = {
   livesCheckNow: 'idle-viewer:lives-check-now',
   livesSetMaxOpenStreams: 'idle-viewer:lives-set-max-open-streams',
   livesSetAccount: 'idle-viewer:lives-set-account',
+  livesSetRedeem: 'idle-viewer:lives-set-redeem',
   livesSetEnabledGames: 'idle-viewer:lives-set-enabled-games',
   livesOpenExternal: 'idle-viewer:lives-open-external',
   updateCheck: 'idle-viewer:update-check',
@@ -437,6 +439,9 @@ const api: IdleViewerApi = {
 
   livesSetAccount(profileId: string, count: number): Promise<ViewerStateSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.livesSetAccount, profileId, count);
+  },
+  livesSetRedeem(accountId: string, bonuses: LiveBonus[]): Promise<ViewerStateSnapshot> {
+    return ipcRenderer.invoke(IPC_CHANNELS.livesSetRedeem, accountId, bonuses);
   },
   livesSetMaxOpenStreams(maxOpenStreams: number): Promise<ViewerStateSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.livesSetMaxOpenStreams, maxOpenStreams);

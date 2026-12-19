@@ -32,6 +32,31 @@ describe('data files of the hub', () => {
       assert.deepEqual(fs.readdirSync(dir).sort(), ['historico.json', 'historico.json.bak', 'historico.json.danificado']);
     }));
 
+  it('does not write the same text again, unless the file changed or the daily copy is due', () =>
+    inFolder((dir) => {
+      const file = path.join(dir, 'config.json');
+      writeDataFile(file, '{"a":1}');
+      writeDataFile(file, '{"a":2}');
+      const past = new Date(Date.now() - 60_000);
+      const isRewritten = (): boolean => {
+        const before = fs.statSync(file).ino;
+        writeDataFile(file, '{"a":2}');
+        return fs.statSync(file).ino !== before;
+      };
+      assert.equal(isRewritten(), false);
+      fs.writeFileSync(file, '{"a":9}');
+      fs.utimesSync(file, past, past);
+      assert.equal(isRewritten(), true);
+      assert.deepEqual(readDataFile(file), { a: 2 });
+      fs.rmSync(file);
+      writeDataFile(file, '{"a":2}');
+      assert.deepEqual(readDataFile(file), { a: 2 });
+      const old = new Date(Date.now() - 3 * 86_400_000);
+      fs.utimesSync(`${file}.bak`, old, old);
+      assert.equal(isRewritten(), true);
+      assert.equal(fs.readFileSync(`${file}.bak`, 'utf8'), '{"a":2}');
+    }));
+
   it('never replaces a good copy with a damaged file', () =>
     inFolder((dir) => {
       const file = path.join(dir, 'config.json');

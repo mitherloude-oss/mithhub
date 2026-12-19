@@ -1,5 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { validateAndNormalizeConfig } from '../config/store';
 import { computeLivePanelRects, LIVES_TOOLBAR_HEIGHT } from '../main/live-layout';
 import { BOTTOM_BAR_HEIGHT, PANEL_HEADER_HEIGHT, TOP_BAR_HEIGHT } from '../main/layout';
@@ -8,6 +10,7 @@ import {
   filterLiveChannelsByEnabledGames,
   GAMES_WITH_LIVE_DISCOVERY,
   isAllowedLiveExternalUrl,
+  LIVE_LOW_QUALITY_CHANNEL,
   LIVES_ISOLATED_PROFILE_KEY,
   LIVES_PARTITION,
   parseInterceptableLiveChannelUrl,
@@ -537,11 +540,16 @@ describe('lighter lives and channel points', () => {
     assert.deepEqual(lives?.pointsByProfile, { 'profile-1': { 'kick:b': 50 } });
   });
 
-  it('keeps the other accounts with streams of their own, up to four each', () => {
+  it('asks for the low quality under the same name on both sides', () => {
+    const preload = fs.readFileSync(path.join(__dirname, '../preload/live.js'), 'utf8');
+    assert.ok(preload.includes(`sendSync('${LIVE_LOW_QUALITY_CHANNEL}')`));
+  });
+
+  it('keeps the other accounts with streams of their own, up to twelve each', () => {
     const base = validateAndNormalizeConfig({});
     const ids = base.profiles.map(({ id }) => id);
     const read = (livesByAccount: unknown) => validateAndNormalizeConfig({ ...base, lives: { ...base.lives, sessionProfileId: ids[0], livesByAccount } }).lives?.livesByAccount;
-    assert.deepEqual(read({ [ids[0]]: 2, [ids[1]]: 4, [ids[2]]: 5, ghost: 1 }), { [ids[1]]: 4 });
+    assert.deepEqual(read({ [ids[0]]: 2, [ids[1]]: 12, [ids[2]]: 13, ghost: 1 }), { [ids[1]]: 12 });
     assert.equal(read({ [ids[1]]: 0 }), undefined);
   });
 });

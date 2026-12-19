@@ -10,6 +10,7 @@ import type {
   LivePlatform,
   LoadOnlineLivesResult,
 } from './lives';
+import type { LiveBonus } from './live-redeem';
 import type { LiveCheckMinutes } from './live-rotation';
 import type { SystemMetricsSnapshot } from './metrics';
 import type { AppPalette } from './palette';
@@ -106,6 +107,7 @@ export const IPC_CHANNELS = {
   livesCheckNow: 'idle-viewer:lives-check-now',
   livesSetMaxOpenStreams: 'idle-viewer:lives-set-max-open-streams',
   livesSetAccount: 'idle-viewer:lives-set-account',
+  livesSetRedeem: 'idle-viewer:lives-set-redeem',
   livesSetEnabledGames: 'idle-viewer:lives-set-enabled-games',
   livesOpenExternal: 'idle-viewer:lives-open-external',
   updateCheck: 'idle-viewer:update-check',
@@ -240,6 +242,8 @@ export interface IdleViewerApi {
   livesSetMaxOpenStreams(maxOpenStreams: number): Promise<ViewerStateSnapshot>;
   /** How many streams another account keeps open; 0 turns it off. */
   livesSetAccount(profileId: string, count: number): Promise<ViewerStateSnapshot>;
+  /** Bonuses an account buys by itself with its channel points; an empty list turns it off. */
+  livesSetRedeem(accountId: string, bonuses: LiveBonus[]): Promise<ViewerStateSnapshot>;
   livesSetEnabledGames(gameIds: string[] | null): Promise<ViewerStateSnapshot>;
   livesOpenExternal(channelId: string): Promise<void>;
   checkForUpdates(manual?: boolean): Promise<UpdateSnapshot>;

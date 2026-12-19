@@ -2,16 +2,47 @@
  * Number and time shapes for the screen. No imports and no DOM, so the tests can load it as is.
  */
 
+/** Making a formatter costs far more than using it, so each one is made once. Few languages, few shapes. */
+const numberFormats = new Map<string, Intl.NumberFormat>();
+
+/** Same text as toLocaleString with these decimals. */
+export function formatNumber(value: number, locale: string, maxDecimals = 3, minDecimals = 0): string {
+  const key = `${locale}|${minDecimals}|${maxDecimals}`;
+  let format = numberFormats.get(key);
+  if (!format) {
+    format = new Intl.NumberFormat(locale, { minimumFractionDigits: minDecimals, maximumFractionDigits: maxDecimals });
+    numberFormats.set(key, format);
+  }
+  return format.format(value);
+}
+
+const DAY_SHAPES = {
+  short: { day: '2-digit', month: '2-digit' },
+  long: { weekday: 'short', day: '2-digit', month: '2-digit' },
+  weekday: { weekday: 'short' },
+} as const satisfies Record<string, Intl.DateTimeFormatOptions>;
+const dayFormats = new Map<string, Intl.DateTimeFormat>();
+
+/** A history day (YYYY-MM-DD) for the screen. The day is read and written in UTC, so the PC's time zone never moves it. */
+export function formatDay(day: string, locale: string, shape: keyof typeof DAY_SHAPES): string {
+  const key = `${locale}|${shape}`;
+  let format = dayFormats.get(key);
+  if (!format) {
+    format = new Intl.DateTimeFormat(locale, { ...DAY_SHAPES[shape], timeZone: 'UTC' });
+    dayFormats.set(key, format);
+  }
+  return format.format(new Date(`${day}T12:00:00Z`));
+}
+
 /** "157,6 M" in Portuguese and Spanish, "157.6 M" in English; always one decimal. */
 export function compactNumber(value: number, locale: string): string {
   const abs = Math.abs(value);
   const sign = value < 0 ? '-' : '';
-  const one = (n: number): string =>
-    n.toLocaleString(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  const one = (n: number): string => formatNumber(n, locale, 1, 1);
   if (abs >= 1e9) return `${sign}${one(abs / 1e9)}\u00a0B`;
   if (abs >= 1e6) return `${sign}${one(abs / 1e6)}\u00a0M`;
   if (abs >= 1e3) return `${sign}${one(abs / 1e3)}\u00a0k`;
-  return `${sign}${Math.round(abs).toLocaleString(locale)}`;
+  return `${sign}${formatNumber(Math.round(abs), locale)}`;
 }
 
 export type SpanUnit = 'min' | 'h' | 'days' | 'over30';

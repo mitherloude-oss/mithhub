@@ -8,7 +8,7 @@ import { arenaLeft, bestStage, dungeonsToday, guildBossLeft, nextChests, playedT
 import { getEcoTranslations } from './eco-i18n.js';
 import { h } from './eco-views.js';
 import type { HistoryMetric } from '../shared/history.js';
-import { compactNumber, localDayKey, sameShortNumber, shortSpan, supplySpan, supplyTone } from './format.js';
+import { compactNumber, formatDay, formatNumber, localDayKey, sameShortNumber, shortSpan, supplySpan, supplyTone } from './format.js';
 import { compareToday, daySeries, lastDays } from './home-math.js';
 import { L } from './messages.js';
 import { confirmRenamed, openRenameField } from './profile-rename.js';
@@ -27,7 +27,7 @@ type Kind = 'hunting' | 'human' | 'stopped' | 'city' | 'loading' | 'signin' | 'b
 type Child = Node | string | null | undefined | false;
 
 const lang = (): string => document.documentElement.lang || 'pt-BR';
-const num = (value: number): string => value.toLocaleString(lang());
+const num = (value: number): string => formatNumber(value, lang());
 const short = (value: number): string => compactNumber(value, lang());
 
 /** Rebuilds an element's children only when what it shows changed. */
@@ -850,7 +850,7 @@ export class SimpleView {
         column.bar.dataset.height = height;
         column.bar.style.height = height;
       }
-      setText(column.day, i === WEEK_DAYS - 1 ? L`hoje` : new Date(`${days[i]}T12:00:00`).toLocaleDateString(lang(), { weekday: 'short' }).replace('.', ''));
+      setText(column.day, i === WEEK_DAYS - 1 ? L`hoje` : formatDay(days[i], lang(), 'weekday').replace('.', ''));
     });
   }
 

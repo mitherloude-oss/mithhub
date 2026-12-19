@@ -94,7 +94,7 @@ export interface GameConfig {
   autoHuntByProfile?: Record<string, boolean>;
 }
 
-export const HUB_SWITCHES = ['returnToHunt', 'reloadStopped', 'autoSimple', 'firstSteps'] as const;
+export const HUB_SWITCHES = ['returnToHunt', 'reloadStopped', 'autoSimple', 'valorLight', 'valorLightNotice', 'firstSteps'] as const;
 export type HubSwitch = (typeof HUB_SWITCHES)[number];
 
 export interface AppConfig {
@@ -135,6 +135,10 @@ export interface AppConfig {
   returnToHunt?: boolean;
   reloadStopped?: boolean;
   autoSimple?: boolean;
+  /** ValorIdle accounts side by side use the game's own economy mode. On unless turned off. */
+  valorLight?: boolean;
+  /** The home screen tells about it until it is closed. */
+  valorLightNotice?: boolean;
   /** Shows the welcome on the home screen; only in a new installation, until it is closed. */
   firstSteps?: boolean;
   /** Windows does not put the PC to sleep while the hub is open; the screen may still turn off. */

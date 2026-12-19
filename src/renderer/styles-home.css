@@ -972,3 +972,8 @@
   gap: 8px 32px;
   margin-top: 10px;
 }
+
+.home-welcome-actions {
+  display: flex;
+  gap: 8px;
+}

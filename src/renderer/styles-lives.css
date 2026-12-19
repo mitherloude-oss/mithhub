@@ -111,6 +111,35 @@ details.lv-auto > summary {
   border-top: 0;
 }
 
+.lv-account-bonus {
+  grid-column: 1 / -1;
+  flex-wrap: wrap;
+}
+
+.lv-chip {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.lv-chip[aria-pressed='true'] {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.lv-chip:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.lv-note.is-warn {
+  color: var(--warn);
+}
+
 .lv-account-who {
   display: flex;
   flex-direction: column;

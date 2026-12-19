@@ -9,14 +9,15 @@ import { applyLaunchAtLogin } from './startup';
 import { IPC_CHANNELS, type IpcChannel } from '../shared/ipc';
 import {
   LIVES_PARTITION,
+  LIVES_ISOLATED_PROFILE_KEY,
   MAX_LIVES_PER_ACCOUNT,
-  MAX_OPEN_LIVE_STREAMS,
   OPTIONAL_TABS,
   type ActiveSection,
   type OptionalTab,
   type LiveLayoutMode,
   type LivePlatform,
 } from '../shared/lives';
+import { isLiveBonus, type LiveBonus } from '../shared/live-redeem';
 import { LIVE_CHECK_CHOICES } from '../shared/live-rotation';
 import { APP_PALETTES } from '../shared/palette';
 import type { AutoHuntEntry } from '../shared/pokeidle-autohunt';
@@ -390,6 +391,8 @@ export function registerIpc(
         returnToHunt: value.returnToHunt ?? config().returnToHunt,
         reloadStopped: value.reloadStopped ?? config().reloadStopped,
         autoSimple: value.autoSimple ?? config().autoSimple,
+        valorLight: value.valorLight ?? config().valorLight,
+        valorLightNotice: config().valorLightNotice,
         firstSteps: config().firstSteps,
         playerName: value.playerName ?? config().playerName,
       }),
@@ -513,6 +516,11 @@ export function registerIpc(
     requireValid(typeof count === 'number' && Number.isInteger(count) && count >= 0 && count <= MAX_LIVES_PER_ACCOUNT, L`Limite de lives inválido`);
     await lives.setAccountLives(profileId, count);
   });
+  state(IPC_CHANNELS.livesSetRedeem, (accountId, bonuses) => {
+    requireValid(accountId === LIVES_ISOLATED_PROFILE_KEY || (isText(accountId) && config().profiles.some((p) => p.id === accountId)), L`Perfil inválido`);
+    requireValid(Array.isArray(bonuses) && bonuses.every(isLiveBonus), L`Valor inválido`);
+    lives.setRedeem(accountId as string, bonuses as LiveBonus[]);
+  });
   state(IPC_CHANNELS.livesOpenChannel, (input, fallbackPlatform, pin, accountId) => {
     requireValid(isText(input), L`Canal inválido`);
     const platform: LivePlatform = isLivePlatform(fallbackPlatform) ? fallbackPlatform : 'twitch';
@@ -599,7 +607,7 @@ export function registerIpc(
       typeof value === 'number' &&
         Number.isInteger(value) &&
         value >= 1 &&
-        value <= MAX_OPEN_LIVE_STREAMS,
+        value <= MAX_LIVES_PER_ACCOUNT,
       L`Limite de lives inválido`,
     );
     lives.setMaxOpenStreams(value);

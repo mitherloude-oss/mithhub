@@ -22,6 +22,7 @@ describe('own hub', () => {
     const fresh = validateAndNormalizeConfig(createDefaultConfig());
     assert.deepEqual([fresh.returnToHunt, fresh.reloadStopped, fresh.autoSimple, fresh.firstSteps], [false, false, false, true]);
     assert.deepEqual([fresh.lives?.autoClaimChests, fresh.lives?.openOnStart], [false, false]);
+    assert.deepEqual([fresh.valorLight, validateAndNormalizeConfig({ ...createDefaultConfig(), valorLight: false }).valorLight], [undefined, false]);
     const { returnToHunt: _a, reloadStopped: _b, autoSimple: _c, firstSteps: _d, ...older } = createDefaultConfig();
     const kept = validateAndNormalizeConfig(older);
     assert.deepEqual([kept.returnToHunt, kept.reloadStopped, kept.autoSimple, kept.firstSteps], [undefined, undefined, undefined, undefined]);

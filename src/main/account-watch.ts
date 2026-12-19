@@ -4,6 +4,7 @@ import { shouldForwardUniversalAlert } from '../shared/discord-bridge';
 import {
   accountTotals,
   addOpenTime,
+  localDay,
   normalizeHistory,
   recentDays,
   recordProgress,
@@ -57,6 +58,10 @@ export class AccountWatch {
   private dirty = false;
   private savedAt = 0;
   private checkedAt = Date.now();
+  /** The log of happenings has something the file does not. */
+  private logDirty = false;
+  /** The history only moves at each check, but the screen asks for it many times in between. */
+  private shown: { day: string; recent: ProgressHistory; totals: Record<string, AccountTotals> } | null = null;
 
   constructor(private readonly options: AccountWatchOptions) {
     this.history = normalizeHistory(readDataFile(options.historyFile));
@@ -75,7 +80,22 @@ export class AccountWatch {
   }
 
   get recentHistory(): ProgressHistory {
-    const shown = new Set(recentDays(Date.now()));
+    return this.forScreen().recent;
+  }
+
+  get totals(): Record<string, AccountTotals> {
+    return this.forScreen().totals;
+  }
+
+  private forScreen(): NonNullable<AccountWatch['shown']> {
+    const now = Date.now();
+    const day = localDay(now);
+    if (this.shown?.day !== day) this.shown = { day, recent: this.recentOf(now), totals: accountTotals(this.history, now) };
+    return this.shown;
+  }
+
+  private recentOf(now: number): ProgressHistory {
+    const shown = new Set(recentDays(now));
     return Object.fromEntries(
       Object.entries(this.history).map(([key, account]): [string, HistoryAccount] => [
         key,
@@ -85,10 +105,6 @@ export class AccountWatch {
         },
       ]),
     );
-  }
-
-  get totals(): Record<string, AccountTotals> {
-    return accountTotals(this.history, Date.now());
   }
 
   dispose(): void {
@@ -101,6 +117,7 @@ export class AccountWatch {
 
   private check(): void {
     const now = Date.now();
+    this.shown = null;
     const read = this.options.read();
     for (const [profileId, account] of Object.entries(read.pokeidle)) if (account.status === 'hunting') this.hunted.add(profileId);
     const input = { ...read, huntedSinceStart: [...this.hunted] };
@@ -119,9 +136,11 @@ export class AccountWatch {
     const logged = recordAlerts(this.happened, current, now);
     const switched = recordLiveSwitch(this.happened, this.options.lastLiveSwitch());
     if (logged || switched) trimHappenings(this.happened, now);
+    // While a problem lasts, the time of the last save tells when it was last seen.
+    if (logged || switched || current.length > 0) this.logDirty = true;
     const changed = logged || switched || fresh.length > 0 || current.length !== this.active.length;
     this.active = current;
-    if (changed) this.dirty = true;
+    if (changed || this.logDirty) this.dirty = true;
     if (now - this.savedAt >= SAVE_INTERVAL_MS) this.save();
     if (this.options.alertsEnabled()) {
       for (const alert of fresh) {
@@ -165,8 +184,11 @@ export class AccountWatch {
     try {
       const now = Date.now();
       writeDataFile(this.options.historyFile, JSON.stringify(this.history));
-      this.happened.savedAt = now;
-      writeDataFile(this.options.happeningsFile, JSON.stringify(this.happened));
+      if (this.logDirty) {
+        this.happened.savedAt = now;
+        writeDataFile(this.options.happeningsFile, JSON.stringify(this.happened));
+        this.logDirty = false;
+      }
       this.dirty = false;
       this.savedAt = now;
     } catch {

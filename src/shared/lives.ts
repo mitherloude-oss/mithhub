@@ -1,4 +1,5 @@
 import type { LiveActivity } from './live-log';
+import type { LiveBonus, LiveRedemption } from './live-redeem';
 import type { LiveCheckMinutes, LiveCheckReport } from './live-rotation';
 
 export type ActiveSection = 'home' | 'profile' | 'games' | 'lives' | 'catalog';
@@ -19,10 +20,13 @@ export type LiveAuthStatus = 'authenticated' | 'anonymous' | 'unknown';
 export const LIVES_PARTITION = 'persist:lives';
 export const LIVES_ISOLATED_PROFILE_KEY = '__isolated__';
 
+/** A stream's page asks whether to start in 160p; src/preload/live.ts has the same text. */
+export const LIVE_LOW_QUALITY_CHANNEL = 'idle-viewer:live-low-quality';
+
 /** Of all accounts together. */
-export const MAX_OPEN_LIVE_STREAMS = 16;
-/** Streams each extra account can keep open. */
-export const MAX_LIVES_PER_ACCOUNT = 4;
+export const MAX_OPEN_LIVE_STREAMS = 48;
+/** Streams each account can keep open; the person picks, and the screen shows the memory it takes. */
+export const MAX_LIVES_PER_ACCOUNT = 12;
 /** Twitch credits points in this many streams of an account at the same time. */
 const TWITCH_AT_ONCE = 2;
 /** One Twitch and one Kick: most of the bonus for a fraction of the memory. */
@@ -57,8 +61,12 @@ export interface LivesConfig {
   maxOpenStreamsChosen?: boolean;
   /** Profile ID whose Electron partition is shared by Lives (`null` = isolated `persist:lives`). */
   sessionProfileId?: string | null;
-  /** Other accounts that also keep streams open, each with its own login: profile ID and how many (1 to 4). */
+  /** Other accounts that also keep streams open, each with its own login: profile ID and how many (1 to 12). */
   livesByAccount?: Record<string, number>;
+  /** PokeIdle bonuses each account buys by itself with its channel points; nothing unless chosen. */
+  redeemByAccount?: Record<string, LiveBonus[]>;
+  /** The last ones bought: whose turn is next, and what the screen shows. */
+  redemptions?: LiveRedemption[];
   /** Per-profile game IDs selected for loading online lives (key = profileId or '__isolated__'; omitted = all supported games). */
   enabledGamesByProfile?: Record<string, string[]>;
   /** Last channel points seen, per session profile and channel id. */
@@ -123,6 +131,12 @@ export interface LiveAccountState {
   max: number;
   open: number;
   auth: Record<LivePlatform, LiveAuthStatus>;
+  /** Bonuses it buys with channel points. */
+  redeem: LiveBonus[];
+  /** The last one bought. */
+  lastRedemption: LiveRedemption | null;
+  /** Why the last try bought nothing. */
+  redeemProblem: string | null;
 }
 
 export interface LivePanelRuntimeState {

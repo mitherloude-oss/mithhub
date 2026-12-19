@@ -1,5 +1,6 @@
 import type { IdleViewerApi } from '../shared/ipc.js';
 import type { LiveDay } from '../shared/live-log.js';
+import type { LiveBonus } from '../shared/live-redeem.js';
 import type { LiveAccountState, LiveChannel, LiveLayoutMode, LivePanelRuntimeState, LivePlatform, LivesSnapshot } from '../shared/lives.js';
 import type { GameConfig, ViewerStateSnapshot } from '../shared/types.js';
 import { button, formatCompactNumber, h, type Tone } from './eco-views.js';
@@ -16,10 +17,22 @@ const ISOLATED = '__isolated__';
 /** Twitch credits points in this many streams of an account at the same time. */
 const TWITCH_AT_ONCE = 2;
 /** Same values as MAX_LIVES_PER_ACCOUNT and MAX_OPEN_LIVE_STREAMS in shared. */
-const PER_ACCOUNT: readonly number[] = [0, 1, 2, 3, 4];
-const LIVES_AT_ONCE = 16;
-/** Memory of one stream, measured with the hub open. */
-const GB_PER_LIVE = 0.4;
+const PER_ACCOUNT: readonly number[] = Array.from({ length: 13 }, (_, n) => n);
+const LIVES_AT_ONCE = 48;
+/** Memory of one stream in 160p, measured with the hub open. */
+const GB_PER_LIVE = 0.45;
+/** Past this, the note about the memory turns into a warning. */
+const HEAVY_GB = 6;
+/** Same bonuses and prices as LIVE_BONUS_RULES in shared. */
+const BONUSES: ReadonlyArray<{ id: LiveBonus; cost: number }> = [
+  { id: 'xp', cost: 300 },
+  { id: 'capture', cost: 500 },
+  { id: 'shiny', cost: 1000 },
+];
+
+function bonusName(bonus: LiveBonus): string {
+  return { xp: L`+15% XP`, capture: L`+15% Captura`, shiny: L`+15% Shiny` }[bonus];
+}
 
 const platformName = (platform: LivePlatform): string => (platform === 'twitch' ? 'Twitch' : 'Kick');
 const lang = (): string => document.documentElement.lang || 'pt-BR';
@@ -265,6 +278,10 @@ class AccountRow {
   private readonly count = document.createElement('select');
   private readonly open = h('span', 'lv-note');
   private readonly logins: Record<LivePlatform, HTMLButtonElement>;
+  private readonly bonuses: HTMLButtonElement[];
+  private readonly bonusNote = h('span', 'lv-note');
+  private redeem: LiveBonus[] = [];
+  private main = false;
 
   constructor(
     private readonly id: string,
@@ -279,18 +296,30 @@ class AccountRow {
     };
     this.logins = { twitch: login('twitch'), kick: login('kick') };
     this.count.className = 'input lv-limit';
-    this.count.addEventListener('change', () => run(api.livesSetAccount(this.id, Number(this.count.value))));
-    this.root.append(h('div', 'lv-account-who', this.name, this.games), this.count, h('div', 'lv-inline', this.logins.twitch, this.logins.kick), this.open);
+    this.count.addEventListener('change', () => {
+      const count = Number(this.count.value);
+      run(this.main ? api.livesSetMaxOpenStreams(count) : api.livesSetAccount(this.id, count));
+    });
+    this.bonuses = BONUSES.map(({ id: bonus, cost }) => {
+      const el = button(`${bonusName(bonus)} · ${num(cost)}`, 'lv-chip', () =>
+        run(api.livesSetRedeem(this.id, this.redeem.includes(bonus) ? this.redeem.filter((one) => one !== bonus) : [...this.redeem, bonus])),
+      );
+      el.title = L`1 hora de bônus no PokeIdle por ${num(cost)} pontos do canal`;
+      return el;
+    });
+    const bonuses = h('div', 'lv-inline', h('span', 'lv-note', L`Resgatar:`), ...this.bonuses, this.bonusNote);
+    bonuses.classList.add('lv-account-bonus');
+    this.root.append(h('div', 'lv-account-who', this.name, this.games), this.count, h('div', 'lv-inline', this.logins.twitch, this.logins.kick), this.open, bonuses);
   }
 
   update(account: LiveAccountState, name: string, games: string, mainLimit: number): void {
     setText(this.name, name);
-    setText(this.games, account.main ? L`Conta principal. O número dela é o de "Lives ao mesmo tempo".` : games);
-    const choices = account.main ? [mainLimit] : PER_ACCOUNT;
-    if (this.count.options.length !== choices.length || (account.main && this.count.value !== String(mainLimit))) {
+    setText(this.games, account.main ? L`Conta principal` : games);
+    this.main = account.main;
+    const choices = account.main ? PER_ACCOUNT.slice(1) : PER_ACCOUNT;
+    if (this.count.options.length !== choices.length) {
       this.count.replaceChildren(...choices.map((n) => new Option(n === 0 ? L`Nenhuma` : n === 1 ? L`1 live` : L`${n} lives`, String(n))));
     }
-    this.count.disabled = account.main;
     label(this.count, L`Lives de ${name}`);
     if (document.activeElement !== this.count || this.count.value === '') this.count.value = String(account.main ? mainLimit : account.max);
     for (const platform of PLATFORMS) {
@@ -299,6 +328,16 @@ class AccountRow {
       this.logins[platform].classList.toggle('is-on', on);
       setText(this.logins[platform].lastElementChild as HTMLElement, on ? L`${platformName(platform)} conectada` : L`Entrar na ${platformName(platform)}`);
     }
+    this.redeem = account.redeem;
+    const off = account.max === 0;
+    this.bonuses.forEach((el, i) => {
+      el.setAttribute('aria-pressed', String(account.redeem.includes(BONUSES[i].id)));
+      el.disabled = off;
+    });
+    const last = account.lastRedemption;
+    const at = last ? new Date(last.at).toLocaleString(lang(), { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
+    setText(this.bonusNote, off || account.redeem.length === 0 ? '' : account.redeemProblem ?? (last ? L`Último: ${bonusName(last.bonus)} em ${at}` : L`Assim que um canal tiver os pontos.`));
+    this.bonusNote.classList.toggle('is-warn', !off && account.redeem.length > 0 && account.redeemProblem !== null);
     setText(this.open, account.max === 0 ? '' : account.open === 1 ? L`1 aberta` : L`${account.open} abertas`);
   }
 }
@@ -329,7 +368,6 @@ class LivesPage {
   private readonly accountsNote = h('p', 'lv-note');
   private readonly accountsBox = document.createElement('details');
   private readonly accountRows = new Map<string, AccountRow>();
-  private accountsOpened = false;
   private readonly openAs = document.createElement('select');
   private openAsSignature = '';
   private gamesSignature = '';
@@ -463,7 +501,7 @@ class LivesPage {
       ),
       this.waiting,
       this.lastSwitch,
-      h('p', 'lv-note', L`Na Kick os pontos caem sozinhos e não existe baú. Trocar pontos por bônus é com você, no site.`),
+      h('p', 'lv-note', L`Na Kick os pontos caem sozinhos e não existe baú. Não precisa seguir o canal: basta assistir com a conta conectada.`),
       h(
         'details',
         'lv-more',
@@ -496,14 +534,15 @@ class LivesPage {
     );
   }
 
-  /** Closed until an account besides the main one is on. */
   private accountsCard(): HTMLElement {
     this.accountsBox.className = 'lv-card lv-auto';
+    this.accountsBox.open = true;
     this.accountsBox.append(
-      h('summary', 'lv-title', L`Lives por conta`),
+      h('summary', 'lv-title', L`Lives e resgates por conta`),
       h('p', 'lv-note', L`Cada conta usa o próprio login da Twitch e da Kick, e um canal nunca abre em duas contas ao mesmo tempo. Escolha quantas lives cada uma mantém abertas.`),
       this.accounts,
       this.accountsNote,
+      h('p', 'lv-note', L`Resgatar troca os pontos do canal por 1 hora de bônus no PokeIdle, e as horas somam. Com mais de um marcado, eles se revezam em cada canal. A Twitch ou a Kick precisa estar vinculada na sua ficha do jogo. O hub nunca usa Bits nem dinheiro.`),
       h('p', 'lv-note', L`A Twitch pune audiência falsa. Usar mais de uma conta sua é por sua conta e risco.`),
     );
     return this.accountsBox;
@@ -529,15 +568,11 @@ class LivesPage {
     }
     const on = lives.accounts.filter(({ max }) => max > 0);
     const total = on.reduce((sum, { max }) => sum + max, 0);
-    const gb = (Math.min(total, LIVES_AT_ONCE) * GB_PER_LIVE).toLocaleString(lang(), { maximumFractionDigits: 1 });
-    setText(
-      this.accountsNote,
-      total > LIVES_AT_ONCE ? L`Total escolhido: ${total}. O hub abre no máximo ${LIVES_AT_ONCE}, cerca de ${gb} GB de memória.` : L`Total escolhido: ${total}, cerca de ${gb} GB de memória.`,
-    );
-    if (on.length > 1 && !this.accountsOpened) {
-      this.accountsOpened = true;
-      this.accountsBox.open = true;
-    }
+    const memory = Math.min(total, LIVES_AT_ONCE) * GB_PER_LIVE;
+    const gb = memory.toLocaleString(lang(), { maximumFractionDigits: 1 });
+    const twitchNote = on.some(({ max }) => max > 2) ? ` ${L`A Twitch só conta pontos em ${TWITCH_AT_ONCE} lives por vez em cada conta.`}` : '';
+    setText(this.accountsNote, (memory > HEAVY_GB ? L`Total escolhido: ${total}, cerca de ${gb} GB de memória. É bastante: o PC pode ficar lento.` : L`Total escolhido: ${total}, cerca de ${gb} GB de memória.`) + twitchNote);
+    this.accountsNote.classList.toggle('is-warn', memory > HEAVY_GB);
 
     this.openAs.hidden = on.length < 2;
     const options = on.map(({ id }) => [id, L`Abrir em ${accountName(state, id)}`]);

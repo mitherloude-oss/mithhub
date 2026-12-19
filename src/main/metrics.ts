@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { app, type BaseWindow } from 'electron';
 import {
   aggregateEntityMetrics,
+  ownRamKb,
   type LiveProcessRef,
   type PanelProcessRef,
   type ProcessMetricSample,
@@ -160,7 +161,6 @@ export class ResourceMonitor {
     let appRamKb = 0;
     let rawCpuPercent = 0;
     let processCount = 0;
-    const logicalCores = Math.max(1, os.cpus()?.length || 1);
     const byPid = new Map<number, ProcessMetricSample>();
     try {
       const metrics = app.getAppMetrics();
@@ -168,15 +168,13 @@ export class ResourceMonitor {
       for (const proc of metrics) {
         // Use true non-double-counted memory:
         // - Linux: PSS from /proc/<pid>/smaps_rollup (avoids counting shared Chromium libs N times)
-        // - Windows/macOS: privateBytes when reported > 0, else workingSetSize
+        // - Windows/macOS: close to what the Task Manager shows (see ownRamKb)
         const pssKb = this.readLinuxProcessPssKb(proc.pid);
         let procRamKb: number;
         if (pssKb !== null) {
           procRamKb = pssKb;
-        } else if (proc.memory?.privateBytes && proc.memory.privateBytes > 0) {
-          procRamKb = proc.memory.privateBytes;
         } else {
-          procRamKb = proc.memory?.workingSetSize ?? 0;
+          procRamKb = ownRamKb(proc.memory?.workingSetSize ?? 0, proc.memory?.privateBytes);
         }
         const procRawCpu = proc.cpu?.percentCPUUsage ?? 0;
         appRamKb += procRamKb;
@@ -184,7 +182,8 @@ export class ResourceMonitor {
         if (proc.pid > 0) {
           byPid.set(proc.pid, {
             ramBytes: Math.max(0, Math.round(procRamKb * 1024)),
-            cpuPercent: Math.min(100, Math.max(0, procRawCpu / logicalCores)),
+            // Electron already divides by the number of logical cores.
+            cpuPercent: Math.min(100, Math.max(0, procRawCpu)),
           });
         }
       }
@@ -205,7 +204,7 @@ export class ResourceMonitor {
 
     const appCpuPercent = Math.min(
       100,
-      Math.max(0, Math.round((rawCpuPercent / logicalCores) * 10) / 10),
+      Math.max(0, Math.round(rawCpuPercent * 10) / 10),
     );
     const systemCpuPercent = this.sampleSystemCpuPercent();
     const totalMem = os.totalmem();

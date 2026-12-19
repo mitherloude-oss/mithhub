@@ -331,4 +331,9 @@ export const MESSAGES: Readonly<Record<string, readonly [en: string, es: string]
   "Fase inválida": ["Invalid stage", "Fase inválida"],
   "Entrar na {0} com a conta {1}": ["Sign in to {0} with the account {1}", "Entrar en {0} con la cuenta {1}"],
   "Nas outras contas: {0} aberta(s).": ["In the other accounts: {0} opened.", "En las otras cuentas: {0} abierta(s)."],
+  "{0}: o painel de pontos não abriu. Tento de novo em 10 min.": ["{0}: the points panel did not open. Trying again in 10 min.", "{0}: el panel de puntos no se abrió. Lo intento de nuevo en 10 min."],
+  "{0}: este canal não tem o bônus escolhido.": ["{0}: this channel does not have the chosen bonus.", "{0}: este canal no tiene el bono elegido."],
+  "{0}: o preço do bônus é maior que o normal. Nada foi gasto.": ["{0}: the bonus costs more than usual. Nothing was spent.", "{0}: el bono cuesta más de lo normal. No se gastó nada."],
+  "{0}: o bônus está pausado ou esgotado agora.": ["{0}: the bonus is paused or sold out right now.", "{0}: el bono está pausado o agotado ahora."],
+  "{0}: o site não confirmou o resgate. Confira nele; tento de novo em 1 h.": ["{0}: the site did not confirm the redemption. Check it there; trying again in 1 h.", "{0}: el sitio no confirmó el canje. Compruébalo allí; lo intento de nuevo en 1 h."],
 };

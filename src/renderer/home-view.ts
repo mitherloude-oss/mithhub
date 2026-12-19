@@ -5,7 +5,7 @@ import type { IdleViewerApi } from '../shared/ipc.js';
 import type { GameConfig, ProfileId, ViewerStateSnapshot } from '../shared/types.js';
 import { describeAccount, describeGame } from './account-line.js';
 import { button, h, profileLabel } from './eco-views.js';
-import { compactNumber } from './format.js';
+import { compactNumber, formatDay, formatNumber } from './format.js';
 import { compareToday, daySeries, HOME_DAYS, lastDays, type DaySeries } from './home-math.js';
 import { icon } from './icons.js';
 import { L } from './messages.js';
@@ -56,12 +56,11 @@ function amount(metric: HistoryMetric, value: number): string {
   if (metric === 'playedMs') return hoursText(value);
   if (value >= 1000) return compactNumber(value, lang());
   // Only means have a fraction, and "1,3 shinies" says more than "1".
-  return value.toLocaleString(lang(), { maximumFractionDigits: value < 100 ? 1 : 0 });
+  return formatNumber(value, lang(), value < 100 ? 1 : 0);
 }
 
-const dateOf = (day: string): Date => new Date(`${day}T12:00:00`);
-const shortDay = (day: string): string => dateOf(day).toLocaleDateString(lang(), { day: '2-digit', month: '2-digit' });
-const longDay = (day: string): string => dateOf(day).toLocaleDateString(lang(), { weekday: 'short', day: '2-digit', month: '2-digit' });
+const shortDay = (day: string): string => formatDay(day, lang(), 'short');
+const longDay = (day: string): string => formatDay(day, lang(), 'long');
 
 const shinyCount = (n: number): string => (n === 1 ? L`1 shiny hoje` : L`${n} shinies hoje`);
 
@@ -428,6 +427,7 @@ export class HomeView {
   private readonly alerts = h('div', 'home-alerts');
   private readonly welcome = h('section', 'home-welcome hidden');
   private welcomeSignature = '';
+  private readonly lightNotice = h('section', 'home-welcome hidden');
   private readonly newest = h('div', 'home-event');
   private readonly events = h('div', 'home-events');
   private readonly toggle = button('', 'btn btn-ghost btn-sm', () => this.toggleEvents());
@@ -454,7 +454,7 @@ export class HomeView {
   ) {
     this.tip.setAttribute('aria-hidden', 'true');
     this.happened = h('section', 'home-happened hidden', h('div', 'home-happened-head', this.newest, this.toggle), this.events);
-    this.inner = h('div', 'home-inner home-main', h('header', 'home-top', this.title, this.calm, this.alerts), this.welcome, this.happened, this.gamesEl, this.tip);
+    this.inner = h('div', 'home-inner home-main', h('header', 'home-top', this.title, this.calm, this.alerts), this.welcome, this.lightNotice, this.happened, this.gamesEl, this.tip);
     root.append(this.inner);
     // An alert that went away while the pointer was on the list leaves as soon as the pointer does.
     for (const event of ['pointerleave', 'focusout']) this.alerts.addEventListener(event, () => setTimeout(() => this.state && this.drawAlerts(this.state)));
@@ -474,7 +474,28 @@ export class HomeView {
     this.drawWelcome(state);
     this.drawAlerts(state);
     this.drawHappenings(state);
+    this.drawLightNotice(state);
     this.drawGames(state);
+  }
+
+  /** It comes on, and touches the game's own settings: the person has to know, and how to stop it. */
+  private drawLightNotice(state: ViewerStateSnapshot): void {
+    const { config } = state;
+    const accounts = config.games.find((game) => game.id === 'valoridle')?.profileIds.length ?? 0;
+    const show = accounts > 1 && config.valorLight !== false && config.valorLightNotice !== false;
+    this.lightNotice.classList.toggle('hidden', !show);
+    if (!show || this.lightNotice.lang === (config.language ?? 'pt-BR')) return;
+    this.lightNotice.lang = config.language ?? 'pt-BR';
+    const close = (): Promise<unknown> => this.api.setHubSwitch('valorLightNotice', false);
+    this.lightNotice.replaceChildren(
+      h(
+        'div',
+        'home-welcome-head',
+        h('h3', '', L`Luta leve no ValorIdle está ligada`),
+        h('div', 'home-welcome-actions', button(L`Entendi`, 'btn btn-primary btn-sm', () => this.run(close())), button(L`Desligar`, 'btn btn-secondary btn-sm', () => this.run(this.api.setHubSwitch('valorLight', false).then(close)))),
+      ),
+      h('p', '', L`Com as contas lado a lado, o hub liga o Modo economia e a qualidade baixa do próprio jogo, e o PC trabalha bem menos. O farm continua igual. Em tela cheia, a luta volta. Os termos do jogo proíbem automação: o risco é da sua conta. Dá para mudar em Configurar.`),
+    );
   }
 
   /** A new installation: how to start, and what each person wants the hub to do alone. */

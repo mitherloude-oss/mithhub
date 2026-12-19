@@ -31,6 +31,9 @@ import {
   getProfileSession,
   isGoogleEmbeddedRejectionUrl,
 } from './sessions';
+import * as path from 'node:path';
+import { VALOR_GAME_ID } from '../shared/summary';
+import { ValorLight } from './valor-light';
 import { startAddress } from '../shared/game-link';
 import { L } from '../shared/messages';
 import { fitZoomFor, savedZoomFor, withGameZoom, withoutZoom, withPanelZoom } from '../shared/zoom';
@@ -119,6 +122,7 @@ export class PanelManager {
   private readonly controlInput = new Set<WebContents>();
   private readonly accountWindows = new Map<string, BrowserWindow>();
   private readonly popups: PopupManager;
+  private readonly valorLight: ValorLight;
   private focusedProfileId: string | null = null;
   private readonly shortcutPages = new Set<string>();
   private readonly inputAt = new Map<string, number>();
@@ -159,6 +163,18 @@ export class PanelManager {
     ) => void,
   ) {
     this.popups = new PopupManager(window);
+    this.valorLight = new ValorLight(
+      path.join(app.getPath('userData'), 'valoridle-luta.json'),
+      () => this.config.valorLight !== false,
+      () =>
+        [...this.panels.values()]
+          .filter(({ state }) => state.gameId === VALOR_GAME_ID)
+          .map(({ state, view, displayed }) => ({
+            profileId: state.profileId,
+            contents: view.webContents,
+            alone: displayed ? this.panelRects.length === 1 : null,
+          })),
+    );
     window.on('minimize', this.placePanels);
     window.on('restore', this.placePanels);
     window.on('hide', this.placePanels);
@@ -453,6 +469,7 @@ export class PanelManager {
       }
     }
     this.placePanels();
+    this.valorLight.sync();
     this.onStateChange();
   }
 
@@ -815,6 +832,7 @@ export class PanelManager {
   }
 
   dispose(): void {
+    this.valorLight.dispose();
     this.window.off('minimize', this.placePanels);
     this.window.off('restore', this.placePanels);
     this.window.off('hide', this.placePanels);

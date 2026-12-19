@@ -1,4 +1,5 @@
-import { BaseWindow, powerMonitor, shell, WebContentsView, type Rectangle, type Session } from 'electron';
+import path from 'node:path';
+import { BaseWindow, ipcMain, powerMonitor, shell, WebContentsView, type IpcMainEvent, type Rectangle, type Session } from 'electron';
 import { readDataFile, writeDataFile } from '../config/safe-file';
 import {
   buildLiveChannelId,
@@ -7,6 +8,7 @@ import {
   filterLiveChannelsByEnabledGames,
   getSupportedLiveGameIds,
   isAllowedLiveExternalUrl,
+  LIVE_LOW_QUALITY_CHANNEL,
   LIVES_PARTITION,
   MAX_LIVES_PER_ACCOUNT,
   MAX_OPEN_LIVE_STREAMS,
@@ -29,6 +31,7 @@ import {
   type LiveSourceDiagnostic,
   type LoadOnlineLivesResult,
 } from '../shared/lives';
+import { cleanBonuses, LIVE_BONUS_RULES, nextRedemption, redeemInPage, REDEMPTIONS_KEPT, type LiveBonus, type RedeemAnswer } from '../shared/live-redeem';
 import { addLiveGain, liveActivity, normalizeLiveLog, NOT_EARNING_AFTER_MS, type LiveLog } from '../shared/live-log';
 import {
   channelLeftFor,
@@ -65,6 +68,8 @@ interface LivePanel {
   /** Clicks in a row on a chest that stays there; after some, it is left alone for a while. */
   chestTries: number;
   chestPausedUntil: number;
+  /** No redemption is tried here before this. */
+  redeemPausedUntil: number;
   /** The balance was read since the stream opened: only from then on a bigger number is a gain. */
   pointsRead?: boolean;
   /** Where the video was at the last look, and for how many looks it has not moved. */
@@ -76,6 +81,7 @@ interface LivePanel {
   earnedAt: number;
   earnedOnce?: boolean;
   openedAt: number;
+  freeMemoryAt: number;
   /** First look that found the stream off; it only counts as ended when a later one agrees. */
   offSince?: number;
 }
@@ -84,10 +90,17 @@ const MINI_ZOOM = 0.55;
 const FULL_ZOOM = 1.0;
 const PLAYER_POLL_MS = 8000;
 const POINTS_READ_MS = 60_000;
+/** Memory is given back once the page settled, and then from time to time. */
+const FREE_MEMORY_FIRST_MS = 90_000;
+const FREE_MEMORY_EVERY_MS = 10 * 60_000;
 const SAVE_LOG_MS = 60_000;
-/** After starting, the partners are only known once the game logged in: it tries for this long. */
+/** After starting, the partners are only known once the game logged in: it tries often for this long. */
 const START_WINDOW_MS = 10 * 60_000;
 const START_RETRY_MS = 30_000;
+/** Then, while there are free places, it only looks from time to time. */
+const FILL_RETRY_MS = 5 * 60_000;
+/** Twitch's and Kick's channels come in separate messages: both are waited for before choosing. */
+const LIST_SETTLE_MS = 2_000;
 
 /** Pictures looked up in a row wait this long between them. */
 const AVATAR_GAP_MS = 400;
@@ -95,6 +108,18 @@ const AVATAR_GAP_MS = 400;
 const STUCK_AFTER_MS = 5 * 60_000;
 const CHEST_TRIES = 5;
 const CHEST_PAUSE_MS = 10 * 60_000;
+/** Longer than everything a try waits for inside the page. */
+const REDEEM_TIMEOUT_MS = 30_000;
+const REDEEM_CONFIRM_LOOKS = 8;
+const REDEEM_CONFIRM_MS = 2_500;
+/** After a try that bought nothing, the channel waits this long. */
+const REDEEM_PAUSE_MS: Record<Exclude<RedeemAnswer, 'clicked'> | 'unconfirmed', number> = {
+  'no-panel': 10 * 60_000,
+  unavailable: 30 * 60_000,
+  unconfirmed: 60 * 60_000,
+  'no-reward': 6 * 60 * 60_000,
+  price: 6 * 60 * 60_000,
+};
 /** The video did not move in this many looks in a row: it is stopped, whatever the player says. */
 const FROZEN_LOOKS = 2;
 /** Pictures found are written to disk in groups. */
@@ -208,8 +233,14 @@ export class LiveManager {
   /** Second look at a stream that seemed to have ended. */
   private recheckAt: number | null = null;
   /** Until when the hub still tries to open streams by itself after starting. */
-  private startUntil = Date.now() + START_WINDOW_MS;
+  /** Free places are filled until all are taken or the person closes one. */
+  private filling = true;
+  private hurryUntil = Date.now() + START_WINDOW_MS;
+  private listTimer: NodeJS.Timeout | null = null;
   private startTriedAt = 0;
+  private redeeming = false;
+  /** Why the last try of each account bought nothing. */
+  private readonly redeemProblems = new Map<string, string>();
   /** The person asked for lives before the list of channels existed: the free places wait for it. */
   private loadAsked = false;
   private check: LiveCheckReport = { at: null, running: false, offline: false, waiting: [], lastSwitch: null };
@@ -237,15 +268,25 @@ export class LiveManager {
     this.popups = new PopupManager(window);
     this.syncPinnedToDiscovered();
     void this.refreshAuth();
-    this.discovery.onFirstList = () => void this.listArrived();
+    this.discovery.onListChange = () => {
+      if (this.listTimer) clearTimeout(this.listTimer);
+      this.listTimer = setTimeout(() => void this.listArrived(), LIST_SETTLE_MS);
+    };
     this.playerPollTimer = setInterval(() => {
       void this.pollPlayerStatuses();
     }, PLAYER_POLL_MS);
+    ipcMain.on(LIVE_LOW_QUALITY_CHANNEL, this.answerLowQuality);
     this.window.on('minimize', this.syncLiveEcoRuntime);
     this.window.on('restore', this.syncLiveEcoRuntime);
     this.window.on('hide', this.syncLiveEcoRuntime);
     this.window.on('show', this.syncLiveEcoRuntime);
   }
+
+  /** Asked by src/preload/live.ts when a stream's page starts. */
+  private readonly answerLowQuality = (event: IpcMainEvent): void => {
+    const ours = [...this.panels.values()].some(({ view }) => view.webContents === event.sender);
+    event.returnValue = ours && (this.livesConfig.lowQualityTwitch ?? true);
+  };
 
   private get livesConfig(): LivesConfig {
     return this.getAppConfig().lives ?? getDefaultLivesConfig();
@@ -294,7 +335,7 @@ export class LiveManager {
         id: main,
         profileId: this.resolveSessionProfileId(),
         partition: this.partitionOf(main),
-        max: Math.min(MAX_OPEN_LIVE_STREAMS, Math.max(1, this.livesConfig.maxOpenStreams)),
+        max: Math.min(MAX_LIVES_PER_ACCOUNT, Math.max(1, this.livesConfig.maxOpenStreams)),
       },
       ...this.getAppConfig()
         .profiles.filter(({ id }) => id !== main && (chosen[id] ?? 0) > 0)
@@ -319,6 +360,9 @@ export class LiveManager {
       main: i === 0,
       open: this.openOf(id).length,
       auth: { ...this.authOf(id) },
+      redeem: this.livesConfig.redeemByAccount?.[id] ?? [],
+      lastRedemption: this.livesConfig.redemptions?.filter(({ account }) => account === id).at(-1) ?? null,
+      redeemProblem: this.redeemProblems.get(id) ?? null,
     }));
   }
 
@@ -567,7 +611,8 @@ export class LiveManager {
 
     if (!filterGameId && this.sources.some((source) => source.status === 'waiting-game')) {
       this.loadAsked = true;
-      this.startUntil = Date.now() + START_WINDOW_MS;
+      this.filling = true;
+      this.hurryUntil = Date.now() + START_WINDOW_MS;
     }
 
     const main = this.mainAccount;
@@ -850,7 +895,7 @@ export class LiveManager {
     const panel = this.panels.get(channelId);
     if (!panel) return;
     // Who closes one does not want the free place filled again.
-    this.startUntil = 0;
+    this.filling = false;
     this.removePanel(channelId, panel);
     const idx = this.openOrder.indexOf(channelId);
     if (idx !== -1) this.openOrder.splice(idx, 1);
@@ -862,7 +907,7 @@ export class LiveManager {
   }
 
   closeAllChannels(): number {
-    this.startUntil = 0;
+    this.filling = false;
     const count = this.panels.size;
     for (const [id, panel] of [...this.panels]) {
       this.removePanel(id, panel);
@@ -882,7 +927,7 @@ export class LiveManager {
    */
   async hibernateAllChannels(): Promise<number> {
     if (this.openOrder.length === 0) return 0;
-    this.startUntil = 0;
+    this.filling = false;
     const saved: Array<{ channel: LiveChannel; account: string }> = [];
     for (const id of [...this.openOrder]) {
       const panel = this.panels.get(id);
@@ -951,10 +996,12 @@ export class LiveManager {
   setMaxOpenStreams(maxOpenStreams: number): void {
     const clamped = Math.min(
       MAX_LIVES_PER_ACCOUNT,
-  MAX_OPEN_LIVE_STREAMS,
       Math.max(1, Math.round(maxOpenStreams)),
     );
     this.updateLivesConfig((prev) => ({ ...prev, maxOpenStreams: clamped, maxOpenStreamsChosen: true }));
+    this.filling = true;
+    this.startTriedAt = 0;
+    void this.openAtStart();
     this.onStateChange();
   }
 
@@ -1198,6 +1245,8 @@ export class LiveManager {
 
   dispose(): void {
     this.disposed = true;
+    if (this.listTimer) clearTimeout(this.listTimer);
+    ipcMain.removeListener(LIVE_LOW_QUALITY_CHANNEL, this.answerLowQuality);
     if (!this.window.isDestroyed()) {
       this.window.removeListener('minimize', this.syncLiveEcoRuntime);
       this.window.removeListener('restore', this.syncLiveEcoRuntime);
@@ -1283,6 +1332,77 @@ export class LiveManager {
       panel.chestClicked = false;
       addLiveGain(this.log, 'chests', panel.state.channelId, 1, Date.now());
     }
+  }
+
+  setRedeem(account: string, bonuses: LiveBonus[]): void {
+    const chosen = cleanBonuses(bonuses);
+    this.updateLivesConfig((prev) => {
+      const { [account]: _old, ...others } = prev.redeemByAccount ?? {};
+      return { ...prev, redeemByAccount: chosen.length > 0 ? { ...others, [account]: chosen } : others };
+    });
+    this.redeemProblems.delete(account);
+    for (const panel of this.panels.values()) if (panel.account === account) panel.redeemPausedUntil = 0;
+    this.onStateChange();
+  }
+
+  /** Buys the bonuses each account chose, one channel at a time, as soon as the points are there. */
+  private async redeemBonuses(): Promise<void> {
+    if (this.redeeming) return;
+    this.redeeming = true;
+    try {
+      for (const panel of [...this.panels.values()]) {
+        if (!this.disposed && this.panels.get(panel.state.channelId) === panel) await this.redeemOn(panel);
+      }
+    } finally {
+      this.redeeming = false;
+    }
+  }
+
+  private async redeemOn(panel: LivePanel): Promise<void> {
+    const { account, state, view } = panel;
+    const { webContents } = view;
+    if (Date.now() < panel.redeemPausedUntil || panel.pointsRead !== true || state.raidedTo !== null || state.isCrashed || state.isLoading || this.isWatching(panel)) return;
+    const bonus = nextRedemption(this.livesConfig.redeemByAccount?.[account] ?? [], this.livesConfig.redemptions ?? [], account, state.channelId, state.points);
+    if (!bonus) return;
+    const balance = async (): Promise<number | null> => {
+      const text: unknown = webContents.isDestroyed() ? null : await webContents.executeJavaScript(READ_POINTS_JS).catch(() => null);
+      return typeof text === 'string' ? parseChannelPoints(text) : null;
+    };
+    const { title, maxCost } = LIVE_BONUS_RULES[bonus];
+    const before = await balance();
+    if (before === null || before < maxCost) return;
+    const answer = (await Promise.race([
+      webContents.executeJavaScript(`(${redeemInPage.toString()})(${JSON.stringify(state.platform)}, ${JSON.stringify(title)}, ${maxCost})`).catch(() => 'no-panel'),
+      // It may still have clicked: without an answer, only the balance tells.
+      new Promise((resolve) => setTimeout(resolve, REDEEM_TIMEOUT_MS, 'clicked')),
+    ])) as RedeemAnswer;
+    let after: number | null = null;
+    if (answer === 'clicked') {
+      for (let look = 0; look < REDEEM_CONFIRM_LOOKS && (after === null || after >= before); look += 1) {
+        await new Promise((resolve) => setTimeout(resolve, REDEEM_CONFIRM_MS));
+        after = await balance();
+      }
+    }
+    if (answer === 'clicked' && after !== null && after < before) {
+      state.points = after;
+      this.redeemProblems.delete(account);
+      const bought = { at: Date.now(), account, channelId: state.channelId, bonus, cost: before - after };
+      this.updateLivesConfig((prev) => ({ ...prev, redemptions: [...(prev.redemptions ?? []), bought].slice(-REDEMPTIONS_KEPT) }));
+    } else {
+      const reason = answer === 'clicked' ? 'unconfirmed' : answer;
+      panel.redeemPausedUntil = Date.now() + REDEEM_PAUSE_MS[reason];
+      this.redeemProblems.set(
+        account,
+        {
+          'no-panel': L`${state.name}: o painel de pontos não abriu. Tento de novo em 10 min.`,
+          'no-reward': L`${state.name}: este canal não tem o bônus escolhido.`,
+          price: L`${state.name}: o preço do bônus é maior que o normal. Nada foi gasto.`,
+          unavailable: L`${state.name}: o bônus está pausado ou esgotado agora.`,
+          unconfirmed: L`${state.name}: o site não confirmou o resgate. Confira nele; tento de novo em 1 h.`,
+        }[reason],
+      );
+    }
+    this.onStateChange();
   }
 
   private loadLog(): LiveLog {
@@ -1447,15 +1567,15 @@ export class LiveManager {
 
   /** "Abrir as lives ao iniciar": only where there is a login, so no window ever pops up. */
   private async openAtStart(): Promise<void> {
-    if ((this.livesConfig.openOnStart === false && !this.loadAsked) || this.loadingOnline || this.getAppConfig().hiddenTabs?.includes('lives') || Date.now() > this.startUntil || Date.now() - this.startTriedAt < START_RETRY_MS) return;
+    if ((this.livesConfig.openOnStart === false && !this.loadAsked) || this.loadingOnline || this.getAppConfig().hiddenTabs?.includes('lives') || !this.filling || Date.now() - this.startTriedAt < (Date.now() < this.hurryUntil ? START_RETRY_MS : FILL_RETRY_MS)) return;
     this.startTriedAt = Date.now();
     await this.refreshAuth();
     const ready = this.slots().filter(({ id }) => Object.values(this.authOf(id)).includes('authenticated'));
     if (ready.length === 0) return;
     const channels = await this.discoverChannels(false, true);
-    if (this.disposed || this.loadingOnline || Date.now() > this.startUntil) return;
+    if (this.disposed || this.loadingOnline || !this.filling) return;
     const opened = ready.reduce((sum, slot) => sum + this.fillSlot(slot, channels), 0);
-    if (this.panels.size >= MAX_OPEN_LIVE_STREAMS || ready.every(({ id, max }) => this.openOf(id).length >= max)) this.startUntil = 0;
+    if (this.panels.size >= MAX_OPEN_LIVE_STREAMS || ready.every(({ id, max }) => this.openOf(id).length >= max)) this.filling = false;
     if (opened > 0) this.layout();
   }
 
@@ -1563,6 +1683,26 @@ export class LiveManager {
     this.layout();
   }
 
+  /** Asks one hidden stream at a time to drop what it only keeps to be faster; the video goes on. */
+  private async freeMemory(): Promise<void> {
+    if (!(this.livesConfig.ecoMode ?? true)) return;
+    const panel = [...this.panels.values()].find(
+      (one) => !one.displayed && !one.state.isLoading && !one.state.isCrashed && Date.now() >= one.freeMemoryAt,
+    );
+    if (!panel) return;
+    panel.freeMemoryAt = Date.now() + FREE_MEMORY_EVERY_MS;
+    const wc = panel.view.webContents;
+    if (wc.isDestroyed() || wc.debugger.isAttached()) return;
+    try {
+      wc.debugger.attach('1.3');
+      await wc.debugger.sendCommand('Memory.simulatePressureNotification', { level: 'critical' });
+    } catch {
+      // Only an economy: without it the stream goes on as it was.
+    } finally {
+      if (!wc.isDestroyed() && wc.debugger.isAttached()) wc.debugger.detach();
+    }
+  }
+
   private async pollPlayerStatuses(): Promise<void> {
     if (this.disposed) return;
     this.dropOrphans();
@@ -1612,10 +1752,12 @@ export class LiveManager {
       }),
     );
     if (changed) this.onStateChange();
+    void this.freeMemory();
     if (Date.now() - this.logSavedAt >= SAVE_LOG_MS) this.saveLog();
     if (Date.now() - this.pointsReadAt >= POINTS_READ_MS) {
       this.pointsReadAt = Date.now();
       await this.readPoints();
+      void this.redeemBonuses();
     }
   }
 
@@ -1749,6 +1891,7 @@ export class LiveManager {
         contextIsolation: true,
         nodeIntegration: false,
         backgroundThrottling: false,
+        preload: path.join(__dirname, '../preload/live.js'),
       },
     });
     const { webContents } = view;
@@ -1791,8 +1934,10 @@ export class LiveManager {
       displayed: false,
       earnedAt: Date.now(),
       openedAt: Date.now(),
+      freeMemoryAt: Date.now() + FREE_MEMORY_FIRST_MS,
       chestTries: 0,
       chestPausedUntil: 0,
+      redeemPausedUntil: 0,
       videoTime: null,
       frozenLooks: 0,
       seenLive: channel.live === true,
@@ -1844,74 +1989,9 @@ export class LiveManager {
     });
 
     webContents.on('did-start-loading', () => update({ isLoading: true, errorText: null }));
-    let appliedInitialQuality = false;
     webContents.on('dom-ready', () => {
       panel.compactCssKey = undefined;
       void this.syncCompactCss(panel);
-      if (
-        channel.platform === 'twitch' &&
-        !appliedInitialQuality &&
-        !webContents.isDestroyed()
-      ) {
-        appliedInitialQuality = true;
-        const enforceLowQuality = this.livesConfig.lowQualityTwitch ?? true;
-        void webContents
-          .executeJavaScript(
-            `(() => {
-              let changed = false;
-              if (${enforceLowQuality ? 'true' : 'false'}) {
-                if (localStorage.getItem('video-quality') !== '{"default":"160p30"}') {
-                  localStorage.setItem('video-quality', '{"default":"160p30"}');
-                  changed = true;
-                }
-              }
-              if (localStorage.getItem('video-muted') !== '{"default":false}') {
-                localStorage.setItem('video-muted', '{"default":false}');
-                changed = true;
-              }
-              const vol = Number(localStorage.getItem('volume'));
-              if (!Number.isFinite(vol) || vol <= 0) {
-                localStorage.setItem('volume', '0.5');
-                changed = true;
-              }
-              return changed;
-            })()`,
-          )
-          .then((needsReload) => {
-            if (needsReload && !webContents.isDestroyed()) {
-              webContents.reload();
-            }
-          })
-          .catch(() => {});
-      } else if (
-        channel.platform === 'kick' &&
-        (this.livesConfig.lowQualityTwitch ?? true) &&
-        !appliedInitialQuality &&
-        !webContents.isDestroyed()
-      ) {
-        appliedInitialQuality = true;
-        void webContents
-          .executeJavaScript(
-            `(() => {
-              let changed = false;
-              if (sessionStorage.getItem('stream_quality') !== '160') {
-                sessionStorage.setItem('stream_quality', '160');
-                changed = true;
-              }
-              if (localStorage.getItem('stream_quality') !== '160') {
-                localStorage.setItem('stream_quality', '160');
-                changed = true;
-              }
-              return changed;
-            })()`,
-          )
-          .then((needsReload) => {
-            if (needsReload && !webContents.isDestroyed()) {
-              webContents.reload();
-            }
-          })
-          .catch(() => {});
-      }
     });
     webContents.on('did-stop-loading', () => {
       update({ isLoading: false });

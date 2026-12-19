@@ -1,12 +1,15 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { session, WebContentsView } from 'electron';
+import { session, WebContentsView, type Session } from 'electron';
 import { parseValorBuild, VALOR_SITE } from '../shared/valoridle';
 
 const SOURCES = ['boot.js', 'motor.js', 'sim.js', 'trab.js', 'triagem.js', 'fases.js', 'mercado-tela.js', 'dados.js'];
 const DOWNLOAD_TIMEOUT_MS = 60_000;
 const MAX_FILE_CHARS = 8_000_000;
+/** Measured: what each of the simulator's workers takes, and the processors it always leaves free. */
+const WORKER_BYTES = 160 * 1024 * 1024;
+const FREE_CORES = 4;
 
 export interface ValorGameCode {
   build: string;
@@ -19,6 +22,14 @@ async function download(url: string): Promise<string> {
   const text = await response.text();
   if (text.length > MAX_FILE_CHARS) throw new Error(`too big: ${url}`);
   return text;
+}
+
+/**
+ * Processors the simulator may count on. It opens one worker for each beyond four, so when memory is
+ * short it gets fewer: at most half of what is free, or the open games would go to the disk.
+ */
+export function simulatorCores(cpus: number, freeBytes: number): number {
+  return Math.min(cpus, FREE_CORES + Math.floor(freeBytes / 2 / WORKER_BYTES));
 }
 
 /** The public code of the build on air, kept on this PC; offline, the last one that worked. */
@@ -53,15 +64,21 @@ export interface ValorLabJob {
 
 const running = new Set<WebContentsView>();
 
+/** The session outlives the analysis: its handlers stay out of there, or they would keep the game code in memory. */
+function isolatedSession(): Session {
+  const ses = session.fromPartition('valor-lab');
+  ses.enableNetworkEmulation({ offline: true });
+  ses.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !/^(about|blob):/.test(details.url) }));
+  ses.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  return ses;
+}
+
 /**
  * Fights with the game's own code in a page of its own: sandboxed by the system, without Node, files,
  * logins or network. Only the text of the result comes out.
  */
 export function startValorLab(game: ValorGameCode, job: ValorLabJob, timeoutMs: number): { result: Promise<string>; stop: () => void } {
-  const ses = session.fromPartition('valor-lab');
-  ses.enableNetworkEmulation({ offline: true });
-  ses.webRequest.onBeforeRequest((details, callback) => callback({ cancel: !/^(about|blob):/.test(details.url) }));
-  ses.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  const ses = isolatedSession();
   const view = new WebContentsView({ webPreferences: { session: ses, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
   const contents = view.webContents;
   contents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -82,7 +99,7 @@ export function startValorLab(game: ValorGameCode, job: ValorLabJob, timeoutMs: 
     } catch {
       // Not allowed on this system; it still runs.
     }
-    const setup = { ...job, args: [...job.args, '--saida', 'output'], sources, game, cores: os.cpus().length };
+    const setup = { ...job, args: [...job.args, '--saida', 'output'], sources, game, cores: simulatorCores(os.cpus().length, os.freemem()) };
     const output: unknown = await contents.executeJavaScript(`new Promise((resolve, reject) => {
       const setup = ${JSON.stringify(setup)};
       const worker = new Worker(URL.createObjectURL(new Blob([setup.sources['boot.js']])));
@@ -98,10 +115,17 @@ export function startValorLab(game: ValorGameCode, job: ValorLabJob, timeoutMs: 
     if (typeof output !== 'string') throw new Error('no result');
     return output;
   };
+  let limit: NodeJS.Timeout | undefined;
   const ended = new Promise<never>((_resolve, reject) => {
     contents.once('render-process-gone', () => reject(new Error('renderer gone')));
     contents.once('destroyed', () => reject(new Error('stopped')));
-    setTimeout(() => reject(new Error('timeout')), timeoutMs).unref();
+    limit = setTimeout(() => reject(new Error('timeout')), timeoutMs);
+    limit.unref();
   });
-  return { result: Promise.race([run(), ended]).finally(stop), stop };
+  const result = Promise.race([run(), ended]).finally(() => {
+    // Left running, it would hold the whole game code in memory until the limit.
+    clearTimeout(limit);
+    stop();
+  });
+  return { result, stop };
 }

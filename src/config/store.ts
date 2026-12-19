@@ -10,13 +10,13 @@ import {
   LIVES_ISOLATED_PROFILE_KEY,
   LIVES_PARTITION,
   MAX_LIVES_PER_ACCOUNT,
-  MAX_OPEN_LIVE_STREAMS,
   OPTIONAL_TABS,
   type LiveLayoutMode,
   type LivePlatform,
   type LivesConfig,
   type PinnedLiveChannel,
 } from '../shared/lives';
+import { cleanBonuses, normalizeRedemptions } from '../shared/live-redeem';
 import { DEFAULT_LIVE_CHECK_MINUTES, isAvatarUrl, LIVE_CHECK_CHOICES } from '../shared/live-rotation';
 import { APP_PALETTES, DEFAULT_APP_PALETTE } from '../shared/palette';
 import {
@@ -407,7 +407,7 @@ function normalizeLivesConfig(
     typeof rawLives.maxOpenStreams === 'number' &&
     Number.isInteger(rawLives.maxOpenStreams) &&
     rawLives.maxOpenStreams >= 1 &&
-    rawLives.maxOpenStreams <= MAX_OPEN_LIVE_STREAMS &&
+    rawLives.maxOpenStreams <= MAX_LIVES_PER_ACCOUNT &&
     (rawLives.maxOpenStreamsChosen === true || !OLD_DEFAULT_MAX_OPEN_LIVE_STREAMS.includes(rawLives.maxOpenStreams))
       ? rawLives.maxOpenStreams
       : DEFAULT_MAX_OPEN_LIVE_STREAMS;
@@ -474,6 +474,15 @@ function normalizeLivesConfig(
     );
     if (others.length > 0) result.livesByAccount = Object.fromEntries(others);
   }
+  const accounts = new Set([...validProfileIds, LIVES_ISOLATED_PROFILE_KEY]);
+  if (isPlainObject(rawLives.redeemByAccount)) {
+    const chosen = Object.entries(rawLives.redeemByAccount)
+      .map(([account, bonuses]) => [account, cleanBonuses(bonuses)] as const)
+      .filter(([account, bonuses]) => accounts.has(account) && bonuses.length > 0);
+    if (chosen.length > 0) result.redeemByAccount = Object.fromEntries(chosen);
+  }
+  const redemptions = normalizeRedemptions(rawLives.redemptions, accounts);
+  if (redemptions.length > 0) result.redemptions = redemptions;
   if (rawLives.autoClaimChests === false) result.autoClaimChests = false;
   if (rawLives.openOnStart === false) result.openOnStart = false;
   const checkMinutes = LIVE_CHECK_CHOICES.find((minutes) => minutes === rawLives.checkMinutes);

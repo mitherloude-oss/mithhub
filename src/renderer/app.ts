@@ -462,6 +462,7 @@ class IdleViewerController {
     returnToHunt: getRequiredElement<HTMLInputElement>('toggle-return-hunt'),
     reloadStopped: getRequiredElement<HTMLInputElement>('toggle-reload-stopped'),
     autoSimple: getRequiredElement<HTMLInputElement>('toggle-auto-simple'),
+    valorLight: getRequiredElement<HTMLInputElement>('toggle-valor-light'),
   };
   private readonly toggleMinimizeTray = getRequiredElement<HTMLInputElement>('toggle-minimize-tray');
   private readonly toggleLaunchLogin = getRequiredElement<HTMLInputElement>('toggle-launch-login');
@@ -950,7 +951,8 @@ class IdleViewerController {
     const needed = this.timersModalOpen || (state.timers ?? []).some((t) => t.enabled);
     if (needed && this.timerClock === null) {
       this.timerClock = window.setInterval(() => {
-        if (!this.state) return;
+        // Minimized, nobody reads the countdown; it is right again within a second of coming back.
+        if (!this.state || document.hidden) return;
         this.renderTimersButton(this.state);
         if (this.timersModalOpen) {
           this.renderTimersList(this.state);
@@ -973,7 +975,8 @@ class IdleViewerController {
     }
     const soonest = active.reduce((best, cur) => (cur.nextFireAt < best.nextFireAt ? cur : best), active[0]);
     const remMs = Math.max(0, soonest.nextFireAt - Date.now());
-    this.timersBtnLabelEl.textContent = formatDuration(remMs);
+    const left = formatDuration(remMs);
+    if (this.timersBtnLabelEl.textContent !== left) this.timersBtnLabelEl.textContent = left;
     this.timersBtnLabelEl.classList.remove('hidden');
     this.btnTimers.classList.add('timers-btn--active');
   }
@@ -1862,7 +1865,7 @@ class IdleViewerController {
     this.toggleKeepAwake.addEventListener('change', () => {
       this.runAction(this.api.setKeepAwake(this.toggleKeepAwake.checked));
     });
-    for (const name of ['returnToHunt', 'reloadStopped', 'autoSimple'] as const) {
+    for (const name of ['returnToHunt', 'reloadStopped', 'autoSimple', 'valorLight'] as const) {
       const input = this.hubSwitches[name];
       input.addEventListener('change', () => this.runAction(this.api.setHubSwitch(name, input.checked)));
     }
@@ -2278,6 +2281,7 @@ class IdleViewerController {
     this.toggleMotion.checked = nextState.config.funAnimations !== false;
     this.toggleKeepAwake.checked = nextState.config.keepAwake === true;
     for (const name of ['returnToHunt', 'reloadStopped', 'autoSimple'] as const) this.hubSwitches[name].checked = nextState.config[name] !== false;
+    this.hubSwitches.valorLight.checked = nextState.config.valorLight !== false;
     this.toggleMinimizeTray.checked = nextState.config.minimizeToTray !== false;
     this.toggleLaunchLogin.checked = nextState.config.launchAtLogin === true;
     this.toggleAutoRecover.checked = nextState.config.autoRecoverCrashedTabs !== false;
@@ -2373,11 +2377,13 @@ class IdleViewerController {
       const game = state.config.games.find((g) => g.id === row.dataset.accountGame);
       if (!game) continue;
       const line = describeAccount(state, game, row.dataset.accountProfile as ProfileId);
-      row.dataset.tone = line.tone;
-      row.title = [line.status, ...line.facts].join(' · ');
+      if (row.dataset.tone !== line.tone) row.dataset.tone = line.tone;
+      const title = [line.status, ...line.facts].join(' · ');
+      if (row.title !== title) row.title = title;
       const rate = row.querySelector('.account-tab-rate');
       // A stopped account says so in place of a number: the color is never the only sign.
-      if (rate) rate.textContent = line.tone === 'danger' || line.tone === 'warn' ? line.status.toLocaleLowerCase() : line.rate;
+      const rateText = line.tone === 'danger' || line.tone === 'warn' ? line.status.toLocaleLowerCase() : line.rate;
+      if (rate && rate.textContent !== rateText) rate.textContent = rateText;
     }
   }
 
@@ -2902,7 +2908,7 @@ class IdleViewerController {
     const { lives } = state;
     const rects = state.modalOpen || lives.catalogOpen ? [] : lives.panelRects;
     // Redrawn only when something in the headers changes, so a button keeps the keyboard between updates.
-    const signature = `lives:${JSON.stringify([rects, lives.focusedChannelId, rects.map((rect) => lives.panels[rect.channelId]), this.currentLanguage])}`;
+    const signature = `lives:${JSON.stringify([rects, lives.focusedChannelId, rects.map((rect) => ({ ...lives.panels[rect.channelId], title: null })), this.currentLanguage])}`;
     if (signature === this.panelHeadersSignature) return;
     this.panelHeadersSignature = signature;
     this.panelLayerEl.replaceChildren(...rects.map((rect) => this.buildLivePanelCell(lives, rect)));
@@ -3112,12 +3118,36 @@ class IdleViewerController {
     }
 
     // Rebuilding the headers under the pointer loses clicks: only redo them when something they show
-    // changed. Account numbers, history and alerts are not drawn here.
+    // changed. Account numbers, history and alerts are not drawn here. The economy panels count time, so
+    // any news redraws them; plain headers ignore what they do not show, and a page title changes in place.
+    const counting = state.summaryActive || isHunteraGame(activeGame) || isMisterFcGame(activeGame);
     const signature = JSON.stringify([
       activeGame?.id ?? null,
-      { ...state, pokeIdleSummary: null, valorIdle: null, history: null, attention: null, happenings: null },
+      {
+        ...state,
+        pokeIdleSummary: null,
+        valorIdle: null,
+        history: null,
+        attention: null,
+        happenings: null,
+        ...(counting
+          ? {}
+          : {
+              totals: null,
+              timers: null,
+              autoHunt: null,
+              lives: null,
+              panels: Object.values(state.panels).flatMap((p) => (p.gameId === activeGame?.id ? [{ ...p, title: null }] : [])),
+            }),
+      },
     ]);
-    if (signature === this.panelHeadersSignature) return;
+    if (signature === this.panelHeadersSignature) {
+      for (const el of this.panelLayerEl.querySelectorAll<HTMLElement>('[data-page-title]')) {
+        const title = (activeGame && findPanelState(state, activeGame.id, el.dataset.pageTitle as ProfileId)?.title) || activeGame?.url || '';
+        if (el.textContent !== title) el.textContent = title;
+      }
+      return;
+    }
     this.panelHeadersSignature = signature;
 
     this.panelLayerEl.textContent = '';
@@ -3358,6 +3388,7 @@ class IdleViewerController {
     } else {
       const title = document.createElement('span');
       title.className = 'panel-title';
+      title.dataset.pageTitle = rect.profileId;
       title.textContent = panel?.title || activeGame.url;
       title.title = panel?.url || activeGame.url;
 
