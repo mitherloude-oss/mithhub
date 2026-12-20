@@ -180,6 +180,8 @@ confirmar.n = 0;
     if (!pedido) { const bs = Array.from({ length: 17 }, (_, i) => -40 + i * 10).map(d => base9(mx + d - 1)).filter(x => x > 0), s = setup(atual.st);
       const r = await Promise.all(bs.map(f => lutar(s, f, 0, 16, 5))); let k = r.findIndex(v => med(v.map(x => x.win)) < .7); if (k < 0) k = bs.length - 1;
       if (k > 0 && med(r[k].map(x => 1 - (x.bf || 0))) < .1) k--; // nem arranha: o anterior ainda diz mais
+      // Salto de "vence quase sempre" para "nunca vence" (MITH_2, 19/12): o anterior, abaixo de 95%, separa melhor; o 2º chefe (+10) segue medindo a vida.
+      else if (k > 0 && med(r[k].map(x => x.win)) < .05 && med(r[k - 1].map(x => x.win)) < .95) k--;
       PUSH = bs[k]; }
     if (PUSH2 !== PUSH + 10) { PUSH2 = PUSH + 10; atual.L = {}; console.log(`  chefes ${PUSH} e ${PUSH2} (${seg()})`); }
   };

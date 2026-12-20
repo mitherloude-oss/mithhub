@@ -3,6 +3,9 @@ import type { PokeIdleProfileSummary } from './pokeidle';
 import type { ValorAnalysisKind, ValorAnalysisState, ValorIdleSummary } from './valoridle';
 
 /** Good things worth a notification. Each one can be turned off; all start on. */
+/** Time with no analysis running before the round counts as finished. */
+export const ROUND_CALM_MS = 30_000;
+
 export const GOOD_NEWS = ['shiny', 'analysis', 'sale', 'boss'] as const;
 export type GoodNewsKind = (typeof GOOD_NEWS)[number];
 export type GoodNewsConfig = Partial<Record<GoodNewsKind, boolean>>;
@@ -84,7 +87,9 @@ export function goodNews(before: GoodNewsMemory | null, input: GoodNewsInput): {
     }
   }
   const running = Object.values(input.analyses).some((analysis) => analysis.status !== 'idle');
-  if (done.length > 0 && !running) {
+  // Accounts run one after another (pets on every account): wait for 30 s of calm before calling the round done.
+  const calm = done.length > 0 && Date.now() - Math.max(...done.map((one) => one.to)) >= ROUND_CALM_MS;
+  if (done.length > 0 && !running && calm) {
     const spent = Math.max(...done.map((one) => one.to)) - Math.min(...done.map((one) => one.from));
     const last = done[done.length - 1];
     add('analysis', 'valoridle', last.profileId, done.length > 1 ? L`Análises prontas em ${done.length} contas, em ${minutes(spent)}.` : L`${analysisName(last.kind)} em ${minutes(spent)}.`);
