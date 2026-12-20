@@ -73,6 +73,7 @@ const IPC_CHANNELS: typeof SharedIpcChannels = {
   setReloadHeavy: 'idle-viewer:set-reload-heavy',
   restartToNewVersion: 'idle-viewer:restart-to-new-version',
   valorAnalyze: 'idle-viewer:valor-analyze',
+  valorStop: 'idle-viewer:valor-stop',
   valorCopy: 'idle-viewer:valor-copy',
   valorApply: 'idle-viewer:valor-apply',
   valorStage: 'idle-viewer:valor-stage',
@@ -296,6 +297,9 @@ const api: IdleViewerApi = {
 
   valorAnalyze(profileIds: readonly ProfileId[], kind?: ValorAnalysisKind, allRarities?: boolean): Promise<ViewerStateSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.valorAnalyze, profileIds, kind, allRarities);
+  },
+  valorStop(): Promise<ViewerStateSnapshot> {
+    return ipcRenderer.invoke(IPC_CHANNELS.valorStop);
   },
   valorCopy(profileId: ProfileId): Promise<ValorCopyReport> {
     return ipcRenderer.invoke(IPC_CHANNELS.valorCopy, profileId);

@@ -342,6 +342,7 @@ export function registerIpc(
     requireValid(known !== undefined, L`Análise inválida`);
     await valorIdle.analyze(valorProfiles(profileIds), known, allRarities === true);
   });
+  state(IPC_CHANNELS.valorStop, () => valorIdle.stopAnalyses());
   handle(IPC_CHANNELS.valorCopy, (profileId) => valorIdle.copyContext(valorProfile(profileId)));
   state(IPC_CHANNELS.valorPets, (profileId, goal) => {
     const known = VALOR_PET_GOALS.find((name) => name === goal);

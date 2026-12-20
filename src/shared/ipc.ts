@@ -70,6 +70,7 @@ export const IPC_CHANNELS = {
   setReloadHeavy: 'idle-viewer:set-reload-heavy',
   restartToNewVersion: 'idle-viewer:restart-to-new-version',
   valorAnalyze: 'idle-viewer:valor-analyze',
+  valorStop: 'idle-viewer:valor-stop',
   valorCopy: 'idle-viewer:valor-copy',
   valorApply: 'idle-viewer:valor-apply',
   valorStage: 'idle-viewer:valor-stage',
@@ -210,6 +211,8 @@ export interface IdleViewerApi {
   restartToNewVersion(): Promise<void>;
   /** Puts the accounts in line to be analyzed, one at a time; the results arrive in the state. */
   valorAnalyze(profileIds: readonly ProfileId[], kind?: ValorAnalysisKind, allRarities?: boolean): Promise<ViewerStateSnapshot>;
+  /** Stops the running analysis and empties the line. */
+  valorStop(): Promise<ViewerStateSnapshot>;
   valorCopy(profileId: ProfileId): Promise<ValorCopyReport>;
   /** Plays this ValorIdle stage; null goes back to the frontier. */
   valorStage(profileId: ProfileId, stage: number | null): Promise<ViewerStateSnapshot>;

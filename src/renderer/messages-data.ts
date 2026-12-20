@@ -1059,4 +1059,5 @@ export const MESSAGES: Readonly<Record<string, readonly [en: string, es: string]
   "XP": ["XP", "XP"],
   "Quem carrega o time no chefe": ["Who carries the team at the boss", "Quién carga el equipo en el jefe"],
   "Também valeriam, mas passam do seu saldo": ["Also worth it, but over your balance", "También valdrían, pero superan tu saldo"],
+  "Parar a análise": ["Stop the analysis", "Detener el análisis"],
 };

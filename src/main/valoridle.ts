@@ -99,6 +99,7 @@ export class ValorIdleManager {
   private readonly waiting: WaitingJob[] = [];
   private simulating = false;
   private stopLab: (() => void) | null = null;
+  private stoppedByUser = false;
   private disposed = false;
   /** By account: the team its last analysis chose, and the setup to go back to after applying it. */
   private readonly wanted = new Map<string, ValorSetup>();
@@ -213,6 +214,13 @@ export class ValorIdleManager {
     for (let waited = 0; waited < STAGES_WAIT_MS && !this.disposed && this.stateOf(profileId).status !== 'idle'; waited += 500) await new Promise((resolve) => setTimeout(resolve, 500));
   }
 
+  /** João's stop button: the line empties and the running analysis ends without an error. */
+  stopAnalyses(): void {
+    for (const job of this.waiting.splice(0)) this.change(job.profileId, { status: 'idle' });
+    this.stoppedByUser = this.stopLab !== null;
+    this.stopLab?.();
+  }
+
   dispose(): void {
     this.disposed = true;
     clearInterval(this.interval);
@@ -253,7 +261,8 @@ export class ValorIdleManager {
       try {
         changes = await this.simulate(job);
       } catch (error) {
-        changes = { error: messageOf(error) };
+        changes = this.stoppedByUser ? {} : { error: messageOf(error) };
+        this.stoppedByUser = false;
       }
       this.change(job.profileId, { status: 'idle', ...changes, ...this.timed(job.profileId, job.kind, true) });
     }

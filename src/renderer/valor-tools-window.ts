@@ -292,6 +292,8 @@ export class ValorToolsWindow {
       if (!shown) return [];
       const start = this.button(tool === 'worth' ? L`Ver os preços em todas as contas` : L`Analisar todas as contas`, 'btn-secondary', () => this.run(this.api.valorAnalyze(read, tool, this.rarities.checked)));
       start.disabled = !rows.some(({ analysis }) => this.isFree(analysis));
+      const stop = this.button(L`Parar a análise`, 'btn-secondary', () => this.run(this.api.valorStop()));
+      stop.disabled = rows.every(({ analysis }) => this.isFree(analysis));
       const started = rows.filter(({ analysis }) => analysis !== null && (analysis.kind === tool || (tool === 'stages' ? analysis.stages : tool === 'worth' ? analysis.worth : analysis.resultKind === tool)));
       return [
         h('h3', '', L`Todas as contas`),
@@ -308,7 +310,7 @@ export class ValorToolsWindow {
         ),
         ...(this.confirming.has(ALL)
           ? this.riskQuestion(ALL, `${valorPartName(this.part)}. ${L`Contas: ${ready.map((id) => this.labelOf(id)).join(', ')}.`}`, () => this.run(this.api.valorApply(ready, false, this.part)))
-          : [h('div', 'vt-buttons', start, ready.length > 0 ? this.button(L`Aplicar em todas (${ready.length})`, 'btn-primary', () => this.setConfirming(ALL, true)) : null)]),
+          : [h('div', 'vt-buttons', start, stop, ready.length > 0 ? this.button(L`Aplicar em todas (${ready.length})`, 'btn-primary', () => this.setConfirming(ALL, true)) : null)]),
         ...started.map(({ id, label, analysis }) => {
           const line = h('p', '', h('strong', '', `${label}: `), this.accountLine(analysis!, tool));
           const changes = this.changesOf(analysis!, tool);
