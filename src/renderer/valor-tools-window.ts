@@ -605,6 +605,9 @@ export class ValorToolsWindow {
     if (skipped.items + skipped.heroes + skipped.copies > 0) {
       out.push(h('p', 'bm-note', L`O teste é de Épico para cima. Ficaram de fora ${skipped.items} itens e ${skipped.heroes} heróis de raridade menor, e ${skipped.copies} cópias mais fracas de um herói que você tem. Raridade menor só entra quando faltam Épicos.`));
     }
+    if (result.balance) out.push(h('p', 'bm-note', result.balance));
+    if (result.overBudget?.length) out.push(h('h3', '', L`Também valeriam, mas passam do seu saldo`), ...result.overBudget.map((line) => h('p', 'sv-dim', line)));
+    if (result.carries?.length) out.push(h('h3', '', L`Quem carrega o time no chefe`), ...result.carries.map((line) => h('p', 'sv-dim', line)));
     if (result.stayedOut.length > 0) out.push(h('h3', '', L`Mais raros que ficaram de fora`), ...result.stayedOut.map((line) => h('p', 'sv-dim', line)));
     if (result.spareItems.length > 0) out.push(h('h3', '', L`Itens raros sem dono`), ...result.spareItems.map((line) => h('p', 'sv-dim', line)));
     if (result.rejected.length > 0) {

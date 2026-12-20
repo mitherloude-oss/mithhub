@@ -119,6 +119,12 @@ export interface ValorAnalysisResult {
   skipped: { items: number; heroes: number; copies: number };
   /** Why each hero rarer than the one it would replace stayed out, as the tool writes it. */
   stayedOut: string[];
+  /** Share of the boss damage and of the heal and shield of each hero in the suggested team. */
+  carries?: string[];
+  /** Market buys that would help but cost more than the account has left (up to 3). */
+  overBudget?: string[];
+  /** Balance in diamonds and gold, and what the suggested buys cost in each. */
+  balance?: string;
   /** The best use of each rare piece that is still free and what it would lose or gain there, as the tool writes it. */
   spareItems: string[];
 }
@@ -513,6 +519,9 @@ export function parseValorAnalysis(text: string, finishedAt: number, seconds: nu
     transfers: transfersOf(Array.isArray(raw.duelos) ? raw.duelos.map(dict) : [], (dict(raw.estado).party as unknown[] | undefined) ?? [], save, finishedAt),
     tested: { heroes: num(dict(raw.cortes).testados), items: num(dict(raw.cortes).pecas) },
     stayedOut: lines(raw.explica),
+    carries: lines(raw.carrega),
+    overBudget: lines(raw.caros),
+    balance: typeof raw.saldo === 'string' && raw.saldo ? raw.saldo : undefined,
     spareItems: lines(raw.paradas),
     skipped: { items: num(dict(raw.cortes).itens), heroes: num(dict(raw.cortes).herois), copies: num(dict(raw.cortes).copias) },
     today: raw.agora ? { before: score(dict(raw.agora).hoje), after: score(dict(raw.agora).depois), behind: lines(dict(raw.agora).baixos) } : null,

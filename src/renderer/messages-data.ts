@@ -1057,4 +1057,6 @@ export const MESSAGES: Readonly<Record<string, readonly [en: string, es: string]
   "Usar os pets de XP em todas": ["Use the XP pets in all", "Usar las mascotas de XP en todas"],
   "Usar os pets de passar de fase em todas": ["Use the stage-clearing pets in all", "Usar las mascotas para pasar de fase en todas"],
   "XP": ["XP", "XP"],
+  "Quem carrega o time no chefe": ["Who carries the team at the boss", "Quién carga el equipo en el jefe"],
+  "Também valeriam, mas passam do seu saldo": ["Also worth it, but over your balance", "También valdrían, pero superan tu saldo"],
 };

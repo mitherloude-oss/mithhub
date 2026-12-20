@@ -166,6 +166,15 @@ async function confirmar(ref, c, N = CONF) {
   const r = ganho(c, ref, b); r.ok = r.g > Math.max(0.012, 2 * r.ep); return r;
 }
 confirmar.n = 0;
+// Saldo da conta (João, 19/12): compra que passa do que sobra de diamante ou ouro não entra; até 3 ficam como "passam do saldo".
+const SALDO = { dia: +S.dia || 0, gold: +S.gold || 0 }, caros = [];
+function noSaldo(c, r) {
+  const x = c.hid != null ? H.get(c.hid) : c.iid != null ? I.get(c.iid) : null, an = x && x.anuncio;
+  if (!r.ok || !an) return r.ok;
+  if (an.price <= SALDO[an.cur]) { SALDO[an.cur] -= an.price; return true; }
+  if (caros.length < 3 && !caros.some(t => t.startsWith(c.d))) caros.push(`${c.d}: rende ${pct(r.g)}, mas custa ${an.price.toLocaleString('pt-BR')} ${an.cur === 'dia' ? 'diamantes' : 'de ouro'} e sobram ${SALDO[an.cur].toLocaleString('pt-BR')}.`);
+  return false;
+}
 
 (async () => {
   let atual = novo(inicial(), 'hoje');
@@ -255,7 +264,7 @@ confirmar.n = 0;
       if (r.ok && sai && nS - nE >= NIVEIS_BAIXO && r.g < precisa) { r.ok = false;
         poucoGanho.push(`${nomeH(c.hid)}: rende só ${Math.round(r.g * 100)}% a mais que ${nomeH(sai)} no mesmo nível, mas está no nível ${nE} (o outro no ${nS}). Com essa diferença de nível, precisaria render ${Math.round(precisa * 100)}%: fica de fora.`); }
       console.log(`  ${r.ok ? 'ENTRA' : 'não confirmou'}: ${c.d} (${pct(r.g)} ± ${(r.ep * 100).toFixed(1)})`);
-      if (r.ok) { feitas.push({ d: c.d, r }); atual = novo(c.st, 'com herói'); entrouHeroi = true;
+      r.ok = noSaldo(c, r); if (r.ok) { feitas.push({ d: c.d, r }); atual = novo(c.st, 'com herói'); entrouHeroi = true;
         fila = herois.filter(i => !atual.st.party.includes(i) && (ops.some(x => x.hid === i && (x.etapa >= 1 || x.r.g > 0)) || top.some(x => x.hid === i))); break; } }
   }
   if (entrouHeroi) { await acertarHab('habilidades do time novo', 1); await acharParede(); }
@@ -280,7 +289,7 @@ confirmar.n = 0;
     const top = await etapas(atual, ops, `peças volta ${volta}`, [[2, 8, 6], [6, 32, 16], [12, 96, 48]]);
     for (const c of top.slice(0, 2)) { if (c.r.g <= 0.012) break; const r = await confirmar(atual, c);
       console.log(`  ${r.ok ? 'ENTRA' : 'não confirmou'}: ${c.d} (${pct(r.g)} ± ${(r.ep * 100).toFixed(1)}) (${seg()})`);
-      if (r.ok) { feitas.push({ d: c.d, r }); atual = novo(c.st, 'peças'); return true; } }
+      r.ok = noSaldo(c, r); if (r.ok) { feitas.push({ d: c.d, r }); atual = novo(c.st, 'peças'); return true; } }
     return false;
   };
   if (itens.size || !MERCADO) {
@@ -332,7 +341,7 @@ confirmar.n = 0;
     let entrou = false;
     for (const c of ops.filter(c => c.etapa === 1).sort((a, b) => b.r.g - a.r.g)) {
       if (!entrou && c.r.g > 0.012) { const r = await confirmar(atual, c); console.log(`  ${r.ok ? 'ENTRA' : 'não confirmou'}: ${c.d} (${pct(r.g)} ± ${(r.ep * 100).toFixed(1)}) (${seg()})`);
-        if (r.ok) { feitas.push({ d: c.d, r }); atual = novo(c.st, 'peça parada'); entrou = true; break; } c.r = r; }
+        r.ok = noSaldo(c, r); if (r.ok) { feitas.push({ d: c.d, r }); atual = novo(c.st, 'peça parada'); entrou = true; break; } c.r = r; }
       if (!rara(c.iid)) continue;
       const sai = atual.st.heroes[c.p].eq[I.get(c.iid).s], quem = AG[H.get(c.p).a].n, g100 = Math.round(Math.abs(c.r.g) * 100), por = c.r.g < 0 ? motivo(c.p, c.iid, sai) : '';
       const ref = i => `${nomeI(i)}${I.get(i).rf ? ` (+${I.get(i).rf})` : ''}`;
@@ -341,6 +350,10 @@ confirmar.n = 0;
     if (!entrou) break;
   }
   const ini = novo(inicial(), 'hoje'); await Promise.all([ate(ini, CONF, 77), ate(atual, CONF, 77)]);
+  // Quem carrega o time no chefe: parte do dano e da cura (com escudo) de cada herói do time sugerido. Só explica, não escolhe.
+  const carrega = (() => { const L = (atual.L[77] || {}).p || [], soma = new Map(); let D = 0, C = 0;
+    for (const luta of L) for (const x of luta.her || []) { const o = soma.get(x.n) || { d: 0, c: 0 }; o.d += x.dmg + (x.dot || 0); o.c += x.heal + x.sh; soma.set(x.n, o); D += x.dmg + (x.dot || 0); C += x.heal + x.sh; }
+    return [...soma].sort((a, b) => b[1].d - a[1].d).map(([n, o]) => `${n}: ${Math.round(100 * o.d / (D || 1))}% do dano` + (C > 0 ? `, ${Math.round(100 * o.c / C)}% da cura e escudo` : '')); })();
   const li = c => { const L = c.L[77]; return `farm ${xpm(L.f).toFixed(0)} XP/min · chefe ${PUSH}: ${(med(L.p.map(r => r.win)) * 100).toFixed(0)}% · chefe ${PUSH2}: ${(med(L.q.map(r => r.win)) * 100).toFixed(0)}%`; };
   console.log(`\nHOJE    ${li(ini)}\nDEPOIS  ${li(atual)}\n\nTROCAS${feitas.length ? '' : ': nenhuma, o time de hoje continua melhor'}`);
   // Os mesmos textos vão para a tela e para o arquivo que o MithHub mostra.
@@ -386,7 +399,9 @@ confirmar.n = 0;
     }
     duelos.push(d); console.log(`  ${d.entra} x ${d.sai}: ${pct(d.melhor)} no mesmo nível; hoje nível ${d.nivelEntra} x ${d.nivelSai}; ganha a partir do ${d.aPartir ?? '-'} (${seg()})`);
   }
-  const texto = JSON.stringify({ duelos, agora, refino, explica, paradas, cortes: { testados: herois.length, pecas: itens.size, itens: fraco.i.length, herois: fraco.h.length, copias: fora.size }, hoje: placar(ini), depois: placar(atual), passos, compras, fora: fora2, save: ORIG, nivel: NIV, farm: FARM, push: PUSH, push2: PUSH2, trocas: feitas.map(f => f.d), estado: atual.st, ranking: [...visto.values()].map(c => ({ id: c.iid || c.hid, d: c.d, ...c.r })) }, null, 1);
+  const somaDe = cur => compras.filter(x => x.cur === cur).reduce((t, x) => t + x.price, 0), fmt = n => n.toLocaleString('pt-BR');
+  const saldo = MERCADO ? `Você tem ${fmt(+S.dia || 0)} diamantes e ${fmt(+S.gold || 0)} de ouro. As compras sugeridas somam ${fmt(somaDe('dia'))} diamantes e ${fmt(somaDe('gold'))} de ouro.` : '';
+  const texto = JSON.stringify({ saldo, caros, carrega, duelos, agora, refino, explica, paradas, cortes: { testados: herois.length, pecas: itens.size, itens: fraco.i.length, herois: fraco.h.length, copias: fora.size }, hoje: placar(ini), depois: placar(atual), passos, compras, fora: fora2, save: ORIG, nivel: NIV, farm: FARM, push: PUSH, push2: PUSH2, trocas: feitas.map(f => f.d), estado: atual.st, ranking: [...visto.values()].map(c => ({ id: c.iid || c.hid, d: c.d, ...c.r })) }, null, 1);
   fs.writeFileSync(opt('saida'), texto);
   console.log(`\n${lutas} lutas em ${seg()}`);
   process.exit(0);
