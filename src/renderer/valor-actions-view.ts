@@ -201,7 +201,8 @@ export class ValorActionsView {
       set(null);
       accept();
     });
-    return [...text, this.risk(), h('div', 'vt-buttons', yes, button(L`Cancelar`, 'btn-secondary', () => set(null)))];
+    // Buttons first, the list of what changes under them: no scrolling down to answer (João, 19/12).
+    return [this.risk(), h('div', 'vt-buttons', yes, button(L`Cancelar`, 'btn-secondary', () => set(null))), ...text];
   }
 
   private jobLines(kind: ValorJobKind): HTMLElement[] {
@@ -325,6 +326,7 @@ export class ValorActionsView {
     ]);
     // From Épico up, exactly what goes in: one that drops after this list stays in the bag.
     const fuseDetails = (): HTMLElement[] => [
+      h('p', 'sv-text--warn', L`O que está na lista some e não dá para desfazer. O que sair das combinações também entra nas próximas, até a raridade escolhida, e o que cair abaixo de Épico enquanto combina também.`),
       ...rows.flatMap(({ id, parts }) =>
         parts.filter(({ fuse }) => fuse.fusions > 0).flatMap(({ label, fuse }) => [
           h('p', 'vt-strong', L`${this.name(id)}: serão consumidos (${label})`),
@@ -335,7 +337,6 @@ export class ValorActionsView {
           }),
         ]),
       ),
-      h('p', 'sv-text--warn', L`O que está na lista some e não dá para desfazer. O que sair das combinações também entra nas próximas, até a raridade escolhida, e o que cair abaixo de Épico enquanto combina também.`),
     ];
     return [
       this.everyoneButtons(),

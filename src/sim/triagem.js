@@ -157,6 +157,11 @@ async function etapas(ref, ops, rot, E = EI, porHeroi = null) {
 }
 async function confirmar(ref, c, N = CONF) {
   const b = 100000 + 1000003 * (++confirmar.n); // sementes nunca usadas na escolha
+  // Metade das lutas primeiro: se já está claro (passa ou falha com 3 margens de erro de folga), para aí. Na dúvida, luta tudo.
+  const meio = N.map(x => Math.ceil(x / 2));
+  await Promise.all([ate(ref, meio, b), ate(c, meio, b)]);
+  const r1 = ganho(c, ref, b);
+  if (CORTES && (r1.g + 3 * r1.ep < 0.012 || r1.g - 3 * r1.ep > Math.max(0.012, 2 * r1.ep))) { r1.ok = r1.g > Math.max(0.012, 2 * r1.ep); r1.cedo = true; return r1; }
   await Promise.all([ate(ref, N, b), ate(c, N, b)]);
   const r = ganho(c, ref, b); r.ok = r.g > Math.max(0.012, 2 * r.ep); return r;
 }

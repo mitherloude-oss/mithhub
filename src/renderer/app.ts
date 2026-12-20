@@ -1607,7 +1607,7 @@ class IdleViewerController {
     this.toggleReloadHeavy.addEventListener('change', () => this.runAction(this.api.setReloadHeavy(this.toggleReloadHeavy.checked)));
     const names: Record<GoodNewsKind, string> = {
       shiny: L`Shiny capturado no PokeIdle`,
-      analysis: L`Análise pronta no ValorIdle`,
+      analysis: L`Análises prontas no ValorIdle (um aviso só, quando todas as contas terminam)`,
       sale: L`Venda no Mercado do ValorIdle`,
       boss: L`Passou do chefe em que estava travado`,
     };

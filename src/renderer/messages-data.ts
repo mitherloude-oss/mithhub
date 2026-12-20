@@ -1051,7 +1051,7 @@ export const MESSAGES: Readonly<Record<string, readonly [en: string, es: string]
   "Notificações boas": ["Good news notifications", "Notificaciones buenas"],
   "Uma notificação do Windows quando algo bom acontece. Toque nela para abrir a conta.": ["A Windows notification when something good happens. Click it to open the account.", "Una notificación de Windows cuando pasa algo bueno. Tócala para abrir la cuenta."],
   "Shiny capturado no PokeIdle": ["Shiny caught in PokeIdle", "Shiny capturado en PokeIdle"],
-  "Análise pronta no ValorIdle": ["Analysis done in ValorIdle", "Análisis listo en ValorIdle"],
+  "Análises prontas no ValorIdle (um aviso só, quando todas as contas terminam)": ["ValorIdle analyses done (one notice, when every account ends)", "Análisis listos en ValorIdle (un aviso, cuando todas las cuentas terminan)"],
   "Venda no Mercado do ValorIdle": ["Sale in the ValorIdle Market", "Venta en el Mercado de ValorIdle"],
   "Passou do chefe em que estava travado": ["Beat the boss it was stuck on", "Pasó del jefe en que estaba trabado"],
   "Usar os pets de XP em todas": ["Use the XP pets in all", "Usar las mascotas de XP en todas"],
