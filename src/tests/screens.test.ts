@@ -102,6 +102,33 @@ describe('the panels beside ValorIdle', () => {
     assert.doesNotMatch(view.root.textContent, /Pets sem análise/);
   });
 
+  it('opens every chest with the rarity chosen there, only where the game can', async () => {
+    const { ValorActionsView } = await screen('valor-actions-view');
+    const none = { fusions: 0, items: [], results: [], rows: [], kept: 0, fresh: 0 };
+    const chests = { p1: { rows: [{ kind: 'branco', count: 40 }, { kind: 'dungeon', count: 2 }], total: 42, vip: true }, p2: { rows: [{ kind: 'azul', count: 7 }], total: 7, vip: false } } as Record<string, object>;
+    const asked: number[] = [];
+    const sent: unknown[][] = [];
+    const view = new ValorActionsView({
+      valorPlan: async (id: string, { fuseTo }: { fuseTo: number }) => (asked.push(fuseTo), { pieces: [], transfers: [], refine: [], refineTotal: {}, fuse: { ...none, fusions: 1, items: [{ id: 9, name: 'Arco', rarity: 0 }], rows: [{ rarity: 0, name: 'Comum' }] }, fuseHeroes: { ...none, fusions: 1, items: [{ id: 5, name: 'Nyx', rarity: 0 }], rows: [{ rarity: 0, name: 'Comum' }] }, fusePets: none, chests: chests[id] }),
+      valorChests: async (...args: unknown[]) => void sent.push(args),
+    }, () => {}, () => ({ refine: [], transfers: [] }));
+    document.body.append(view.root, view.foot);
+    view.update({ ...state(), valorIdle: { profiles: { p1: { savedAt: 1 }, p2: { savedAt: 1 } }, analyses: {} } }, 'p1', 'chests');
+    await wait();
+    view.set({ chestTo: 2, everyone: true });
+    await wait();
+    assert.match(view.root.textContent, /Masmorra2/);
+    assert.match(view.root.textContent, /Sem VIP/);
+    assert.equal(asked.at(-1), 2);
+    // The account without VIP is not in the button.
+    button(view.foot, 'Abrir 42 baús')!.click();
+    assert.match(view.root.textContent, /abaixo de Raro .*Não dá para desfazer/);
+    assert.deepEqual(sent, []);
+    button(view.foot, /Aceito o risco/)!.click();
+    await wait();
+    assert.deepEqual(sent, [['p1', 2, [9], [5], 'both']]);
+  });
+
   for (const delay of [0, 60]) {
     it(`keeps the price and the rarity chosen one after the other, answered in ${delay} ms`, async () => {
       const { ValorMarketView } = await screen('valor-market-view');

@@ -86,6 +86,7 @@ const IPC_CHANNELS: typeof SharedIpcChannels = {
   valorRefine: 'idle-viewer:valor-refine',
   valorTransfer: 'idle-viewer:valor-transfer',
   valorFuse: 'idle-viewer:valor-fuse',
+  valorChests: 'idle-viewer:valor-chests',
   valorEverything: 'idle-viewer:valor-everything',
   valorStopJob: 'idle-viewer:valor-stop-job',
   setValorFarm: 'idle-viewer:set-valor-farm',
@@ -339,6 +340,9 @@ const api: IdleViewerApi = {
   },
   valorFuse(profileId: ProfileId, to: number, itemIds: number[], heroIds: number[], petIds: string[]): Promise<ViewerStateSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.valorFuse, profileId, to, itemIds, heroIds, petIds);
+  },
+  valorChests(profileId: ProfileId, to: number, itemIds: number[], heroIds: number[], what: 'item' | 'hero' | 'both'): Promise<ViewerStateSnapshot> {
+    return ipcRenderer.invoke(IPC_CHANNELS.valorChests, profileId, to, itemIds, heroIds, what);
   },
   valorEverything(profileId: ProfileId, targets: ValorRefineTarget[], limit: { fragments: number; gold: number }): Promise<ViewerStateSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.valorEverything, profileId, targets, limit);

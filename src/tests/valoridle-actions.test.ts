@@ -3,14 +3,15 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { applyRefineAndFarm, createExclusive, ValorActions } from '../main/valor-actions';
-import { fusePlan, fusePool, heroTotalXp, levelWith, parseValorSave, refineCost, transferPlans, valorKeepIds, xpToNext } from '../shared/valoridle-actions';
+import { chestFull, chestPlan, fusePlan, fusePool, heroTotalXp, levelWith, parseValorSave, refineCost, transferPlans, valorKeepIds, xpToNext } from '../shared/valoridle-actions';
 import { bossPower, farmStageOf } from '../shared/valoridle-farm';
+import { readValorPage } from '../shared/valoridle-jobs';
 import { VALOR_RULES } from '../shared/valoridle-rules-data';
 import { filterValorSetup, spendInPage, valorActions, type ValorAction, type ValorSetup, type ValorSpend } from '../shared/valoridle-swaps';
 
 type Item = { id: number; s: string; r: number; nm: string; eq: number; lk?: boolean; pn?: number; nw?: boolean; rf?: number; rfF?: number; st?: Record<string, number> };
 type Hero = { id: number; a: number; r: number; lv: number; xp: number; txp: number; ab: number[]; eq: Record<string, number>; pt?: string; lk?: boolean };
-interface World { heroes: Hero[]; items: Item[]; party: number[]; gold: number; frag: number; cons: Record<string, number>; vipEnd: number; pets: Record<string, object>; presets: unknown[]; fgLog?: object[] }
+interface World { heroes: Hero[]; items: Item[]; party: number[]; gold: number; frag: number; cons: Record<string, number>; vipEnd: number; pets: Record<string, object>; presets: unknown[]; fgLog?: object[]; chests?: Record<'branco' | 'azul' | 'dourado' | 'vermelho', number>; dchests?: object[]; invCap?: number; heroCap?: number }
 
 const item = (id: number, r: number, extra: Partial<Item> = {}): Item => ({ id, s: 'arma', r, nm: 'Arco e Flecha', eq: 0, ...extra });
 const hero = (id: number, lv: number, extra: Partial<Hero> = {}): Hero => ({ id, a: id % 14, r: 2, lv, xp: 0, txp: 0, ab: [0, 1], eq: {}, ...extra });
@@ -19,12 +20,13 @@ const text = (save: World): string => JSON.stringify(save);
 const parsed = (save: World) => parseValorSave(text(save))!;
 
 /** The Forge and the transfer of the game, as its code does them, for a save kept here. */
-function game(saves: Record<string, World>, options: { fail?: boolean; mute?: boolean; delay?: number; wanted?: number[]; drop?: Item; fights?: number; onWait?: () => void; onRead?: () => void; answers?: string; slowMs?: number } = {}) {
+function game(saves: Record<string, World>, options: { fail?: boolean; mute?: boolean; delay?: number; wanted?: number[]; drop?: Item; fights?: number; onWait?: () => void; onRead?: () => void; answers?: string; slowMs?: number; /** What comes out of each chest, and how many the server still gives. */ loot?: () => Partial<Item>; quota?: number; refuses?: string } = {}) {
   const log: string[] = [];
   const picks: Record<string, { sel: number; r: number; pick: number[] }> = {};
   let clock = 0;
   let next = 1000;
   const petPick: string[] = [];
+  let said: string | null = null;
   let needs: 'human' | 'login' | null = null;
   /** The server of the game still working on a click. */
   let working: { at: number; end: () => Promise<void> } | null = null;
@@ -71,6 +73,18 @@ function game(saves: Record<string, World>, options: { fail?: boolean; mute?: bo
       const pool = Object.keys(save.pets).filter((key) => (save.pets[key] as { r: number }).r === ui.r && !worn.includes(key));
       for (let i = 0; i + 4 <= pool.length; i += 4) consume(pool.slice(i, i + 4), i % 8 === 0);
     }
+    if (action.act === 'closeModal') said = null;
+    if (action.act === 'openAllVip') {
+      said = options.refuses ?? '';
+      const most = Math.min(200, options.quota ?? Infinity);
+      for (let given = 0; given < most; given += 1) {
+        const colour = (['vermelho', 'dourado', 'azul', 'branco'] as const).find((one) => save.chests![one] > 0);
+        if (!colour || save.items.length + 2 > save.invCap! || save.heroes.length + 2 > save.heroCap!) break;
+        save.chests![colour] -= 1;
+        save.items.push(item(next++, 0, options.loot?.()));
+        if (options.quota !== undefined) options.quota -= 1;
+      }
+    }
     if (action.act === 'xferDo') {
       const from = save.heroes.find((one) => one.id === action.src)!;
       const to = save.heroes.find((one) => one.id === action.id)!;
@@ -87,7 +101,8 @@ function game(saves: Record<string, World>, options: { fail?: boolean; mute?: bo
     spend: async (id, order, go) => {
       go();
       if (options.answers) return log.push(`${id}:${options.answers}`), options.answers as 'other';
-      if (order.kind === 'transfer') await press(id, { act: 'xferDo', id: order.to, src: order.from, k: order.item, sure: 1 });
+      if (order.kind === 'chests') await press(id, { act: 'openAllVip' });
+      else if (order.kind === 'transfer') await press(id, { act: 'xferDo', id: order.to, src: order.from, k: order.item, sure: 1 });
       else if (order.kind === 'refine' && options.slowMs) {
         if (working) return log.push(`${id}:busy`), 'busy';
         working = { at: clock + options.slowMs, end: async () => { for (const act of ['fgGo', 'fgRefine'] as const) await press(id, { act, id: order.id }); } };
@@ -100,7 +115,7 @@ function game(saves: Record<string, World>, options: { fail?: boolean; mute?: bo
       }
       return 'done';
     },
-    inspect: async () => ({ tab: 'itens', fight: (options.fights ?? 0) > 0 && (options.fights! -= 1) >= 0 ? 'Masmorra' : '', needs, inputAt: 0 }),
+    inspect: async () => ({ tab: 'itens', fight: (options.fights ?? 0) > 0 && (options.fights! -= 1) >= 0 ? 'Masmorra' : '', needs, inputAt: 0, chests: said }),
     runExclusive: createExclusive(),
     keep: () => [205],
     keepHeroes: () => options.wanted ?? [],
@@ -361,7 +376,7 @@ describe('clicks that spend', () => {
 
   it('are pressed only there', () => {
     const source = readFileSync(path.join(__dirname, '..', '..', 'src', 'main', 'valor-actions.ts'), 'utf8');
-    assert.doesNotMatch(source, /fgRefine|fgFuse|fgPetFuse|xferDo/);
+    assert.doesNotMatch(source, /fgRefine|fgFuse|fgPetFuse|xferDo|openAllVip/);
   });
 
   it('"Parar" is heard during a fight and while the save is read', async () => {
@@ -384,6 +399,91 @@ describe('clicks that spend', () => {
     await actions.refine('a', [{ itemId: 101, to: 2 }], { fragments: 30, gold: 18_000 });
     assert.deepEqual([actions.snapshot.a.status, log.filter((line) => line === 'a:other').length, save.frag], ['stopped', 3, 500]);
     assert.match(actions.snapshot.a.error ?? '', /Forja/);
+  });
+});
+
+describe('every chest', () => {
+  const full = (more: Partial<World> = {}): World => world({ vipEnd: 9e15, chests: { branco: 663, azul: 169, dourado: 80, vermelho: 9 }, dchests: [], invCap: 200, heroCap: 200, ...more });
+  const opens = (log: string[]): number => log.filter((line) => line === 'a:openAllVip').length;
+
+  it('counts them by colour, and knows what stops the game', () => {
+    const plan = chestPlan(parsed(full({ dchests: [{ c: 'azul', slot: 'arma' }], chests: { branco: 3, azul: 0, dourado: 1, vermelho: 0 } })), 1);
+    assert.deepEqual([plan.rows, plan.total, plan.vip], [[{ kind: 'branco', count: 3 }, { kind: 'dourado', count: 1 }, { kind: 'dungeon', count: 1 }], 5, true]);
+    assert.equal(chestFull(parsed(full())), null);
+    assert.equal(chestFull(parsed(full({ invCap: 4 }))), 'item');
+    assert.equal(chestFull(parsed(full({ heroCap: 4 }))), 'hero');
+    // Only items come out of the ones of the dungeons.
+    assert.equal(chestFull(parsed(full({ heroCap: 4, chests: { branco: 0, azul: 0, dourado: 0, vermelho: 0 }, dchests: [{ c: 'azul', slot: 'arma' }] }))), null);
+  });
+
+  it('opens and combines in turns until none is left, and keeps what was wanted', async () => {
+    const save = full();
+    save.items.push(item(205, 0), item(206, 0, { lk: true }));
+    const { actions, log } = game({ a: save });
+    await actions.chests('a', 3, [], [], 'both');
+    const state = actions.snapshot.a;
+    assert.deepEqual([state.status, state.error, chestPlan(parsed(save)).total, state.done, state.total], ['done', null, 0, 921, 921]);
+    assert.ok(opens(log) >= 5 && save.items.length < 60, `${opens(log)} ${save.items.length}`);
+    for (const rarity of [0, 1, 2]) assert.ok(fusePool(parsed(save), rarity, new Set([205])).length < 4, String(rarity));
+    for (const id of [101, 102, 205, 206]) assert.ok(save.items.some((one) => one.id === id), String(id));
+    assert.equal(log.at(-1), 'a:tab');
+  });
+
+  it('leaves alone what comes out at the chosen rarity or above', async () => {
+    let made = 0;
+    const save = full({ chests: { branco: 60, azul: 0, dourado: 0, vermelho: 0 } });
+    const { actions } = game({ a: save }, { loot: () => ({ r: (made += 1) % 2 ? 0 : 3 }) });
+    await actions.chests('a', 3, [], [], 'both');
+    assert.equal(actions.snapshot.a.status, 'done');
+    assert.ok(save.items.filter((one) => one.r === 3).length >= 30);
+  });
+
+  it('above Epic takes the Epics of the chests, never the ones that were there and were not confirmed', async () => {
+    const save = full({ chests: { branco: 8, azul: 0, dourado: 0, vermelho: 0 } });
+    save.items.push(...[401, 402, 403, 404].map((id) => item(id, 3)));
+    const { actions } = game({ a: save }, { loot: () => ({ r: 3 }) });
+    await actions.chests('a', 4, [], [], 'item');
+    assert.equal(actions.snapshot.a.status, 'done');
+    assert.deepEqual(save.items.filter((one) => one.r === 3).map((one) => one.id), [401, 402, 403, 404]);
+  });
+
+  it('stops and says how many stay when there is no room, no more from the server, no VIP or no chest', async () => {
+    const stopped = async (save: World, options: Parameters<typeof game>[1], what: 'item' | 'both' = 'both') => {
+      const { actions, log } = game({ a: save }, options);
+      await actions.chests('a', 3, [], [], what);
+      assert.equal(actions.snapshot.a.status, 'stopped');
+      return { error: actions.snapshot.a.error ?? '', clicks: opens(log) };
+    };
+    assert.match((await stopped(full({ invCap: 60 }), { loot: () => ({ r: 4 }) })).error, /Mochila cheia.*: 86\d baús/);
+    assert.match((await stopped(full({ heroCap: 4 }), {}, 'item')).error, /Sem vagas de herói.*: 921 baús/);
+    const hour = await stopped(full(), { quota: 300, refuses: 'O servidor libera 90 Baús Brancos por hora.' });
+    assert.match(hour.error, /621 continuam guardados\. O servidor libera 90/);
+    assert.ok(hour.clicks <= 6, String(hour.clicks));
+    assert.deepEqual(await stopped(full({ vipEnd: 0 }), {}).then(({ error, clicks }) => [/VIP/.test(error), clicks]), [true, 0]);
+    assert.match((await stopped(full({ chests: { branco: 0, azul: 0, dourado: 0, vermelho: 0 } }), {})).error, /Não há baús/);
+  });
+
+  it('"Parar" is heard between two openings', async () => {
+    const save = full();
+    const options: Parameters<typeof game>[1] = {};
+    const { actions, log } = game({ a: save }, options);
+    options.onWait = () => void (opens(log) > 0 && actions.stop('a'));
+    await actions.chests('a', 3, [], [], 'both');
+    assert.deepEqual([actions.snapshot.a.status, opens(log)], ['stopped', 1]);
+  });
+
+  it('presses only the button of the game that is on, and hears what it says after', () => {
+    const run = (button: { on: boolean; disabled: boolean } | null) => {
+      const pressed: string[] = [];
+      const doc = { querySelectorAll: () => [], querySelector: () => button && { disabled: button.disabled, classList: { contains: () => button.on } } } as unknown as Document;
+      return [spendInPage(doc, { kind: 'chests' }, Infinity, (_doc, { act }) => void pressed.push(String(act)), () => ({ needs: null })), pressed.includes('openAllVip')];
+    };
+    assert.deepEqual([run({ on: true, disabled: false }), run({ on: false, disabled: false }), run({ on: true, disabled: true }), run(null)], [['done', true], ['other', false], ['busy', false], ['other', false]]);
+    const says = (toasts: string[], stop?: string | null) => {
+      const el = { querySelector: () => (stop ? { textContent: stop } : null) };
+      return readValorPage({ defaultView: null, querySelectorAll: (what: string) => (what.includes('toast') ? toasts.map((textContent) => ({ textContent })) : []), querySelector: (what: string) => (what.includes('#cxg') && stop !== undefined ? el : null) } as unknown as Document).chests;
+    };
+    assert.deepEqual([says(['+1 Baú Azul! Abra na aba Baús.', 'Abrindo muitos baús seguidos: continua em 5s…']), says([], null), says([], 'Sem espaço'), says(['O servidor liberou o máximo de baús desta hora.'])], [null, '', 'Sem espaço', 'O servidor liberou o máximo de baús desta hora.']);
   });
 });
 

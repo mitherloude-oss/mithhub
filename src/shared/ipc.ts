@@ -83,6 +83,7 @@ export const IPC_CHANNELS = {
   valorRefine: 'idle-viewer:valor-refine',
   valorTransfer: 'idle-viewer:valor-transfer',
   valorFuse: 'idle-viewer:valor-fuse',
+  valorChests: 'idle-viewer:valor-chests',
   valorEverything: 'idle-viewer:valor-everything',
   valorStopJob: 'idle-viewer:valor-stop-job',
   setValorFarm: 'idle-viewer:set-valor-farm',
@@ -239,6 +240,8 @@ export interface IdleViewerApi {
   valorRefine(profileId: ProfileId, targets: ValorRefineTarget[], limit: { fragments: number; gold: number }): Promise<ViewerStateSnapshot>;
   valorTransfer(profileId: ProfileId, pair: { fromHeroId: number; toHeroId: number; fromLabel: string }): Promise<ViewerStateSnapshot>;
   valorFuse(profileId: ProfileId, to: number, itemIds: number[], heroIds: number[], petIds: string[]): Promise<ViewerStateSnapshot>;
+  /** Opens every chest and combines what comes out, with the free items and heroes of the confirmation. */
+  valorChests(profileId: ProfileId, to: number, itemIds: number[], heroIds: number[], what: 'item' | 'hero' | 'both'): Promise<ViewerStateSnapshot>;
   valorEverything(profileId: ProfileId, targets: ValorRefineTarget[], limit: { fragments: number; gold: number }): Promise<ViewerStateSnapshot>;
   valorStopJob(profileId: ProfileId): Promise<ViewerStateSnapshot>;
   setValorFarm(profileId: ProfileId, enabled: boolean): Promise<ViewerStateSnapshot>;

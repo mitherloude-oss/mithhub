@@ -450,6 +450,11 @@ export function registerIpc(
     requireValid(Array.isArray(petIds) && petIds.length <= 1_000 && petIds.every((id) => isText(id) && id.length <= 100), L`Valor inválido`);
     startJob(profileId, (pid) => valor.actions.fuse(pid, to, itemIds as number[], heroIds as number[], petIds as string[]));
   });
+  state(IPC_CHANNELS.valorChests, (profileId, to, itemIds, heroIds, what) => {
+    requireValid(whole(to, 6) && to > 0 && (what === 'item' || what === 'hero' || what === 'both'), L`Valor inválido`);
+    for (const ids of [itemIds, heroIds]) requireValid(Array.isArray(ids) && ids.length <= 5_000 && ids.every((id) => whole(id)), L`Valor inválido`);
+    startJob(profileId, (pid) => valor.actions.chests(pid, to, itemIds as number[], heroIds as number[], what));
+  });
   state(IPC_CHANNELS.valorStopJob, (profileId) => valor.actions.stop(valorProfile(profileId)));
   handle(IPC_CHANNELS.hideToTray, () => {
     tray.hideToTray(true);

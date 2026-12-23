@@ -13,6 +13,7 @@ export interface ValorAction {
     | 'tab'
     | 'fgGo'
     | 'fgRefine'
+    | 'openAllVip'
     | 'fgTab'
     | 'fgKind'
     | 'fgR'
@@ -247,7 +248,9 @@ export function isOnValorStage(saveText: string, stage: number | null): boolean 
 export type ValorSpend =
   | { kind: 'fuse'; what: 'item' | 'hero' | 'pet'; rarity: number; /** Four, or with `all` everything that may go. */ ids: ReadonlyArray<number | string>; all: boolean }
   | { kind: 'refine'; id: number; /** The one it is at now. */ level: number }
-  | { kind: 'transfer'; from: number; to: number; item: string };
+  | { kind: 'transfer'; from: number; to: number; item: string }
+  /** Every chest, with the game's own button (VIP). */
+  | { kind: 'chests' };
 /** 'done' was pressed. In every other answer nothing was: 'busy' the Forge still works on another one, 'other' it does not show what was confirmed. */
 export type ValorSpent = 'done' | 'busy' | 'other' | 'person' | 'late';
 
@@ -272,6 +275,13 @@ export function spendInPage(
   let last: Record<string, string | number>;
   if (order.kind === 'transfer') {
     last = { act: 'xferDo', id: order.to, src: order.from, k: order.item, sure: 1 };
+  } else if (order.kind === 'chests') {
+    press(doc, { act: 'tab', tab: 'baus' });
+    last = { act: 'openAllVip' };
+    const go = button('openAllVip');
+    // Without VIP the game shows it locked.
+    if (!go || !go.classList.contains('on')) return 'other';
+    if (go.disabled) return 'busy';
   } else if (order.kind === 'refine') {
     press(doc, { act: 'fgGo', id: order.id });
     last = { act: 'fgRefine' };

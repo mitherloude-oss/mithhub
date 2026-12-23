@@ -1,5 +1,7 @@
 import { L } from '../shared/messages';
 import {
+  chestFull,
+  chestPlan,
   FUSE_OPEN_BELOW,
   fusePlan,
   fusePool,
@@ -87,8 +89,20 @@ const TOP_RARITY = 4;
 /** Opening the pets of the Forge asks the server for them, and it takes no other order meanwhile. */
 const PETS_LOAD_MS = 6_000;
 const MAX_STEPS = 600;
+/** One click opens up to 200 chests of each colour, in one call to the server per colour, and each may be asked again. */
+const CHESTS_MS = 150_000;
+const CHESTS_LOOK_MS = 1_000;
+/** Clicks in a row that open nothing before giving up. */
+const CHEST_MISSES = 2;
 
 class Stop extends Error {}
+
+interface FusePart {
+  kind: ValorFuseKind;
+  keep: ReadonlySet<ValorOwnedId>;
+  /** What the person confirmed, and what comes out of it. */
+  allowed: Set<ValorOwnedId>;
+}
 
 const itemOf = (save: Save, id: number): Item | undefined => (save.items as Item[]).find((item) => item.id === id);
 /** What the Forge wrote of the last 80 combinations: the only sure way to tell its items from a drop. */
@@ -203,58 +217,122 @@ export class ValorActions {
    */
   fuse(profileId: string, to: number, confirmed: readonly number[], heroes: readonly number[] = [], pets: readonly string[] = []): Promise<void> {
     return this.job(profileId, 'fuse', async (job) => {
-      const part = (kind: ValorFuseKind, keep: ValorOwnedId[], allowed: readonly ValorOwnedId[]) => ({ kind, keep: new Set(keep), allowed: new Set(allowed) });
-      const parts = [
-        part('item', this.deps.keep(profileId), confirmed),
-        part('hero', this.deps.keepHeroes(profileId), heroes),
-        part('pet', this.deps.keepPets(profileId), pets),
-      ].filter(({ allowed }) => allowed.size > 0);
+      const parts = [this.part(profileId, 'item', confirmed), this.part(profileId, 'hero', heroes), this.part(profileId, 'pet', pets)].filter(({ allowed }) => allowed.size > 0);
       const first = await this.save(profileId);
       job.total = parts.reduce((sum, { kind, keep, allowed }) => sum + fusePlan(first, to, keep, allowed, kind).fusions, 0);
       if (job.total === 0) throw new Stop(L`Não há 4 livres da mesma raridade para combinar.`);
-      await this.deps.press(profileId, { act: 'tab', tab: 'forja' });
-      await this.deps.press(profileId, { act: 'fgTab', v: 'combinar' });
-      for (const { kind, keep, allowed } of parts) {
-        const poolOf = (save: Save, rarity: number): ValorOwnedId[] => fusePool(save, rarity, keep, kind).flatMap(({ id }) => (allowed.has(id) ? [id] : []));
-        await this.deps.press(profileId, { act: 'fgKind', v: kind });
-        if (kind === 'pet') await this.wait(PETS_LOAD_MS);
-        let missed = 0;
-        for (let rarity = 0; rarity < to; rarity += 1) {
-          for (let guard = 0; guard < MAX_STEPS; guard += 1) {
-            this.check(profileId);
-            const save = await this.save(profileId);
-            const everything = gamePool(save, rarity, kind);
-            const free = new Set(rarity < FUSE_OPEN_BELOW ? fusePool(save, rarity, keep, kind).map(({ id }) => id) : poolOf(save, rarity));
-            if (everything.length >= 4 && num(save.vipEnd) > (this.deps.now ?? Date.now)() && everything.every((id) => free.has(id))) {
-              const answer = await this.deps.spend(profileId, { kind: 'fuse', what: kind, rarity, ids: everything, all: true }, () => this.check(profileId));
-              missed = answer === 'done' ? 0 : await this.again(answer, missed);
-              if (answer === 'done') for (const id of await this.fuseAll(profileId, job, save, rarity, everything, kind)) allowed.add(id);
-              continue;
-            }
-            const four = poolOf(save, rarity).slice(0, 4);
-            if (four.length < 4) break;
-            const answer = await this.deps.spend(profileId, { kind: 'fuse', what: kind, rarity, ids: four, all: false }, () => this.check(profileId));
-            missed = answer === 'done' ? 0 : await this.again(answer, missed);
-            if (answer !== 'done') continue;
-            const had = new Set(ownedOf(save, kind).map((one) => one.id));
-            const after = await this.until(profileId, ANSWER_MS, (now) => (four.every((id) => !ownedOf(now, kind).some((one) => one.id === id)) ? now : null));
-            if (!after) throw new Stop(L`O jogo não confirmou a combinação. Confira na Forja antes de tentar de novo.`);
-            // Nothing else of the Forge's two possible rarities is new in these seconds.
-            const made = ownedOf(after, kind).filter((one) => !had.has(one.id) && (one.rarity === rarity || one.rarity === rarity + 1));
-            if (made.length === 1) allowed.add(made[0].id);
-            if (kind === 'pet') await this.closePetStage(profileId);
-            job.done = Math.min(job.total, job.done + 1);
-            for (const one of made.filter((each) => each.rarity > rarity)) this.line(job, L`Subiu: ${one.name} (${valorRarityName(one.rarity)})`);
-            this.deps.onChange();
-          }
-        }
-      }
+      await this.combine(profileId, job, parts, to, (done) => (job.done = Math.min(job.total, job.done + done)));
       job.done = job.total;
     });
   }
 
+  /**
+   * Opens every chest with the game's own button (VIP) and combines what comes out, up to the chosen rarity.
+   * The game stops opening when the bag is full: combining makes room and it opens again, until no chest is left,
+   * nothing else can be combined to make room, or the server of the game gives no more for now.
+   */
+  chests(profileId: string, to: number, confirmed: readonly number[], heroes: readonly number[], what: 'item' | 'hero' | 'both'): Promise<void> {
+    return this.job(profileId, 'chests', async (job) => {
+      const parts = [this.part(profileId, 'item', confirmed), this.part(profileId, 'hero', heroes)].filter(({ kind }) => what === 'both' || kind === what);
+      const first = chestPlan(await this.save(profileId), (this.deps.now ?? Date.now)());
+      if (first.total === 0) throw new Stop(L`Não há baús para abrir.`);
+      if (!first.vip) throw new Stop(L`Abrir todos os baús de uma vez é vantagem do VIP no jogo, e esta conta está sem.`);
+      job.total = first.total;
+      for (let misses = 0, said = ''; ; ) {
+        await this.combine(profileId, job, parts, to, () => undefined);
+        const save = await this.save(profileId);
+        // The account keeps fighting: chests that dropped meanwhile are opened too.
+        const left = chestPlan(save).total;
+        job.total = job.done + left;
+        this.deps.onChange();
+        if (left === 0) return;
+        const full = chestFull(save);
+        if (full === 'item') throw new Stop(L`Mochila cheia e nada mais para combinar: ${left} baús continuam guardados. Venda itens ou aumente o espaço no jogo.`);
+        if (full === 'hero') throw new Stop(L`Sem vagas de herói e nada mais para combinar: ${left} baús continuam guardados. Venda heróis, aumente as vagas no jogo ou combine os heróis também.`);
+        if (misses >= CHEST_MISSES) throw new Stop(L`O jogo não abriu mais baús agora: ${left} continuam guardados. ${said}`.trim());
+        const had = new Map(parts.map(({ kind }) => [kind, new Set(ownedOf(save, kind).map(({ id }) => id))]));
+        said = await this.openChests(profileId);
+        const after = await this.save(profileId);
+        for (const { kind, allowed } of parts) for (const { id } of ownedOf(after, kind)) if (!had.get(kind)!.has(id)) allowed.add(id);
+        const now = chestPlan(after).total;
+        const opened = Math.max(0, left - now);
+        misses = opened > 0 ? 0 : misses + 1;
+        job.done += opened;
+        if (opened > 0) this.line(job, L`Abriu ${opened} baús, faltam ${now}`);
+        this.deps.onChange();
+      }
+    });
+  }
+
+  /** One click of the game's "Abrir todos os baús", until it shows what came out. Returns what it said about the ones left. */
+  private async openChests(profileId: string): Promise<string> {
+    let answer: ValorSpent = 'other';
+    for (let tries = 0; answer === 'other' && tries < OTHER_TRIES; tries += 1) {
+      if (tries > 0) await this.wait(LOOK_MS);
+      await this.ready(profileId);
+      answer = await this.deps.spend(profileId, { kind: 'chests' }, () => this.check(profileId));
+    }
+    if (answer === 'late') throw new Stop(L`O jogo parou de responder: recarregue a conta e tente de novo.`);
+    if (answer === 'other') throw new Stop(L`O jogo não mostrou o botão "Abrir todos os baús": nada foi aberto.`);
+    if (answer !== 'done') return '';
+    let said: string | null = null;
+    for (let spent = 0; said === null && spent < CHESTS_MS; spent += CHESTS_LOOK_MS) {
+      await this.wait(CHESTS_LOOK_MS);
+      this.check(profileId);
+      said = (await this.ready(profileId)).chests ?? null;
+    }
+    await this.deps.press(profileId, { act: 'closeModal' });
+    return said ?? '';
+  }
+
+  private part(profileId: string, kind: ValorFuseKind, allowed: readonly ValorOwnedId[]): FusePart {
+    const keep: ValorOwnedId[] = kind === 'item' ? this.deps.keep(profileId) : kind === 'hero' ? this.deps.keepHeroes(profileId) : this.deps.keepPets(profileId);
+    return { kind, keep: new Set(keep), allowed: new Set(allowed) };
+  }
+
+  /** Everything free and allowed, lowest rarity first, until what is left is of the chosen one. `onDone` hears of each group of four. */
+  private async combine(profileId: string, job: ValorJobState, parts: readonly FusePart[], to: number, onDone: (groups: number) => void): Promise<void> {
+    await this.deps.press(profileId, { act: 'tab', tab: 'forja' });
+    await this.deps.press(profileId, { act: 'fgTab', v: 'combinar' });
+    for (const { kind, keep, allowed } of parts) {
+      const poolOf = (save: Save, rarity: number): ValorOwnedId[] => fusePool(save, rarity, keep, kind).flatMap(({ id }) => (allowed.has(id) ? [id] : []));
+      await this.deps.press(profileId, { act: 'fgKind', v: kind });
+      if (kind === 'pet') await this.wait(PETS_LOAD_MS);
+      let missed = 0;
+      for (let rarity = 0; rarity < to; rarity += 1) {
+        for (let guard = 0; guard < MAX_STEPS; guard += 1) {
+          this.check(profileId);
+          const save = await this.save(profileId);
+          const everything = gamePool(save, rarity, kind);
+          const free = new Set(rarity < FUSE_OPEN_BELOW ? fusePool(save, rarity, keep, kind).map(({ id }) => id) : poolOf(save, rarity));
+          if (everything.length >= 4 && num(save.vipEnd) > (this.deps.now ?? Date.now)() && everything.every((id) => free.has(id))) {
+            const answer = await this.deps.spend(profileId, { kind: 'fuse', what: kind, rarity, ids: everything, all: true }, () => this.check(profileId));
+            missed = answer === 'done' ? 0 : await this.again(answer, missed);
+            if (answer === 'done') for (const id of await this.fuseAll(profileId, job, save, rarity, everything, kind, onDone)) allowed.add(id);
+            continue;
+          }
+          const four = poolOf(save, rarity).slice(0, 4);
+          if (four.length < 4) break;
+          const answer = await this.deps.spend(profileId, { kind: 'fuse', what: kind, rarity, ids: four, all: false }, () => this.check(profileId));
+          missed = answer === 'done' ? 0 : await this.again(answer, missed);
+          if (answer !== 'done') continue;
+          const had = new Set(ownedOf(save, kind).map((one) => one.id));
+          const after = await this.until(profileId, ANSWER_MS, (now) => (four.every((id) => !ownedOf(now, kind).some((one) => one.id === id)) ? now : null));
+          if (!after) throw new Stop(L`O jogo não confirmou a combinação. Confira na Forja antes de tentar de novo.`);
+          // Nothing else of the Forge's two possible rarities is new in these seconds.
+          const made = ownedOf(after, kind).filter((one) => !had.has(one.id) && (one.rarity === rarity || one.rarity === rarity + 1));
+          if (made.length === 1) allowed.add(made[0].id);
+          if (kind === 'pet') await this.closePetStage(profileId);
+          onDone(1);
+          for (const one of made.filter((each) => each.rarity > rarity)) this.line(job, L`Subiu: ${one.name} (${valorRarityName(one.rarity)})`);
+          this.deps.onChange();
+        }
+      }
+    }
+  }
+
   /** After one click of the game's "Combinar todos": returns what came out of it. */
-  private async fuseAll(profileId: string, job: ValorJobState, save: Save, rarity: number, pool: readonly ValorOwnedId[], kind: ValorFuseKind): Promise<ValorOwnedId[]> {
+  private async fuseAll(profileId: string, job: ValorJobState, save: Save, rarity: number, pool: readonly ValorOwnedId[], kind: ValorFuseKind, onDone: (groups: number) => void): Promise<ValorOwnedId[]> {
     const groups = Math.min(Math.floor(pool.length / 4), rarity >= TOP_RARITY ? GROUPS_TOP : kind === 'pet' ? GROUPS_PER_CALL : Number.POSITIVE_INFINITY);
     const logged = new Set(forgeLog(save, kind).map((row) => num(row.id)));
     const gone = (now: Save): number => {
@@ -269,7 +347,7 @@ export class ValorActions {
     await this.deps.press(profileId, { act: 'fgAllSkip' });
     const made = kind === 'pet' ? madePets(save, after, rarity, done) : forgeLog(after, kind).filter((row) => num(row.r) === rarity && !logged.has(num(row.id))).map((row) => ({ id: num(row.id), up: Boolean(row.up) }));
     const up = made.filter((row) => row.up).length;
-    job.done = Math.min(job.total, job.done + done);
+    onDone(done);
     this.line(job, L`${valorRarityName(rarity)}: combinou ${done} de uma vez · viraram ${valorRarityName(rarity + 1)}: ${up}`);
     this.deps.onChange();
     return made.map((row) => row.id);

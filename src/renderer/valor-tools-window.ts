@@ -33,7 +33,7 @@ export type ValorTool = (typeof VALOR_TOOLS)[number];
 
 const isAction = (tool: ValorTool): tool is ValorActionTool => (VALOR_ACTION_TOOLS as readonly string[]).includes(tool);
 
-export const VALOR_TOOL_ICONS: Record<ValorTool, IconName> = { new: 'search', alt: 'people', stages: 'trend', market: 'tag', copy: 'copy', refine: 'edit', fuse: 'plus', farm: 'play' };
+export const VALOR_TOOL_ICONS: Record<ValorTool, IconName> = { new: 'search', alt: 'people', stages: 'trend', market: 'tag', copy: 'copy', refine: 'edit', fuse: 'plus', chests: 'box', farm: 'play' };
 
 export function valorToolName(tool: ValorTool): string {
   if (isAction(tool)) return valorActionName(tool);

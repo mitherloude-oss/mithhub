@@ -1,6 +1,6 @@
 import type { IdleViewerApi } from '../shared/ipc.js';
 import type { ProfileId, ViewerStateSnapshot } from '../shared/types.js';
-import type { ValorPlan, ValorPlanRequest, ValorSuggestions, ValorTransferPlan } from '../shared/valoridle-actions.js';
+import type { ValorFusePlan, ValorPlan, ValorPlanRequest, ValorSuggestions, ValorTransferPlan } from '../shared/valoridle-actions.js';
 import type { ValorJobKind, ValorJobState } from '../shared/valoridle-jobs.js';
 import type { ValorPart } from '../shared/valoridle-swaps.js';
 import { h } from './eco-views.js';
@@ -11,14 +11,22 @@ import { keepFolds, patch } from './simple-view.js';
 
 const GAME_ID = 'valoridle';
 
-export const VALOR_ACTION_TOOLS = ['refine', 'fuse', 'farm'] as const;
+export const VALOR_ACTION_TOOLS = ['refine', 'fuse', 'chests', 'farm'] as const;
 export type ValorActionTool = (typeof VALOR_ACTION_TOOLS)[number];
 
 const short = (value: number): string => compactNumber(value, document.documentElement.lang || 'pt-BR');
 
 export function valorActionName(tool: ValorActionTool): string {
-  if (tool === 'refine') return L`Refinar`;
-  return tool === 'fuse' ? L`Combinar` : L`Farm automático`;
+  switch (tool) {
+    case 'refine':
+      return L`Refinar`;
+    case 'fuse':
+      return L`Combinar`;
+    case 'chests':
+      return L`Abrir todos os baús`;
+    default:
+      return L`Farm automático`;
+  }
 }
 
 /** Part of the analysis to put on, in the order of the buttons. */
@@ -70,6 +78,9 @@ export class ValorActionsView {
   private refineTo: number | null = null;
   private fuseTo = 3;
   private fuseKind: 'item' | 'hero' | 'pet' | 'both' = 'item';
+  private chestTo = 3;
+  /** Chests give items and heroes, and either one without room stops them. */
+  private chestKind: 'item' | 'hero' | 'both' = 'both';
   private everyone = false;
 
   constructor(
@@ -85,14 +96,14 @@ export class ValorActionsView {
     if (tool !== 'farm') for (const id of this.targets()) this.ask(id);
     const { jobs, farm } = state.valorActions;
     const game = state.config.games.find((g) => g.id === GAME_ID);
-    const key = [tool, profileId, this.refineTo, this.fuseTo, this.fuseKind, this.everyone, state.config.language, jobs, farm, game?.valorFarmByProfile, game?.profileIds, state.config.profiles.map(({ label }) => label),
+    const key = [tool, profileId, this.refineTo, this.fuseTo, this.fuseKind, this.chestTo, this.chestKind, this.everyone, state.config.language, jobs, farm, game?.valorFarmByProfile, game?.profileIds, state.config.profiles.map(({ label }) => label),
       // Only what is drawn: `asked` changes with every save, with the same numbers on screen.
       [...this.accounts].map(([id, { plan, error, confirming }]) => [id, plan, error, confirming]),
       this.targets().map((id) => [id, this.suggestions(state, id)?.refine, this.suggestions(state, id)?.transfers, Boolean(state.valorIdle.analyses[id]?.pets)]),
     ];
     const draw = (): void => patch(this.root, key, () => {
       this.footParts = [];
-      const body = tool === 'refine' ? [...this.refineView(), ...this.transferView()] : tool === 'fuse' ? this.fuseView() : this.farmView();
+      const body = tool === 'refine' ? [...this.refineView(), ...this.transferView()] : tool === 'fuse' ? this.fuseView() : tool === 'chests' ? this.chestsView() : this.farmView();
       const drawFoot = (): void => this.foot.replaceChildren(...this.footParts);
       if (same) keepFolds(this.foot, drawFoot);
       else drawFoot();
@@ -148,7 +159,7 @@ export class ValorActionsView {
     return {
       refine: to === null ? (found?.refine ?? []).map((row) => ({ itemId: row.itemId, to: row.to })) : pieces.filter((piece) => piece.level < to).map((piece) => ({ itemId: piece.itemId, to })),
       transfers: (found?.transfers ?? []).map(({ fromHeroId, toHeroId }) => ({ fromHeroId, toHeroId })),
-      fuseTo: this.fuseTo,
+      fuseTo: this.tool === 'chests' ? this.chestTo : this.fuseTo,
     };
   }
 
@@ -314,12 +325,89 @@ export class ValorActionsView {
     return [h('h3', 'pn-title', L`Transferência de EXP`), ...this.jobLines('transfer'), ...(rows.length > 0 ? rows : [h('p', 'pn-empty', L`Nenhuma sugestão da análise para ${this.name(id)}.`)])];
   }
 
+  /** By kind and rarity, what is about to be consumed. */
+  private usedCards(id: ProfileId, parts: ReadonlyArray<{ label: string; fuse: ValorFusePlan }>, title: (label: string) => string): HTMLElement[] {
+    return parts.filter(({ fuse }) => fuse.fusions > 0).map(({ label, fuse }) =>
+      card(
+        title(label),
+        String(fuse.items.length),
+        ...fuse.rows.flatMap(({ rarity, name }) => {
+          const count = new Map<string, number>();
+          for (const item of fuse.items) if (item.rarity === rarity) count.set(item.name, (count.get(item.name) ?? 0) + 1);
+          return count.size > 0 ? [h('div', 'pn-used', rarityChip(rarity, name), h('span', '', [...count].map(([item, times]) => (times > 1 ? `${item} ×${times}` : item)).join(', ')))] : [];
+        }),
+      ),
+    );
+  }
+
+  private rarityName(rarity: number, names: ValorFusePlan['results']): string {
+    return names.find((row) => row.rarity === rarity)?.name ?? [L`Incomum`, L`Raro`, L`Épico`, L`Lendário`, L`Mítico`, L`Supremo`][rarity - 1];
+  }
+
+  private rarityChoices(value: number, set: (to: number) => void, names: ValorFusePlan['results']): HTMLElement {
+    return choices([1, 2, 3, 4, 5, 6].map((rarity) => ({ value: rarity, label: this.rarityName(rarity, names) })), value, set, L`Combinar até virar`);
+  }
+
+  private chestsView(): Array<HTMLElement | null> {
+    const colours: Record<ValorPlan['chests']['rows'][number]['kind'], string> = { branco: L`Branco`, azul: L`Azul`, dourado: L`Dourado`, vermelho: L`Vermelho`, dungeon: L`Masmorra` };
+    const ready = this.ready().map(({ id, plan }) => ({ id, plan, parts: ([['item', L`Itens`, plan.fuse], ['hero', L`Heróis`, plan.fuseHeroes]] as const).filter(([kind]) => this.chestKind === 'both' || this.chestKind === kind).map(([kind, label, fuse]) => ({ kind, label, fuse })) }));
+    const rows = ready.filter(({ plan }) => plan.chests.total > 0 && plan.chests.vip);
+    const total = rows.reduce((sum, { plan }) => sum + plan.chests.total, 0);
+    const asking = rows.length > 0 && this.asking('chests');
+    if (rows.length > 0) {
+      this.footParts.push(
+        ...this.confirm('chests', [], rows.length > 1 ? L`Abrir ${total} baús em ${rows.length} contas` : L`Abrir ${total} baús`, () => {
+          for (const { id, parts } of rows) {
+            const free = (kind: 'item' | 'hero') => parts.filter((part) => part.kind === kind).flatMap(({ fuse }) => fuse.items.map((item) => item.id as number));
+            this.run(this.api.valorChests(id, this.chestTo, free('item'), free('hero'), this.chestKind));
+          }
+        }, true),
+      );
+    }
+    if (asking) {
+      return [
+        notice('bad', L`Tudo que sair dos baús abaixo de ${this.rarityName(this.chestTo, rows[0].plan.fuse.results)} é combinado e some, junto com o que já está livre na conta. Não dá para desfazer.`),
+        this.chestTo > 3 ? notice('warn', L`Você escolheu acima de Épico: Épicos ou melhores que saírem agora também combinam, sem você ver antes.`) : null,
+        ...rows.flatMap(({ id, parts }) => this.usedCards(id, parts, (label) => L`${this.name(id)}: já livres na conta (${label})`)),
+      ];
+    }
+    return [
+      this.everyoneButtons(),
+      choices(
+        [
+          { value: 'both' as const, label: L`Itens e heróis` },
+          { value: 'item' as const, label: L`Itens` },
+          { value: 'hero' as const, label: L`Heróis` },
+        ],
+        this.chestKind,
+        (chestKind) => this.set({ chestKind }),
+        L`O que combinar`,
+      ),
+      this.rarityChoices(this.chestTo, (chestTo) => this.set({ chestTo }), ready[0]?.plan.fuse.results ?? []),
+      ...this.jobLines('chests'),
+      ...this.errors(),
+      ...ready.map(({ id, plan: { chests }, parts }) =>
+        card(
+          this.name(id),
+          chests.total > 0 ? L`${chests.total} baús` : null,
+          chests.total === 0 ? h('p', 'sv-dim', L`Nenhum baú para abrir.`) : h('div', 'pn-lines', ...chests.rows.map(({ kind, count }) => h('div', 'pn-line', h('span', '', colours[kind]), h('b', '', String(count))))),
+          chests.total > 0 && !chests.vip ? notice('warn', L`Sem VIP, o jogo não abre todos de uma vez: abra pela aba Baús.`) : null,
+          ...(chests.total > 0 && chests.vip ? parts.filter(({ fuse }) => fuse.fusions > 0).map(({ label, fuse }) => h('div', 'pn-line', h('span', 'sv-dim', label), h('span', 'sv-dim', L`${fuse.items.length} já livres combinam junto`))) : []),
+        ),
+      ),
+      howItWorks(
+        L`Abre os baús com o "Abrir todos os baús" do próprio jogo. Quando a mochila enche, combina de 4 em 4 o que está abaixo da raridade escolhida, libera espaço e continua até acabar.`,
+        L`O que sair da raridade escolhida para cima fica guardado. O que está em uso, com cadeado, refinado ou que a análise pediu não entra.`,
+        L`O jogo libera uma quantidade de baús por hora. Se ele parar antes, o que faltou continua guardado.`,
+      ),
+    ];
+  }
+
   private fuseView(): Array<HTMLElement | null> {
     const kinds = ([['item', L`Itens`], ['hero', L`Heróis`], ['pet', L`Pets`]] as const).filter(([kind]) => this.fuseKind === 'both' || this.fuseKind === kind);
     const ready = this.ready().map(({ id, plan }) => ({ id, plan, parts: kinds.map(([kind, label]) => ({ kind, label, fuse: kind === 'hero' ? plan.fuseHeroes : kind === 'pet' ? plan.fusePets : plan.fuse })) }));
     const rows = ready.filter(({ parts }) => parts.some(({ fuse }) => fuse.fusions > 0));
     const names = ready[0]?.plan.fuse.results ?? [];
-    const labels = [L`Incomum`, L`Raro`, L`Épico`, L`Lendário`, L`Mítico`, L`Supremo`];
     const fresh = ready.reduce((sum, { parts }) => sum + parts.reduce((n, { fuse }) => n + (fuse.fusions > 0 ? fuse.fresh : 0), 0), 0);
     /** Only the pet analysis knows which free pet is worth keeping. */
     const blind = ready.filter(({ id, parts }) => parts.some(({ kind, fuse }) => kind === 'pet' && fuse.fusions > 0) && !this.state?.valorIdle.analyses[id]?.pets).map(({ id }) => id);
@@ -343,17 +431,7 @@ export class ValorActionsView {
     const consumed = (): HTMLElement[] => [
       notice('bad', L`O que está na lista some e não dá para desfazer. O que sair das combinações também entra nas próximas, até a raridade escolhida, e o que cair abaixo de Épico enquanto combina também.`),
       ...rows.flatMap(({ id, parts }) =>
-        parts.filter(({ fuse }) => fuse.fusions > 0).map(({ label, fuse }) =>
-          card(
-            L`${this.name(id)}: serão consumidos (${label})`,
-            String(fuse.items.length),
-            ...fuse.rows.flatMap(({ rarity, name }) => {
-              const count = new Map<string, number>();
-              for (const item of fuse.items) if (item.rarity === rarity) count.set(item.name, (count.get(item.name) ?? 0) + 1);
-              return count.size > 0 ? [h('div', 'pn-used', rarityChip(rarity, name), h('span', '', [...count].map(([item, times]) => (times > 1 ? `${item} ×${times}` : item)).join(', ')))] : [];
-            }),
-          ),
-        ),
+        this.usedCards(id, parts, (label) => L`${this.name(id)}: serão consumidos (${label})`),
       ),
     ];
     if (rows.length > 0) {
@@ -380,7 +458,7 @@ export class ValorActionsView {
         (fuseKind) => this.set({ fuseKind }),
         L`O que combinar`,
       ),
-      choices(labels.map((label, i) => ({ value: i + 1, label: names.find((row) => row.rarity === i + 1)?.name ?? label })), this.fuseTo, (fuseTo) => this.set({ fuseTo }), L`Combinar até virar`),
+      this.rarityChoices(this.fuseTo, (fuseTo) => this.set({ fuseTo }), names),
       ...this.jobLines('fuse'),
       ...this.errors(),
       fresh > 0 ? notice('warn', L`Novos ainda sem análise: ${fresh}. Analise a conta antes, para não gastar algo bom.`) : null,

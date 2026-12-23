@@ -1,6 +1,7 @@
 import { valorHeroName, valorItemName, valorPetName, valorRarityName, valorSlotName } from './valoridle-export';
 import { VALOR_RULES as R } from './valoridle-rules-data';
 import type { ValorSetup } from './valoridle-swaps';
+import type { ValorChest } from './valoridle';
 
 /** What the analysis suggests beyond the swaps. */
 export interface ValorRefineSuggestion {
@@ -106,8 +107,17 @@ export interface ValorPlan {
   fuse: ValorFusePlan;
   fuseHeroes: ValorFusePlan;
   fusePets: ValorFusePlan;
+  chests: ValorChestPlan;
   /** Boss to farm with the team of now; null when none gives a chest. */
   farmStage: number | null;
+}
+
+/** The chests of an account, and whether the game opens them all at once there. */
+export interface ValorChestPlan {
+  /** By colour, in the order of the game, and the ones of the dungeons. */
+  rows: Array<{ kind: ValorChest | 'dungeon'; count: number }>;
+  total: number;
+  vip: boolean;
 }
 
 /** What is asked about an account before showing the buttons. */
@@ -471,8 +481,24 @@ export function valorPlan(saveText: string, request: ValorPlanRequest, keep: Rea
     fuse: fusePlan(save, request.fuseTo ?? 3, keep),
     fuseHeroes: fusePlan(save, request.fuseTo ?? 3, keepHeroes, null, 'hero'),
     fusePets: fusePlan(save, request.fuseTo ?? 3, keepPets, null, 'pet'),
+    chests: chestPlan(save),
     farmStage,
   };
+}
+
+const CHESTS: readonly ValorChest[] = ['branco', 'azul', 'dourado', 'vermelho'];
+
+/** Every chest waiting to be opened. */
+export function chestPlan(save: Dict, now = Date.now()): ValorChestPlan {
+  const rows = [...CHESTS.map((kind) => ({ kind, count: num(dict(save.chests)[kind]) })), { kind: 'dungeon' as const, count: list(save.dchests).length }].filter(({ count }) => count > 0);
+  return { rows, total: rows.reduce((sum, { count }) => sum + count, 0), vip: num(save.vipEnd) > now };
+}
+
+/** What is full: the game opens a chest only with two free places for items and, outside the dungeons, two for heroes. */
+export function chestFull(save: Dict): 'item' | 'hero' | null {
+  if (list(save.items).length + 2 > num(save.invCap)) return 'item';
+  const heroes = CHESTS.some((kind) => num(dict(save.chests)[kind]) > 0);
+  return heroes && list(save.heroes).length + 2 > num(save.heroCap) ? 'hero' : null;
 }
 
 /** Ids a combine must leave alone: what the analysis puts on and what it refines. */

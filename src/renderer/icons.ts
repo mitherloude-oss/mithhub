@@ -1,5 +1,6 @@
 /** Line icons of the hub, all on an 18×18 grid with a 1.7 stroke, colored by the text around them. */
 const PATHS = {
+  box: '<path d="M2.75 8V6.25a2.5 2.5 0 0 1 2.5-2.5h7.5a2.5 2.5 0 0 1 2.5 2.5V8M2.75 8h12.5v6.25H2.75Z"/><path d="M7.5 8v2.25h3V8"/>',
   alert: '<path d="M9 2.75 16 15H2Z"/><path d="M9 7.25v3.5M9 12.9v.1"/>',
   bell: '<path d="M4.5 12.5V8a4.5 4.5 0 0 1 9 0v4.5l1.25 1.5H3.25Z"/><path d="M7.25 15.5a1.9 1.9 0 0 0 3.5 0"/>',
   chat: '<path d="M3 3.75h12v8.5H8.5L5.25 15v-2.75H3Z"/>',
