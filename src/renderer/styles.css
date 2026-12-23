@@ -249,7 +249,10 @@
 }
 
 :root {
-  --sidebar-width: 208px;
+  /* Same as SIDEBAR_WIDTH in layout.ts: the games are placed from here. */
+  --sidebar-width: 76px;
+  /* Beside the games, same as SIDE_PANEL_WIDTH; over the numbers there is room for more. */
+  --side-panel-width: 400px;
   --bottom-bar-height: 36px;
   --lives-toolbar-height: 44px;
   --panel-header-height: 32px;
@@ -281,6 +284,19 @@ html[data-motion='off'] :is(*, ::before, ::after) {
   animation: none !important;
   transition: none !important;
   scroll-behavior: auto !important;
+}
+
+/* Ultra Eco: nothing moves and nothing costly is composed, also in styles added later. */
+body.ultra-eco :is(*, ::before, ::after) {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+  backdrop-filter: none !important;
+  will-change: auto !important;
+}
+
+body.ultra-eco :is([style*='blur'], [class*='blur']) {
+  filter: none !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -358,357 +374,8 @@ button {
 .bar-divider {
   width: 1px;
   height: 18px;
-  margin: 0 2px;
-  background-color: var(--border);
+  margin: 0 4px;
   flex-shrink: 0;
-}
-
-/* ==========================================================================
-   Sidebar: sections, games and the accounts of each game
-   ========================================================================== */
-
-#top-bar {
-  position: fixed;
-  top: 0;
-  bottom: var(--bottom-bar-height);
-  left: 0;
-  z-index: 20;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  width: var(--sidebar-width);
-  padding: 14px 8px 10px;
-  border-right: 1px solid var(--border);
-  background-color: var(--sidebar-bg);
-  color: var(--text);
-}
-
-.brand {
-  margin: 0;
-  padding: 0 12px 8px;
-  font-size: 17px;
-  line-height: 1.3;
-}
-
-.nav-strip {
-  display: flex;
-  flex: 1 1 0;
-  flex-direction: column;
-  gap: 2px;
-  min-height: 0;
-}
-
-.nav-divider {
-  flex: 0 0 1px;
-  margin: 10px 12px;
-  background-color: var(--border);
-}
-
-#game-tabs {
-  display: flex;
-  flex: 0 1 auto;
-  flex-direction: column;
-  min-height: 0;
-  overflow-y: auto;
-  scrollbar-width: thin;
-}
-
-.game-tab {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  height: 38px;
-  padding: 0 6px 0 12px;
-  border: 0;
-  border-radius: var(--radius-md);
-  background: none;
-  color: var(--text);
-  font-size: 14px;
-  text-align: left;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background-color var(--motion-fast);
-}
-
-.game-tab:hover {
-  background-color: var(--surface-hover);
-}
-
-.game-tab.active {
-  background-color: var(--side-active);
-  font-weight: 600;
-}
-
-.game-tab-name {
-  flex: 1 1 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* The count gives its place to the × under the pointer or the focus. */
-.game-tab-end {
-  position: relative;
-  display: grid;
-  flex: 0 0 24px;
-  height: 24px;
-  place-items: center;
-}
-
-.game-tab-badge {
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
-}
-
-.game-tab-close {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background: none;
-  color: var(--text-muted);
-  opacity: 0;
-}
-
-.game-tab-close .btn-svg,
-.account-tab-edit .btn-svg {
-  width: 14px;
-  height: 14px;
-}
-
-:is(.game-tab:hover, .game-tab:focus-within:has(:focus-visible)) .game-tab-close {
-  opacity: 1;
-}
-
-:is(.game-tab:hover, .game-tab:focus-within:has(:focus-visible)) .game-tab-end:has(.game-tab-close) .game-tab-badge {
-  visibility: hidden;
-}
-
-.game-tab-close:hover {
-  background-color: var(--danger-bg);
-  color: var(--danger);
-}
-
-.game-tab:focus-visible,
-.game-tab-close:focus-visible,
-.account-tab-open:focus-visible,
-.account-tab-edit:focus-visible {
-  outline-offset: -2px;
-}
-
-.game-tab.is-dragging {
-  opacity: 0.45;
-}
-
-.game-tab.is-drop-target {
-  box-shadow: inset 0 0 0 2px var(--accent);
-}
-
-/* Three kinds of row, three colors: game (logo, bold), its accounts (accent) and its tools (green). */
-#game-tabs .game-tab-name {
-  font-weight: 600;
-}
-
-.game-tab-logo {
-  display: grid;
-  flex: 0 0 22px;
-  height: 22px;
-  place-items: center;
-  border-radius: 6px;
-  background-color: var(--accent-soft);
-  color: var(--accent);
-  font-size: 13px;
-  font-weight: 700;
-}
-
-.game-tab-logo.has-image {
-  background: none;
-}
-
-.game-tab-logo img {
-  width: 22px;
-  height: 22px;
-  border-radius: 5px;
-}
-
-/* The tools sit in a box of their own, each with its icon: they act, the rows above only open. */
-#game-tools {
-  flex-shrink: 0;
-  margin-top: 14px;
-  padding: 10px 6px 6px;
-  border: 1px solid color-mix(in srgb, var(--side-tool) 38%, var(--sidebar-bg));
-  border-radius: var(--radius-md);
-  background-color: color-mix(in srgb, var(--side-tool) 9%, var(--sidebar-bg));
-}
-
-#game-tools .game-tab {
-  gap: 9px;
-  height: 36px;
-  padding: 0 6px 0 5px;
-  font-size: 13.5px;
-}
-
-#game-tools .game-tab:hover {
-  background-color: color-mix(in srgb, var(--side-tool) 18%, var(--sidebar-bg));
-}
-
-#game-tools .game-tab.active {
-  background-color: color-mix(in srgb, var(--side-tool) 28%, var(--sidebar-bg));
-}
-
-.game-tool-icon {
-  display: grid;
-  flex: 0 0 24px;
-  height: 24px;
-  place-items: center;
-  border-radius: 6px;
-  background-color: color-mix(in srgb, var(--side-tool) 22%, var(--sidebar-bg));
-  color: var(--side-tool);
-}
-
-.game-tool-icon .btn-svg {
-  width: 15px;
-  height: 15px;
-}
-
-#game-tools .game-tab.active .game-tool-icon {
-  background-color: var(--side-tool);
-  color: var(--sidebar-bg);
-}
-
-.game-tool-name {
-  flex: 1 1 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* An account row holds two buttons: open it, and rename it */
-.account-tab {
-  position: relative;
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  height: 28px;
-  margin-left: 22px;
-  border-left: 2px solid color-mix(in srgb, var(--accent) 45%, var(--sidebar-bg));
-  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
-  color: var(--accent);
-  font-size: 13px;
-}
-
-.account-tab:hover {
-  background-color: var(--surface-hover);
-}
-
-.account-tab.active {
-  border-left-color: var(--accent);
-  background-color: var(--side-active);
-  font-weight: 600;
-}
-
-.account-tab-open {
-  display: flex;
-  flex: 1 1 auto;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  height: 100%;
-  padding: 0 10px 0 10px;
-  border: 0;
-  border-radius: inherit;
-  background: none;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-}
-
-.account-tab-name {
-  flex: 1 1 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.account-tab-rate {
-  flex: 0 0 auto;
-  color: var(--text);
-  font-size: 12.5px;
-  font-weight: 400;
-  font-variant-numeric: tabular-nums;
-}
-
-.account-tab[data-tone='danger'] .account-tab-rate {
-  padding: 0 6px;
-  margin-right: -6px;
-  border-radius: 6px;
-  background-color: var(--side-alert-bg);
-  color: var(--danger);
-  font-weight: 600;
-}
-
-.account-tab[data-tone='warn'] .account-tab-rate {
-  color: var(--warn);
-}
-
-.account-tab-edit {
-  position: absolute;
-  right: 2px;
-  display: grid;
-  width: 24px;
-  height: 24px;
-  place-items: center;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background-color: var(--surface-hover);
-  color: var(--text);
-  opacity: 0;
-}
-
-.account-tab:hover .account-tab-edit,
-.account-tab-edit:focus-visible {
-  opacity: 1;
-}
-
-.account-tab:has(.rename-box) {
-  height: auto;
-  min-height: 30px;
-  padding: 3px 4px 3px 16px;
-}
-
-.account-tab:has(.rename-box) .account-tab-edit {
-  display: none;
-}
-
-.account-tab .rename-input {
-  font-size: 13px;
-}
-
-.nav-updates {
-  display: grid;
-  gap: 6px;
-}
-
-.nav-updates:not(:has(:not(.hidden))) {
-  display: none;
-}
-
-@media (max-height: 800px) {
-  #top-bar {
-    padding-top: 10px;
-  }
-
-  .game-tab {
-    height: 34px;
-  }
-
-  .nav-divider {
-    margin-block: 6px;
-  }
 }
 
 /* ==========================================================================
@@ -782,7 +449,6 @@ button {
   justify-content: space-between;
   gap: 10px 16px;
   padding-top: 14px;
-  border-top: 1px solid var(--border);
 }
 
 .external-game-hint {
@@ -928,26 +594,28 @@ label.set-row {
 
 .set-groups {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 22px 36px;
+  gap: 14px;
 }
 
 .set-group {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
   min-width: 0;
+  padding: 16px 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-subtle);
 }
 
-.set-group--wide {
-  grid-column: 1 / -1;
+.set-group > .set-row + .set-row {
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
 }
 
 .set-group h3 {
   margin: 0;
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--border);
-  font-size: 16px;
+  font-size: 15px;
 }
 
 .set-intro {
@@ -1182,7 +850,6 @@ label.set-row {
   gap: 6px;
   flex-wrap: wrap;
   padding-top: 8px;
-  border-top: 1px solid var(--border);
 }
 
 .extension-popups-label {
@@ -1382,6 +1049,47 @@ label.set-row {
    Headers of the game screens (32px)
    ========================================================================== */
 
+#panel-stills-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 9;
+  pointer-events: none;
+}
+
+.panel-still {
+  position: absolute;
+  padding: 0;
+  border: 0;
+  background: #000;
+  overflow: hidden;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.panel-still img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.panel-still-note {
+  position: absolute;
+  left: 50%;
+  bottom: 10px;
+  transform: translateX(-50%);
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgb(0 0 0 / 72%);
+  color: #fff;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.panel-still:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
 #panel-headers-layer {
   position: absolute;
   inset: 0;
@@ -1416,7 +1124,6 @@ label.set-row {
   height: var(--panel-header-height);
   padding: 0 8px;
   background-color: var(--surface);
-  border-bottom: 1px solid var(--border);
   box-sizing: border-box;
   pointer-events: auto;
   overflow: hidden;
@@ -1424,7 +1131,6 @@ label.set-row {
 
 .panel-header--error {
   background-color: var(--danger-bg);
-  border-bottom-color: var(--danger-border);
 }
 
 .panel-header-left {
@@ -1594,7 +1300,6 @@ label.set-row {
   margin-left: var(--sidebar-width);
   padding: 0 10px;
   background-color: var(--surface-subtle);
-  border-bottom: 1px solid var(--border);
   box-sizing: border-box;
 }
 
@@ -1694,7 +1399,6 @@ label.set-row {
   justify-content: space-between;
   gap: 12px;
   padding: 14px 14px 14px 22px;
-  border-bottom: 1px solid var(--border);
 }
 
 .modal-header h2 {
@@ -2035,7 +1739,6 @@ label.set-row {
   justify-content: space-between;
   gap: 10px;
   padding-top: 12px;
-  border-top: 1px solid var(--border);
 }
 
 .form-footer--end {
@@ -2365,7 +2068,6 @@ label.set-row {
 .metrics-modal-footer {
   margin-top: 4px;
   padding-top: 10px;
-  border-top: 1px solid var(--border);
 }
 
 .metrics-modal-footer-left {
@@ -3433,7 +3135,6 @@ label.set-row {
   flex-direction: column;
   gap: 10px;
   padding-bottom: 12px;
-  border-bottom: 1px solid var(--border);
 }
 
 .timers-presets-row {
@@ -3771,4 +3472,11 @@ label.set-row {
 .ag-actions {
   display: flex;
   justify-content: flex-end;
+}
+
+/* The tools used less often stay out of the way until the account's bar is pointed at or focused. */
+@media (hover: hover) {
+  .panel-header:not(:hover, :focus-within) :is(.panel-btn--secondary:not(.is-pinned), .panel-btn--close, .panel-zoom-group) {
+    opacity: 0;
+  }
 }

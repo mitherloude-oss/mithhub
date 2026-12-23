@@ -18,6 +18,23 @@ import {
   planLiveLoad,
   parseChannelPoints,
   shouldBlockLiveEcoRequest,
+  decodedFps,
+  FOCUS_RELOAD_AFTER_MS,
+  kickHiddenBounds,
+  KICK_HIDDEN_CSS,
+  liveMaySleep,
+  livePollMs,
+  LOW_QUALITY_MAX_HEIGHT,
+  nextHighLooks,
+  pickNightReload,
+  quietReloadDue,
+  readPlayerLook,
+  shouldFixQuality,
+  sleepBroke,
+  sleepWasNotIt,
+  watchedStep,
+  type LivePlayerLook,
+  type LiveReloadWant,
   type LiveAccountState,
   type LiveAuthStatus,
   type LiveChannel,
@@ -25,13 +42,13 @@ import {
   type LivePanelRect,
   type LivePanelRuntimeState,
   type LivePlatform,
-  type LivePlayerStatus,
   type LivesConfig,
   type LivesSnapshot,
   type LiveSourceDiagnostic,
   type LoadOnlineLivesResult,
 } from '../shared/lives';
 import { cleanBonuses, cleanRedeemChoice, LIVE_BONUS_RULES, redeemInPage, redemptionTurn, REDEMPTIONS_KEPT, shownRedemptions, type LiveBonus, type RedeemAnswer } from '../shared/live-redeem';
+import type { DiaryLiveLook } from '../shared/consumption-diary';
 import { addLiveGain, liveActivity, normalizeLiveLog, NOT_EARNING_AFTER_MS, type LiveLog } from '../shared/live-log';
 import {
   channelLeftFor,
@@ -50,7 +67,7 @@ import { checkAllLiveAuth, getLivesSession, LiveAuthManager } from './live-auth'
 import { checkLiveChannel } from './live-check';
 import { LiveDiscoveryService, type LiveDiscoveryContext } from './live-discovery';
 import { computeLivePanelRects, LIVES_TOOLBAR_HEIGHT } from './live-layout';
-import { CLAIM_CHEST_JS, CLAIM_KICK_DAILY_JS, READ_PLAYER_JS, READ_POINTS_JS, REFRESH_KICK_POINTS_JS } from './live-scripts';
+import { CLAIM_CHEST_JS, CLAIM_KICK_DAILY_JS, PAUSE_KICK_EXTRAS_JS, READ_PLAYER_JS, READ_POINTS_JS, REFRESH_KICK_POINTS_JS } from './live-scripts';
 import { PopupManager, restrictWebNavigation } from './popups';
 import { getCleanChromeUserAgent } from './sessions';
 import { L } from '../shared/messages';
@@ -87,11 +104,32 @@ interface LivePanel {
   freeMemoryAt: number;
   /** First look that found the stream off; it only counts as ended when a later one agrees. */
   offSince?: number;
+  /** Last time the page itself was loaded (open or reload). */
+  loadedAt: number;
+  /** A reload that waits for a moment when nothing is under way. */
+  reloadWant?: LiveReloadWant;
+  /** Looks in a row above the lowest quality, and the last time that made it reload. */
+  highLooks: number;
+  qualityFixedAt: number;
+  /** Quality reloads since a look last found the lowest quality. */
+  qualityTries: number;
+  /** What Kick's page had written down as its quality at the last look. */
+  keptQuality?: string;
+  /** Most recent count of other videos found playing in Kick's page. */
+  otherVideos?: number;
+  /** Decoded frames at the last look, for the real frame rate. */
+  frames: number | null;
+  /** Looks in a row where Kick's page was narrower than its desktop layout, and readings without the balance. */
+  narrowLooks: number;
+  pointsMissed: number;
+  /** Work in the page that needs it awake (redeeming, chest, points). */
+  wakeHolds: number;
+  /** The style changes of the page, one after the other. */
+  cssTurn?: Promise<void>;
 }
 
 const MINI_ZOOM = 0.55;
 const FULL_ZOOM = 1.0;
-const PLAYER_POLL_MS = 8000;
 const POINTS_READ_MS = 60_000;
 /** Kick gives points every 5 minutes. */
 const KICK_POINTS_ASK_MS = 5 * 60_000;
@@ -102,7 +140,10 @@ const POINTS_SHOWN_AFTER_MS = 4 * 60_000;
  * A hidden stream gets this size, and one shown small gets a smaller zoom instead.
  */
 const KICK_MIN_WIDTH = 1100;
-const KICK_HIDDEN_SIZE = { width: 1280, height: 720 };
+/** Looks in a row that found Kick's page too narrow before hidden Kick streams go back to their full size. */
+const KICK_NARROW_LOOKS = 2;
+/** Readings in a row without the balance a Kick stream showed before, at the small size. */
+const KICK_POINTS_MISSED = 3;
 const MIN_ZOOM = 0.25;
 /** Memory is given back once the page settled, and then from time to time. */
 const FREE_MEMORY_FIRST_MS = 90_000;
@@ -253,6 +294,14 @@ export class LiveManager {
   private listTimer: NodeJS.Timeout | null = null;
   private startTriedAt = 0;
   private redeeming = false;
+  /** Ultra Eco: slower looks, old pages are loaded again. */
+  private night = false;
+  /** Streams whose video stopped while asleep: they stay awake until the app closes. */
+  private readonly sleepless = new Map<string, { why: 'video' | 'points'; at: number }>();
+  /** Streams that earn nothing awake either (Twitch credits only a few at once): that is no reason to wake them. */
+  private readonly poor = new Set<string>();
+  /** Kick drew its phone page at the small hidden size once: hidden Kick streams keep the full size. */
+  private kickSmallOff = false;
   /** The person asked for lives before the list of channels existed: the free places wait for it. */
   private loadAsked = false;
   private check: LiveCheckReport = { at: null, running: false, offline: false, waiting: [], lastSwitch: null };
@@ -276,7 +325,7 @@ export class LiveManager {
     private readonly onSwitchGameByIndex?: (index: number) => void,
   ) {
     this.log = this.loadLog();
-    this.authManager = new LiveAuthManager(window);
+    this.authManager = new LiveAuthManager(window, this.kickReadChanged);
     this.popups = new PopupManager(window);
     this.syncPinnedToDiscovered();
     void this.refreshAuth();
@@ -284,14 +333,37 @@ export class LiveManager {
       if (this.listTimer) clearTimeout(this.listTimer);
       this.listTimer = setTimeout(() => void this.listArrived(), LIST_SETTLE_MS);
     };
-    this.playerPollTimer = setInterval(() => {
-      void this.pollPlayerStatuses();
-    }, PLAYER_POLL_MS);
+    this.startPolling();
     ipcMain.on(LIVE_LOW_QUALITY_CHANNEL, this.answerLowQuality);
     this.window.on('minimize', this.syncLiveEcoRuntime);
     this.window.on('restore', this.syncLiveEcoRuntime);
     this.window.on('hide', this.syncLiveEcoRuntime);
     this.window.on('show', this.syncLiveEcoRuntime);
+  }
+
+  private pollMs(): number {
+    return livePollMs(this.night);
+  }
+
+  private startPolling(): void {
+    if (this.playerPollTimer) clearInterval(this.playerPollTimer);
+    this.playerPollTimer = setInterval(() => {
+      void this.pollPlayerStatuses();
+    }, this.pollMs());
+  }
+
+  /**
+   * Ultra Eco: the players are looked at less often, and pages open for hours are loaded again one at a time. Off, all goes back as it was.
+   */
+  setNight(on: boolean): void {
+    if (this.night === on || this.disposed) return;
+    this.night = on;
+    this.startPolling();
+    if (!on) {
+      for (const panel of this.panels.values()) if (panel.reloadWant?.reason === 'night') panel.reloadWant = undefined;
+    }
+    this.syncLiveEcoRuntime();
+    this.onStateChange();
   }
 
   /** Asked by src/preload/live.ts when a stream's page starts. */
@@ -304,14 +376,15 @@ export class LiveManager {
     return this.getAppConfig().lives ?? getDefaultLivesConfig();
   }
 
-  getLiveProcessIds(): Array<{ channelId: string; pid: number }> {
-    const list: Array<{ channelId: string; pid: number }> = [];
+  getLiveProcessIds(): Array<{ channelId: string; pid: number; look: DiaryLiveLook }> {
+    const list: Array<{ channelId: string; pid: number; look: DiaryLiveLook }> = [];
     for (const [channelId, panel] of this.panels) {
       if (panel.view.webContents.isDestroyed()) continue;
       try {
         const pid = panel.view.webContents.getOSProcessId();
         if (Number.isInteger(pid) && pid > 0) {
-          list.push({ channelId, pid });
+          const { asleep, pageHidden, video } = panel.state;
+          list.push({ channelId, pid, look: { asleep: asleep === true, hidden: pageHidden ?? null, height: video?.height ?? null, fps: video?.fps ?? null, ...(panel.keptQuality === undefined ? {} : { kept: panel.keptQuality }), ...(panel.otherVideos === undefined ? {} : { others: panel.otherVideos }) } });
         }
       } catch {
         // ignore if process not ready or destroyed
@@ -470,7 +543,7 @@ export class LiveManager {
     if (this.active === active) return;
     this.active = active;
     if (!active) {
-      this.focusedChannelId = null;
+      this.leaveFocus();
       this.applyZoomForMode();
     } else {
       void this.refreshAuth();
@@ -486,7 +559,7 @@ export class LiveManager {
   setCatalogOpen(open: boolean): void {
     this.catalogOpen = open;
     if (open) {
-      this.focusedChannelId = null;
+      this.leaveFocus();
       this.applyZoomForMode();
     }
     this.layout();
@@ -707,7 +780,7 @@ export class LiveManager {
         liveFoundCount: liveCandidates.length,
         authPrompted: [],
         message: atLimit
-          ? L`Já há ${plan.occupied.length} live(s) aberta(s), o máximo escolhido. Para abrir outra, feche uma ou aumente em Lives › Máx.`
+          ? L`Já há ${plan.occupied.length} live(s) aberta(s), o máximo escolhido. Para abrir outra, feche uma ou aumente em "Lives ao mesmo tempo".`
           : L`As ${plan.occupied.length} live(s) ao vivo encontradas já estão abertas.${''}`,
       };
     }
@@ -1001,7 +1074,7 @@ export class LiveManager {
       this.catalogOpen = false;
     }
     this.layout();
-    this.notify(`${opened} live(s) restaurada(s).`, 'info');
+    this.notify(L`${opened} live(s) restaurada(s).`, 'info');
     return opened;
   }
 
@@ -1025,8 +1098,15 @@ export class LiveManager {
   }
 
   setLayoutMode(layoutMode: LiveLayoutMode): void {
+    const wasGrid = this.livesConfig.layoutMode === 'grid';
     this.updateLivesConfig((prev) => ({ ...prev, layoutMode }));
-    this.focusedChannelId = null;
+    this.leaveFocus();
+    // The grid loads whole pages: the chats and ads already open only go away with a new load, one page at a time.
+    if (wasGrid && layoutMode !== 'grid' && (this.livesConfig.ecoMode ?? true)) {
+      for (const panel of this.panels.values()) panel.reloadWant ??= { reason: 'focus', after: Date.now() + FOCUS_RELOAD_AFTER_MS };
+    } else if (!wasGrid && layoutMode === 'grid') {
+      for (const panel of this.panels.values()) if (panel.reloadWant?.reason === 'focus') panel.reloadWant = undefined;
+    }
     if (this.openOrder.length > 0) {
       this.catalogOpen = false;
     }
@@ -1040,6 +1120,11 @@ export class LiveManager {
       Math.max(1, Math.round(maxOpenStreams)),
     );
     this.updateLivesConfig((prev) => ({ ...prev, maxOpenStreams: clamped, maxOpenStreamsChosen: true }));
+    // The one on screen and the favorites are the last to close.
+    const worth = (id: string): number => (id === this.focusedChannelId ? 2 : this.panels.get(id)?.state.pinned ? 1 : 0);
+    const open = this.openOf(this.mainAccount);
+    const over = open.length > clamped ? [...open].sort((a, b) => worth(b) - worth(a)).slice(clamped) : [];
+    if (over.length > 0) this.closeSome(over);
     this.filling = true;
     this.startTriedAt = 0;
     void this.openAtStart();
@@ -1175,9 +1260,22 @@ export class LiveManager {
     const left = this.focusedChannelId === channelId ? undefined : this.panels.get(this.focusedChannelId ?? '');
     // What waited for the person to finish watching is settled now.
     if (left && (left.state.raidedTo !== null || left.offSince !== undefined)) this.checkSoon(0);
-    this.focusedChannelId = channelId;
+    this.leaveFocus(channelId);
     this.applyZoomForMode();
     this.layout();
+  }
+
+  /**
+   * Moves the screen to another stream, or to none. With Eco on, the one left is loaded again a little
+   * later, so the chat it opened and the quality chosen on it go away; coming back before that keeps it.
+   */
+  private leaveFocus(next: string | null = null): void {
+    const left = this.focusedChannelId === next ? undefined : this.panels.get(this.focusedChannelId ?? '');
+    this.focusedChannelId = next;
+    const coming = next === null ? undefined : this.panels.get(next);
+    if (coming?.reloadWant?.reason === 'focus') coming.reloadWant = undefined;
+    if (!left || !(this.livesConfig.ecoMode ?? true) || this.livesConfig.layoutMode === 'grid') return;
+    left.reloadWant ??= { reason: 'focus', after: Date.now() + FOCUS_RELOAD_AFTER_MS };
   }
 
   toggleChannelMute(channelId: string): void {
@@ -1244,7 +1342,6 @@ export class LiveManager {
           ? visibleRects.get(id)
           : undefined;
       panel.displayed = rect !== undefined;
-      if (!rect && panel.state.platform === 'kick') panel.bounds = { x: 0, y: 0, ...KICK_HIDDEN_SIZE };
       if (rect) {
         panel.bounds = {
           x: rect.x,
@@ -1253,8 +1350,16 @@ export class LiveManager {
           height: Math.max(0, rect.height - rect.headerHeight),
         };
       }
+    }
+    // Known only once the shown ones have their size: the zoom is shared by all Kick streams.
+    const kickHidden = this.kickHiddenSize();
+    for (const panel of this.panels.values()) {
+      if (!panel.displayed && panel.state.platform === 'kick') panel.bounds = { x: 0, y: 0, ...kickHidden };
       panel.view.setBounds(panel.bounds);
+      // Awake before it shows, and asleep only once it is hidden.
+      if (panel.displayed) this.applySleep(panel);
       panel.view.setVisible(panel.displayed);
+      if (!panel.displayed) this.applySleep(panel);
     }
     for (const { state, view } of this.panels.values()) {
       const zoom = this.currentTargetZoom(state.platform);
@@ -1283,13 +1388,52 @@ export class LiveManager {
         blockedSet.delete(wc.id);
       }
 
-      try {
-        wc.setBackgroundThrottling(false);
-      } catch {
-        // ignore if the webContents is not ready
-      }
+      this.applySleep(panel);
     }
   };
+
+  /**
+   * A hidden Twitch stream that plays is slowed down by Chromium, like a background tab; Kick never is.
+   * The page can tell it is hidden, as in any browser; nothing else changes for it.
+   */
+  private applySleep(panel: LivePanel): void {
+    const wc = panel.view.webContents;
+    if (wc.isDestroyed()) return;
+    const { state } = panel;
+    const sleep = liveMaySleep({
+      platform: state.platform,
+      displayed: panel.displayed,
+      held: panel.wakeHolds > 0,
+      broken: this.sleepless.has(state.channelId),
+      loading: state.isLoading,
+      crashed: state.isCrashed,
+      status: state.playerStatus,
+    });
+    try {
+      if (sleep && !state.asleep && this.isEarning(panel) === false) this.poor.add(state.channelId);
+      wc.setBackgroundThrottling(sleep);
+      state.asleep = sleep;
+    } catch {
+      // ignore if the webContents is not ready
+    }
+  }
+
+  /** Redeeming waits for timers in the page: it is awake while that runs. Reading and one click need no waking. */
+  private async awake<T>(panel: LivePanel, work: () => Promise<T>): Promise<T> {
+    panel.wakeHolds += 1;
+    this.applySleep(panel);
+    try {
+      return await work();
+    } finally {
+      panel.wakeHolds -= 1;
+      if (this.panels.get(panel.state.channelId) === panel) this.applySleep(panel);
+    }
+  }
+
+  /** Hidden Kick streams are small on the screen and as wide as Kick's desktop page inside, at the zoom in use. */
+  private kickHiddenSize(): { width: number; height: number } {
+    return this.kickSmallOff ? { ...KICK_HIDDEN_CSS } : kickHiddenBounds(this.currentTargetZoom('kick'));
+  }
 
   dispose(): void {
     this.disposed = true;
@@ -1334,6 +1478,7 @@ export class LiveManager {
           new Promise((resolve) => setTimeout(() => resolve(null), 1500)),
         ]);
         const points = typeof text === 'string' ? parseChannelPoints(text) : null;
+        this.notePointsRead(panel, points !== null);
         if (points === null) return;
         // The saved balance can be days old: the first reading is only where the count starts.
         const first = panel.pointsRead !== true;
@@ -1343,6 +1488,7 @@ export class LiveManager {
         if (gained > 0) {
           panel.earnedAt = Date.now();
           panel.earnedOnce = true;
+          this.poor.delete(panel.state.channelId);
           addLiveGain(this.log, 'points', panel.state.channelId, gained, Date.now());
         }
         panel.state.points = points;
@@ -1411,11 +1557,18 @@ export class LiveManager {
   }
 
   private async redeemOn(panel: LivePanel): Promise<void> {
-    const { account, state, view } = panel;
-    const { webContents } = view;
+    const { state } = panel;
+    const { webContents } = panel.view;
     if (Date.now() < panel.redeemPausedUntil || panel.pointsRead !== true || state.raidedTo !== null || state.isCrashed || webContents.isLoadingMainFrame() || this.isWatching(panel)) return;
     const turn = this.turnOn(panel);
     if (!turn || state.points === null || state.points < turn.cost) return;
+    // Its waits inside the page count in timers, which a sleeping page holds back.
+    await this.awake(panel, () => this.redeemTurn(panel, turn));
+  }
+
+  private async redeemTurn(panel: LivePanel, turn: { bonus: LiveBonus; cost: number }): Promise<void> {
+    const { account, state, view } = panel;
+    const { webContents } = view;
     const { bonus } = turn;
     const balance = async (): Promise<number | null> => {
       // A page that stopped answering must not hold the redemptions of the other streams.
@@ -1651,7 +1804,7 @@ export class LiveManager {
     const { state, view } = panel;
     if (view.webContents.isDestroyed() || state.isLoading || this.focusedChannelId === state.channelId) return;
     const playing = state.playerStatus === 'playing' || state.playerStatus === 'player-muted';
-    if (state.raidedTo === null && (playing || Date.now() - panel.openedAt < STUCK_AFTER_MS)) return;
+    if (state.raidedTo === null && (playing || Date.now() - panel.loadedAt < STUCK_AFTER_MS)) return;
     this.reloadOnItsChannel(panel);
   }
 
@@ -1698,7 +1851,11 @@ export class LiveManager {
 
   /** Opens a stream in the place of one that ended, when there is one, so the limit still holds. */
   private openInFreeSlot(channel: LiveChannel, account = this.mainAccount): boolean {
-    const ended = [...this.panels.values()].find((panel) => panel.account === account && panel.offSince !== undefined && !this.isWatching(panel));
+    const free = [...this.panels.values()].filter((panel) => panel.account === account && !this.isWatching(panel));
+    const full = this.openOf(account).length >= (this.slots().find(({ id }) => id === account)?.max ?? 0);
+    // A favorite opened before going live holds no place either, but it only leaves when there is no other.
+    const ended = free.find((panel) => panel.offSince !== undefined) ?? (full ? free.find((panel) => panel.state.live === false) : undefined);
+    if (!ended && full) return false;
     return ended ? this.swapPanel(ended, channel) : this.openChannelInternal(channel, account);
   }
 
@@ -1762,8 +1919,9 @@ export class LiveManager {
   private async pollPlayerStatuses(): Promise<void> {
     if (this.disposed) return;
     this.dropOrphans();
+    const pollMs = this.pollMs();
     const gap = Date.now() - this.polledAt;
-    const elapsed = Math.min(gap, PLAYER_POLL_MS * 3);
+    const elapsed = watchedStep(gap, pollMs);
     this.polledAt = Date.now();
     if (gap > SLEPT_AFTER_MS) {
       // The PC slept: that time earned nothing, and the network needs a moment before the first look.
@@ -1786,21 +1944,43 @@ export class LiveManager {
       [...this.panels.values()].map(async (panel) => {
         const wc = panel.view.webContents;
         if (wc.isDestroyed() || panel.state.isCrashed) return;
+        const wasAsleep = panel.state.asleep === true;
         try {
-          const [seen, videoTime] = (await Promise.race([
-            wc.executeJavaScript(READ_PLAYER_JS),
-            new Promise((resolve) => setTimeout(() => resolve([panel.state.playerStatus, null]), 1500)),
-          ])) as [LivePlayerStatus, number | null];
+          const look = readPlayerLook(
+            await Promise.race([wc.executeJavaScript(READ_PLAYER_JS), new Promise((resolve) => setTimeout(() => resolve(null), 1500))]),
+          );
+          const seen = look?.status ?? panel.state.playerStatus;
+          const videoTime = look?.time ?? null;
           const frozen = seen === 'playing' && videoTime !== null && videoTime === panel.videoTime;
+          const still = look !== null && look.status !== 'unknown' && videoTime !== null && videoTime === panel.videoTime;
           if (!frozen) panel.frozenLooks = 0;
-          else if (elapsed > PLAYER_POLL_MS / 2) panel.frozenLooks += 1;
+          else if (elapsed > pollMs / 2) panel.frozenLooks += 1;
           panel.videoTime = videoTime;
           const status = frozen && panel.frozenLooks >= FROZEN_LOOKS ? 'paused' : seen;
           if (status !== panel.state.playerStatus) {
             panel.state.playerStatus = status;
             changed = true;
           }
-          if (panel.state.raidedTo === null && (status === 'playing' || status === 'player-muted')) addLiveGain(this.log, 'watchedMs', panel.state.channelId, elapsed, Date.now());
+          if (panel.state.raidedTo === null && panel.state.live !== false && (status === 'playing' || status === 'player-muted')) addLiveGain(this.log, 'watchedMs', panel.state.channelId, elapsed, Date.now());
+          this.noteLook(panel, look, gap);
+          if (look !== null && look.others > 0) {
+            panel.otherVideos = look.others;
+            if (!panel.displayed && (this.livesConfig.ecoMode ?? true)) void wc.executeJavaScript(PAUSE_KICK_EXTRAS_JS).catch(() => undefined);
+          }
+          const id = panel.state.channelId;
+          const earning = this.isEarning(panel);
+          if (sleepWasNotIt(this.sleepless.get(id), earning, Date.now())) {
+            this.sleepless.delete(id);
+            this.poor.add(id);
+          }
+          if (sleepBroke({ asleep: wasAsleep, answered: look !== null, paused: seen === 'paused', still, earning: this.poor.has(id) ? null : earning })) {
+            // Never risk the points of a stream: it stays awake, until the app closes when the video itself stopped.
+            const video = look === null || seen === 'paused' || still;
+            this.sleepless.set(id, { why: video ? 'video' : 'points', at: Date.now() });
+            // Waking does not start a stopped video: its page loads again, live checks or not.
+            if (seen === 'paused' || still) panel.reloadWant = { reason: 'stopped', after: Date.now() };
+          }
+          this.applySleep(panel);
           await this.claimChest(panel);
         } catch {
           // ignore transient navigation errors
@@ -1809,12 +1989,126 @@ export class LiveManager {
     );
     if (changed) this.onStateChange();
     void this.freeMemory();
+    if (this.night) this.wantNightReload();
+    this.reloadOneQuietly();
     if (Date.now() - this.logSavedAt >= SAVE_LOG_MS) this.saveLog();
     if (Date.now() - this.pointsReadAt >= POINTS_READ_MS) {
       this.pointsReadAt = Date.now();
       await this.readPoints();
       void this.redeemBonuses();
     }
+  }
+
+  /** What the player really plays, kept for diagnosis; also asks the lowest quality again and checks Kick's size. */
+  private noteLook(panel: LivePanel, look: LivePlayerLook | null, gap: number): void {
+    const { state } = panel;
+    if (look === null) return;
+    state.pageHidden = look.hidden;
+    const fps = decodedFps(panel.frames, look.frames, gap);
+    panel.frames = look.frames;
+    state.video = look.width && look.height ? { width: look.width, height: look.height, fps } : null;
+    panel.keptQuality = look.kept ?? undefined;
+    const low = this.livesConfig.lowQualityTwitch ?? true;
+    // A paused player says nothing about the quality; an ad that ends drops the wish (reloadOneQuietly).
+    panel.highLooks = state.playerStatus === 'paused' ? 0 : nextHighLooks(panel.highLooks, look.height, low);
+    if (low && look.height !== null && look.height > 0 && look.height <= LOW_QUALITY_MAX_HEIGHT) panel.qualityTries = 0;
+    if (this.focusedChannelId !== state.channelId && panel.reloadWant === undefined && shouldFixQuality(panel.highLooks, panel.qualityFixedAt, Date.now(), panel.qualityTries)) {
+      panel.qualityFixedAt = Date.now();
+      panel.qualityTries += 1;
+      panel.reloadWant = { reason: 'quality', after: Date.now() };
+    }
+    if (state.platform === 'twitch') return;
+    // Kick drew its phone page, without chat or points: hidden Kick streams go back to the full size.
+    const narrow = !panel.displayed && !this.kickSmallOff && !state.isLoading && look.pageWidth !== null && look.pageWidth > 0 && look.pageWidth < KICK_MIN_WIDTH;
+    panel.narrowLooks = narrow ? panel.narrowLooks + 1 : 0;
+    if (panel.narrowLooks >= KICK_NARROW_LOOKS) this.kickFullSize();
+  }
+
+  /** A hidden Kick stream that showed its balance before and stopped at the small size gets the full size back. */
+  private notePointsRead(panel: LivePanel, read: boolean): void {
+    const small = panel.state.platform === 'kick' && !panel.displayed && !this.kickSmallOff && !panel.state.isLoading;
+    panel.pointsMissed = !read && small && panel.pointsRead === true ? panel.pointsMissed + 1 : 0;
+    if (panel.pointsMissed >= KICK_POINTS_MISSED) this.kickFullSize();
+  }
+
+  /** Hidden Kick streams go back to their full size until the app closes. */
+  private kickFullSize(): void {
+    if (this.kickSmallOff) return;
+    this.kickSmallOff = true;
+    for (const one of this.panels.values()) {
+      one.narrowLooks = 0;
+      one.pointsMissed = 0;
+    }
+    this.applyZoomForMode();
+    this.layout();
+  }
+
+  /** Night mode: the page loaded longest ago, past some hours, is loaded again; one at a time. */
+  private wantNightReload(): void {
+    const id = pickNightReload(
+      [...this.panels.values()].map((panel) => ({
+        id: panel.state.channelId,
+        loadedAt: panel.loadedAt,
+        focused: this.focusedChannelId === panel.state.channelId,
+        busy: panel.reloadWant !== undefined || panel.state.isLoading,
+      })),
+      Date.now(),
+    );
+    const panel = id === null ? undefined : this.panels.get(id);
+    if (panel) panel.reloadWant = { reason: 'night', after: Date.now() };
+  }
+
+  /**
+   * Loads again at most one stream that wants it, when nothing is under way on it: no redemption, no chest
+   * waiting to count, no raid. Right after points arrived, when it loses the least.
+   */
+  private reloadOneQuietly(): void {
+    const now = Date.now();
+    for (const panel of this.panels.values()) {
+      const { state, view } = panel;
+      if (panel.reloadWant?.reason === 'quality' && panel.highLooks === 0) panel.reloadWant = undefined;
+      const due = quietReloadDue(
+        {
+          want: panel.reloadWant,
+          focused: this.focusedChannelId === state.channelId,
+          loading: state.isLoading || view.webContents.isDestroyed(),
+          crashed: state.isCrashed,
+          raided: state.raidedTo !== null,
+          chestPending: panel.chestClicked === true,
+          earnedAt: panel.earnedAt,
+        },
+        this.redeeming,
+        now,
+      );
+      if (!due) continue;
+      const reason = panel.reloadWant?.reason;
+      panel.reloadWant = undefined;
+      void this.reloadQuietly(panel, reason === 'quality', reason);
+      return;
+    }
+  }
+
+  private async reloadQuietly(panel: LivePanel, quality: boolean, reason?: LiveReloadWant['reason']): Promise<void> {
+    const wc = panel.view.webContents;
+    if (quality && (this.livesConfig.lowQualityTwitch ?? true)) {
+      // The same as turning the low quality on; the page's preload writes it again when it starts.
+      await Promise.race([
+        wc
+          .executeJavaScript(panel.state.platform === 'twitch' ? `localStorage.setItem('video-quality', '{"default":"160p30"}')` : `sessionStorage.setItem('stream_quality', '160')`)
+          .catch(() => {}),
+        new Promise((resolve) => setTimeout(resolve, 1500)),
+      ]);
+    }
+    // Something may have started while the quality was written.
+    const { state } = panel;
+    if (this.panels.get(state.channelId) !== panel || wc.isDestroyed()) return;
+    if (this.redeeming || panel.wakeHolds > 0 || state.raidedTo !== null || state.isLoading || panel.chestClicked || this.focusedChannelId === state.channelId) {
+      // Not now: a stopped stream still wants its reload (it never sleeps again, so nothing else would ask for it).
+      if (reason === 'stopped' && !panel.reloadWant) panel.reloadWant = { reason, after: Date.now() };
+      return;
+    }
+    // Awake again as soon as it starts loading (did-start-loading).
+    this.reloadOnItsChannel(panel);
   }
 
   private setChannelPinned(
@@ -1878,8 +2172,21 @@ export class LiveManager {
     const zoom = this.focusedChannelId === null && this.livesConfig.layoutMode === 'mini' ? MINI_ZOOM : FULL_ZOOM;
     if (platform === 'twitch') return zoom;
     const shown = [...this.panels.values()].filter((panel) => panel.displayed && panel.state.platform === platform);
+    // With none shown, the smallest zoom lets the hidden ones be small (see kickHiddenSize).
+    if (shown.length === 0 && !this.kickSmallOff && !this.kickRead()) return MIN_ZOOM;
     return Math.max(MIN_ZOOM, Math.min(zoom, ...shown.map(({ bounds }) => bounds.width / KICK_MIN_WIDTH)));
   }
+
+  /** A Kick window a person reads (login, a stream's popup) shares the zoom of kick.com in its session. */
+  private kickRead(): boolean {
+    return this.authManager.hasLoginWindow('kick') || [...this.panels.values()].some(({ state }) => state.platform === 'kick' && state.hasPopup);
+  }
+
+  private readonly kickReadChanged = (): void => {
+    if (this.disposed) return;
+    this.applyZoomForMode();
+    this.layout();
+  };
 
   async trimMemory(): Promise<number> {
     const slots = this.slots();
@@ -1891,7 +2198,12 @@ export class LiveManager {
     return slots.length;
   }
 
-  private async syncCompactCss(panel: LivePanel): Promise<void> {
+  /** One change at a time: two at once would leave a style in the page that nobody can take out. */
+  private syncCompactCss(panel: LivePanel): Promise<void> {
+    return (panel.cssTurn = (panel.cssTurn ?? Promise.resolve()).then(() => this.applyCompactCss(panel)).catch(() => {}));
+  }
+
+  private async applyCompactCss(panel: LivePanel): Promise<void> {
     const wc = panel.view.webContents;
     if (wc.isDestroyed()) return;
     const shouldBeCompact =
@@ -1899,7 +2211,10 @@ export class LiveManager {
       this.livesConfig.layoutMode !== 'grid';
     if (shouldBeCompact && !panel.compactCssKey) {
       try {
-        panel.compactCssKey = await wc.insertCSS(COMPACT_LIVE_CSS);
+        const loadedAt = panel.loadedAt;
+        const key = await wc.insertCSS(COMPACT_LIVE_CSS);
+        // Another page came meanwhile: the style went away with the old one, and its own turn is next.
+        if (panel.loadedAt === loadedAt) panel.compactCssKey = key;
       } catch {
         // ignore if frame not ready yet
       }
@@ -1961,6 +2276,7 @@ export class LiveManager {
 
     const initialMuted = this.livesConfig.muteByDefault;
     const initialZoom = this.currentTargetZoom(channel.platform);
+    const hiddenSize = channel.platform === 'kick' ? this.kickHiddenSize() : { width: 640, height: 380 };
 
     const state: LivePanelRuntimeState = {
       accountId: account,
@@ -1988,10 +2304,18 @@ export class LiveManager {
       account,
       view,
       state,
-      bounds: { x: 0, y: 0, ...(channel.platform === 'kick' ? KICK_HIDDEN_SIZE : { width: 640, height: 380 }) },
+      bounds: { x: 0, y: 0, ...hiddenSize },
       displayed: false,
       earnedAt: Date.now(),
       openedAt: Date.now(),
+      loadedAt: Date.now(),
+      highLooks: 0,
+      qualityFixedAt: 0,
+      qualityTries: 0,
+      frames: null,
+      narrowLooks: 0,
+      pointsMissed: 0,
+      wakeHolds: 0,
       freeMemoryAt: Date.now() + FREE_MEMORY_FIRST_MS,
       chestTries: 0,
       chestPausedUntil: 0,
@@ -2024,9 +2348,10 @@ export class LiveManager {
     webContents.setZoomFactor(initialZoom);
 
     restrictWebNavigation(webContents);
-    this.popups.watch(`live:${channel.id}`, webContents, activePartition, (hasPopup) =>
-      update({ hasPopup }),
-    );
+    this.popups.watch(`live:${channel.id}`, webContents, activePartition, (hasPopup) => {
+      update({ hasPopup });
+      if (channel.platform === 'kick') this.kickReadChanged();
+    });
 
     // Refresh platform auth if the user signs in directly inside a live channel view.
     webContents.on('did-navigate', () => {
@@ -2039,19 +2364,28 @@ export class LiveManager {
       const raidedTo = channelLeftFor(url, channel.platform, channel.slug);
       if (raidedTo === state.raidedTo) return;
       update({ raidedTo });
-      if (raidedTo !== null) this.checkSoon(PLAYER_POLL_MS);
+      if (raidedTo !== null) this.checkSoon(this.pollMs());
     };
     webContents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
       if (isMainFrame) followChannel(url);
     });
     webContents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
+      if (!isMainFrame || isSameDocument) return;
       // The chest is gone because the page is, not because it was claimed.
-      if (isMainFrame && !isSameDocument) panel.chestClicked = false;
+      panel.chestClicked = false;
+      panel.loadedAt = Date.now();
+      panel.reloadWant = undefined;
+      panel.highLooks = 0;
+      panel.frames = null;
+      panel.narrowLooks = 0;
     });
 
     webContents.on('did-start-loading', () => {
       // Ads inside the page start loading all the time: that is not the page loading.
-      if (webContents.isLoadingMainFrame()) update({ isLoading: true, errorText: null });
+      if (!webContents.isLoadingMainFrame()) return;
+      update({ isLoading: true, errorText: null });
+      // A page starts its player awake.
+      if (state.asleep) this.applySleep(panel);
     });
     webContents.on('dom-ready', () => {
       panel.compactCssKey = undefined;

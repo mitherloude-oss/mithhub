@@ -14,6 +14,7 @@ import type { ValorJobState } from './valoridle-jobs';
 import type { ReminderTimer } from './timers';
 import type { AppLanguage } from './i18n';
 import type { ActiveSection, LivesConfig, LivesSnapshot, OptionalTab } from './lives';
+import type { AppLook } from './look';
 import type { AppPalette } from './palette';
 import type { UpdateSnapshot } from './updater';
 
@@ -98,9 +99,11 @@ export interface GameConfig {
   autoHuntByProfile?: Record<string, boolean>;
   /** ValorIdle accounts whose stage the hub may change by itself; off unless turned on. */
   valorFarmByProfile?: Record<string, boolean>;
+  /** ValorIdle: accounts that give nothing in the ALT analysis. */
+  valorAltOffByProfile?: Record<string, boolean>;
 }
 
-export const HUB_SWITCHES = ['returnToHunt', 'reloadStopped', 'autoSimple', 'valorLight', 'valorLightNotice', 'firstSteps'] as const;
+export const HUB_SWITCHES = ['returnToHunt', 'reloadStopped', 'autoSimple', 'valorLight', 'valorStill', 'valorLightNotice', 'firstSteps'] as const;
 export type HubSwitch = (typeof HUB_SWITCHES)[number];
 
 export interface AppConfig {
@@ -115,6 +118,8 @@ export interface AppConfig {
   theme?: AppTheme;
   /** Colors of the dark theme; black unless another was picked. */
   palette?: AppPalette;
+  /** Palco unless the other look was picked. */
+  look?: AppLook;
   language?: AppLanguage;
   lives?: LivesConfig;
   /** Name shown in the Profile tab; stays on this PC. */
@@ -127,8 +132,10 @@ export interface AppConfig {
   hubAlerts?: boolean;
   /** Notifications of good things, each one on unless turned off. */
   goodNews?: GoodNewsConfig;
-  /** Reloads by itself a PokeIdle page that passed HEAVY_PAGE_MB. On unless turned off. */
+  /** Reloads by itself a PokeIdle or ValorIdle page that passed HEAVY_PAGE_MB. On unless turned off. */
   reloadHeavy?: boolean;
+  /** Ultra Eco: only numbers in every game, everything draws and reads less, plus PokeIdle's own ULTRA. Off unless turned on. */
+  ultraEco?: boolean;
   launchAtLogin?: boolean;
   launchAtLoginMinimized?: boolean;
   timers?: ReminderTimer[];
@@ -147,6 +154,8 @@ export interface AppConfig {
   autoSimple?: boolean;
   /** ValorIdle accounts side by side use the game's own economy mode. On unless turned off. */
   valorLight?: boolean;
+  /** ValorIdle accounts out of use show a picture taken from time to time. On unless turned off. */
+  valorStill?: boolean;
   /** Last choice of what to look for in ValorIdle's Market, for every account. */
   valorMarket?: ValorMarketFilters;
   /** The home screen tells about it until it is closed. */
@@ -177,6 +186,8 @@ export interface PanelRuntimeState {
   isMuted: boolean;
   zoomFactor: number;
   hasPopup: boolean;
+  /** When the picture shown in place of the page was taken; absent while the page is live. */
+  stillAt?: number;
 }
 
 export interface ViewerStateSnapshot {

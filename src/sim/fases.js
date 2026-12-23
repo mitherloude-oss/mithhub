@@ -2,7 +2,7 @@
 // Melhor fase para XP: luta cada fase perto da fronteira com o time de hoje. As de chefe dizem até onde o baú continua caindo.
 const { Worker } = require('worker_threads'); const os = require('os'), fs = require('fs'), path = require('path');
 const { abrir } = require('./sim');
-const args = process.argv.slice(2), SAVE = path.resolve(args[0]), i0 = args.indexOf('--saida'), T0 = Date.now();
+const args = process.argv.slice(2), SAVE = path.resolve(args[0]), i0 = args.indexOf('--saida'), FARM = args.includes('--farm'), T0 = Date.now();
 const S = JSON.parse(fs.readFileSync(SAVE, 'utf8')), g = abrir(SAVE), mx = S.prog.max;
 const NW = Math.max(1, Math.min(8, Math.floor(os.cpus().length / 2))), livres = [], fila = [], pend = new Map(); let seq = 0;
 for (let i = 0; i < NW; i++) { const w = new Worker(path.join(__dirname, 'trab.js'), { workerData: { save: SAVE } }); livres.push(w);
@@ -24,8 +24,11 @@ const lutar = (stage, de, ate) => { const ps = []; for (let i = de; i < ate; i +
   // Só fase de chefe (a 10ª de cada mundo) que ainda dá baú: é onde o dono quer farmar. A fronteira entra para dizer se está travado.
   const alvo = []; for (let s = Math.max(9, mx - 110); s <= mx; s++) if (chefe(s) && poder <= teto(s)) alvo.push(s);
   await roda([...new Set([...alvo, ...(chefe(mx) ? [mx] : []), S.prog.cur])], 6);
-  const ordem = [...alvo].sort((a, b) => nota(b) - nota(a));
-  await roda([...new Set([...ordem.slice(0, 6), ...(chefe(mx) ? [mx] : []), S.prog.cur])], 24);
+  const ordem = [...alvo].sort((a, b) => nota(b) - nota(a)), top = ordem.slice(0, 6), cur = S.prog.cur;
+  // --farm (a simulação automática): o farm não lê a linha do chefe da fronteira que só perde, então ele fica fora da 2ª rodada.
+  // Fica quando o farm pode ler a linha: está no top 6, é a fase atual, já foi vencido no save (fim do mapa) ou a fase atual não tem linha.
+  const semMx = FARM && !top.includes(mx) && mx !== cur && alvo.includes(cur) && !(Number(S.rend?.[mx]?.w) > 0);
+  await roda([...new Set([...top, ...(chefe(mx) && !semMx ? [mx] : []), ...(FARM && !alvo.includes(cur) && cur !== mx ? [] : [cur])])], 24);
   const linha = s => { const v = R.get(s); return { fase: s, xp: Math.round(nota(s)), vit: soma(v, r => r.win) / v.length, seg: Math.round(soma(v, r => r.d) / v.length), ...(chefe(s) ? { teto: Math.round(teto(s)), nivel: poder <= teto(s) ? nivelAte(s) : null } : {}) }; };
   const out = { atual: linha(S.prog.cur), fases: [...new Set([...alvo, ...(chefe(mx) ? [mx] : [])])].filter(s => R.get(s).length >= 24).map(linha).sort((a, b) => b.xp - a.xp), fronteira: mx, poder: Math.round(poder) };
   if (i0 >= 0) fs.writeFileSync(args[i0 + 1], JSON.stringify(out));

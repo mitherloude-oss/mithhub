@@ -138,20 +138,45 @@ describe('a map move never leaves the account in the city', () => {
     assert.equal(w.game.xpLost, before);
   });
 
-  it('stops after some tries, and never while the account is open somewhere else', async () => {
+  it('tries only once an hour after some tries, and never while the account is open somewhere else', async () => {
     const w: ReturnType<typeof world> = world(dir, { afterLeave: () => { w.game.offline = true; } });
     const engine = open(w);
     await run(3 * 60 * MIN);
     const { loads } = w.game;
-    assert.ok(loads <= 80, `reloaded ${loads} times`);
+    assert.ok(loads <= 90, `reloaded ${loads} times`);
     assert.deepEqual(engine.stranded(Date.now(), true), ['p']);
     await run(60 * MIN);
-    assert.equal(w.game.loads, loads);
+    assert.ok(w.game.loads - loads <= 8, `reloaded ${w.game.loads - loads} times in an hour`);
+    // Whatever was in the way is over: the account does not stay in the city until someone comes.
+    w.game.offline = false;
+    await run(70 * MIN);
+    assert.equal(w.game.city, false);
 
     const other: ReturnType<typeof world> = world(fs.mkdtempSync(path.join(dir, 'x')), { afterLeave: () => { other.game.taken = true; } });
     open(other);
     await run(30 * MIN);
     assert.equal(other.game.loads, 0);
+  });
+
+  it('goes where the player asks even when an earlier move left the account in the city', async () => {
+    const w: ReturnType<typeof world> = world(dir, { afterLeave: () => { if (w.game.xpLost === 1) w.game.offline = true; } });
+    const engine = open(w);
+    await run(30 * MIN);
+    assert.equal(w.game.city, true);
+    w.game.offline = false;
+    w.config.games[0].autoHuntByProfile = {};
+    for (let i = 0; i < 600 && !engine.goTo('p', 'third'); i++) await run(500);
+    await run(3 * MIN);
+    assert.deepEqual([w.game.city, w.game.hunt], [false, 'third']);
+  });
+
+  it('does not let an account taken out in the middle of a move hold the others', async () => {
+    const w: ReturnType<typeof world> = world(dir, { afterLeave: () => { w.game.offline = true; } });
+    const engine = open(w);
+    for (let i = 0; i < 300 && !w.game.city; i++) await run(500);
+    w.config.games[0].profileIds = ['q'];
+    await run(20 * MIN);
+    assert.equal(engine.isBusy('p'), false);
   });
 
   it('forgets an account that is now another login', async () => {
@@ -204,6 +229,25 @@ describe('a map move never leaves the account in the city', () => {
     fall(w);
     await run(3 * MIN);
     assert.deepEqual([w.game.hunt, w.game.city, w.game.fainted, w.game.xpLost], ['new', false, false, 0]);
+  });
+
+  it('tells the memory guard while a move or a rescue goes on', async () => {
+    const w = world(dir);
+    const engine = open(w);
+    for (let i = 0; i < 300 && !w.game.city; i++) await run(500);
+    assert.equal(engine.isBusy('p'), true, 'moving');
+    await run(2 * MIN);
+    assert.deepEqual([w.game.hunt, engine.isBusy('p')], ['new', false]);
+    w.config.games[0].autoHuntByProfile = {};
+    fall(w);
+    let rescued = false;
+    for (let i = 0; i < 600 && w.game.city; i++) {
+      await run(500);
+      rescued ||= engine.isBusy('p');
+    }
+    assert.deepEqual([w.game.city, rescued], [false, true]);
+    await run(MIN);
+    assert.equal(engine.isBusy('p'), false);
   });
 
   it('leaves in the city whoever went there by choice, or where going back is no use', async () => {

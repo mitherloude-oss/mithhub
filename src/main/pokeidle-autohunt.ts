@@ -28,6 +28,7 @@ import {
 } from '../shared/pokeidle-autohunt';
 import type { AppConfig } from '../shared/types';
 
+const RESCUE_LATER_MS = 60 * 60_000;
 const TICK_MS = 15_000;
 const GAME_ID = 'pokeidle';
 const LEAVE_LIMIT_MS = 30_000;
@@ -71,6 +72,8 @@ interface AutoHuntDeps {
   /** Saves Auto XP off for the account (after repeated failures). */
   turnOff: (profileId: string) => void;
   onChange: () => void;
+  /** False while the PC has no connection: nothing is tried then, so no try is wasted. */
+  online?: () => boolean;
 }
 
 /** Runs the automatic map for the PokeIdle accounts that have it on. */
@@ -81,6 +84,8 @@ export class AutoHuntEngine {
   private readonly statuses = new Map<string, AutoHuntStatus>();
   private readonly gaveUp = new Set<string>();
   private readonly steps = new Map<string, AutoHuntStep>();
+  /** Accounts with a move or a rescue running, from its start to its end. */
+  private readonly running = new Set<string>();
   /** Moves whose tries all ended without the game taking the account to the hunt. */
   private readonly over = new Map<string, true | 'held'>();
   /** Last hunt each account was seen in, to know where one that fell in the city came from. */
@@ -96,6 +101,11 @@ export class AutoHuntEngine {
     this.saved = this.load();
     for (const rescue of Object.values(this.saved.rescues)) rescue.nextAt = Date.now() + RESCUE_BOOT_MS;
     this.timer = setInterval(() => this.tick(Date.now()), TICK_MS);
+  }
+
+  /** A move or a rescue is going on in the page, or a move is waiting to settle: it must not be reloaded now. */
+  isBusy(profileId: string): boolean {
+    return this.running.has(profileId) || this.steps.has(profileId) || (this.memory.get(profileId)?.pending ?? null) !== null;
   }
 
   log(profileId: string): AutoHuntEntry[] {
@@ -135,6 +145,12 @@ export class AutoHuntEngine {
     if (!game || !account?.nick || account.inSpecialPlace || !target || target.current || memory.pending || this.steps.has(profileId)) return false;
     if (account.inHouse || account.humanCheck || account.sessionTaken) return false;
     delete this.saved.refused[profileId]?.[slug];
+    // Left in the city by an earlier move: the way back is now to the hunt the player chose.
+    const rescue = this.saved.rescues[profileId];
+    if (rescue) {
+      Object.assign(rescue, { toSlug: slug, tries: 0 });
+      this.save();
+    }
     this.memory.set(profileId, startSwap(memory, account.huntSlug ?? '', slug, now, true));
     this.addEntry(profileId, {
       at: now,
@@ -159,7 +175,7 @@ export class AutoHuntEngine {
       this.step(profileId, 'leaving');
       const left = await this.leave(profileId, fromSlug, toSlug);
       if (left !== 'city') return left;
-      return this.travel(profileId, [toSlug, fromSlug], gameUrl);
+      return this.travel(profileId, [toSlug, fromSlug].filter(Boolean), gameUrl);
     });
   }
 
@@ -178,11 +194,13 @@ export class AutoHuntEngine {
   private async run(profileId: string, work: () => Promise<'over' | 'held'>): Promise<void> {
     let end: 'over' | 'held' = 'over';
     this.startedAt.set(profileId, Date.now());
+    this.running.add(profileId);
     try {
       end = await work();
     } catch {
       // A page that closed or crashed on the way ends the move; the rescue takes it from there.
     } finally {
+      this.running.delete(profileId);
       this.steps.delete(profileId);
       const rescue = this.saved.rescues[profileId];
       if (rescue) rescue.nextAt = Date.now() + rescueWait(rescue.tries);
@@ -297,7 +315,9 @@ export class AutoHuntEngine {
     }
     if (account.status === 'city') {
       rescue.left = true;
-      return rescue.tries < RESCUE_MAX_TRIES && !account.inHouse && !account.humanCheck && !account.sessionTaken && now >= rescue.nextAt && now - this.deps.lastInputAt(profileId) >= RESCUE_HANDS_OFF_MS;
+      // Given up on, it is still tried once in a while: what was in the way may be over.
+      const due = rescue.nextAt + (rescue.tries < RESCUE_MAX_TRIES ? 0 : RESCUE_LATER_MS);
+      return this.deps.online?.() !== false && !account.inHouse && !account.humanCheck && !account.sessionTaken && now >= due && now - this.deps.lastInputAt(profileId) >= RESCUE_HANDS_OFF_MS;
     }
     if (account.inSpecialPlace || (account.huntSlug && (rescue.left || now - rescue.at > RESCUE_FORGET_MS))) {
       const log = this.saved.logs[profileId];
@@ -305,6 +325,7 @@ export class AutoHuntEngine {
       if (log && last && last.toSlug === rescue.toSlug && account.huntSlug === rescue.toSlug) log[log.length - 1] = { ...last, result: 'done' };
       delete this.saved.rescues[profileId];
       this.save();
+      this.deps.forgetShortcut(profileId);
     }
     return false;
   }
@@ -358,7 +379,7 @@ export class AutoHuntEngine {
     }
     stop.huntingSince = null;
     stop.since ??= now;
-    if (this.deps.config().reloadStopped === false || moving || account?.humanCheck || now - stop.since < reloadWait(stop.tries)) return false;
+    if (this.deps.online?.() === false || this.deps.config().reloadStopped === false || moving || account?.humanCheck || now - stop.since < reloadWait(stop.tries)) return false;
     return now - this.deps.lastInputAt(profileId) >= RESCUE_HANDS_OFF_MS;
   }
 
@@ -375,6 +396,8 @@ export class AutoHuntEngine {
   tick(now: number): void {
     const game = this.deps.config().games.find((g) => g.id === GAME_ID);
     if (!game) return;
+    // An account taken out in the middle of a move must not hold the others.
+    for (const id of this.memory.keys()) if (!game.profileIds.includes(id)) this.memory.delete(id);
     const pending = new Set([...this.memory].filter(([, m]) => m.pending).map(([id]) => id));
     const started: Array<[string, string, string]> = [];
     const rescues: string[] = [];

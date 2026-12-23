@@ -11,7 +11,9 @@ import type {
   OptionalTab,
 } from '../shared/lives.js';
 import type { EntityMetrics, SystemMetricsSnapshot } from '../shared/metrics.js';
+import type { AppLook } from '../shared/look.js';
 import type { AppPalette } from '../shared/palette.js';
+import type { UpdateSnapshot } from '../shared/updater.js';
 import type {
   AppLanguage,
   ControlBridgeMode,
@@ -26,6 +28,7 @@ import type {
 } from '../shared/types.js';
 import { CatalogView } from './catalog-view.js';
 import { describeAccount } from './account-line.js';
+import { PanelStills } from './panel-stills.js';
 import { SimpleView } from './simple-view.js';
 import { EconomyPanel } from './economy-panel.js';
 import { confirmRenamed, openRenameField } from './profile-rename.js';
@@ -48,7 +51,6 @@ import {
 } from './eco-views.js';
 import {
   applyStaticTranslations,
-  getNextLanguage,
   getTranslations,
   type RendererTranslations,
 } from './i18n.js';
@@ -76,6 +78,10 @@ function isMisterFcGame(game: { id: string; url: string } | undefined | null): b
     return false;
   }
 }
+
+/** Narrower than this, the column of the Palco look would leave too little for the cards. */
+const STAGE_MIN = 1100;
+const STAGE_WITH_PANEL_MIN = 1560;
 
 const GAME_BADGE_LABELS: Record<string, string> = {
   pokeidle: 'PokeIdle',
@@ -124,7 +130,7 @@ const ZOOM_MIN = 0.5;
 const ZOOM_MAX = 2.0;
 const ZOOM_STEP = 0.1;
 
-const SETTINGS_TABS = ['general', 'games', 'profiles', 'extensions'] as const;
+const SETTINGS_TABS = ['look', 'auto', 'alerts', 'system', 'games', 'profiles', 'extensions'] as const;
 type SettingsTab = (typeof SETTINGS_TABS)[number];
 
 interface GameDraft {
@@ -285,14 +291,31 @@ function createPanelButton(
   return button;
 }
 
+/** What the hub wrote for the user; Electron puts the channel name in front of it. */
+function errorText(error: unknown, fallback: string): string {
+  const text = error instanceof Error ? error.message.trim().replace(/^Error invoking remote method '[^']*':\s*(?:\w*Error:\s*)?/, '') : '';
+  return text || fallback;
+}
+
 class IdleViewerController {
   private drawGoodNews(config: GoodNewsConfig | undefined): void {
     for (const [kind, inputs] of this.goodNewsSwitches) for (const input of inputs) input.checked = config?.[kind] !== false;
   }
 
+  /** The memory guard now also looks after ValorIdle; index.html still has the PokeIdle-only text. */
+  private labelReloadHeavy(): void {
+    const text = this.toggleReloadHeavy.closest('label')?.querySelector('.set-text');
+    const title = text?.querySelector('strong');
+    const note = text?.querySelector('small');
+    if (title) title.textContent = L`Recarregar o PokeIdle e o ValorIdle quando pesarem`;
+    if (note) {
+      note.textContent = L`Aberta por horas, a página do jogo passa de 2 GB de memória. O hub recarrega uma conta por vez, no máximo a cada 30 minutos. No PokeIdle a caça segue no servidor; no ValorIdle só logo depois de o jogo salvar, fora de luta e sem ninguém mexendo.`;
+    }
+  }
+
   private readonly api: IdleViewerApi;
   private state: ViewerStateSnapshot | null = null;
-  private activeModalTab: SettingsTab = 'general';
+  private activeModalTab: SettingsTab = 'look';
   private extensionsSignature = '';
   private draggedGameId: string | null = null;
   private readonly catalogView: CatalogView;
@@ -454,7 +477,8 @@ class IdleViewerController {
   private lastRenderedGameId: string | null = null;
 
   private readonly modalEl = getRequiredElement<HTMLElement>('settings-modal');
-  private readonly behindModalEls = document.querySelectorAll<HTMLElement>('#top-bar, #panel-headers-layer, #bottom-bar > .bar-group');
+  private readonly stills: PanelStills;
+  private readonly behindModalEls = document.querySelectorAll<HTMLElement>('#top-bar, #panel-stills-layer, #panel-headers-layer, #bottom-bar > .bar-group');
   private readonly modalBackdropEl = getRequiredElement<HTMLElement>('modal-backdrop');
   private readonly modalAppVersionEl = getRequiredElement<HTMLElement>('modal-app-version');
   private readonly btnCheckUpdates = getRequiredElement<HTMLButtonElement>('btn-check-updates');
@@ -465,6 +489,7 @@ class IdleViewerController {
     panel: getRequiredElement<HTMLElement>(`tab-${id}`),
   }));
   private readonly appColorInputs = [...document.querySelectorAll<HTMLInputElement>('input[name="app-color"]')];
+  private readonly appLookInputs = [...document.querySelectorAll<HTMLInputElement>('input[name="app-look"]')];
   private readonly toggleMotion = getRequiredElement<HTMLInputElement>('toggle-motion');
   private readonly toggleKeepAwake = getRequiredElement<HTMLInputElement>('toggle-keep-awake');
   private readonly hubSwitches = {
@@ -472,6 +497,7 @@ class IdleViewerController {
     reloadStopped: getRequiredElement<HTMLInputElement>('toggle-reload-stopped'),
     autoSimple: getRequiredElement<HTMLInputElement>('toggle-auto-simple'),
     valorLight: getRequiredElement<HTMLInputElement>('toggle-valor-light'),
+    valorStill: getRequiredElement<HTMLInputElement>('toggle-valor-still'),
   };
   private readonly toggleMinimizeTray = getRequiredElement<HTMLInputElement>('toggle-minimize-tray');
   private readonly toggleLaunchLogin = getRequiredElement<HTMLInputElement>('toggle-launch-login');
@@ -512,6 +538,7 @@ class IdleViewerController {
 
   constructor(api: IdleViewerApi) {
     this.api = api;
+    this.stills = new PanelStills(getRequiredElement('panel-stills-layer'), api, (action) => this.runAction(action));
     this.catalogView = new CatalogView(
       getRequiredElement('catalog-view'),
       this.btnCatalogTab,
@@ -537,6 +564,15 @@ class IdleViewerController {
     this.valorTools = new ValorToolsWindow(api, (action) => this.runAction(action));
     this.mountPokeIdleButtons();
     this.mountValorButtons();
+    for (const [el, name] of [[this.btnHomeTab, 'home'], [this.btnProfileTab, 'person'], [this.btnCatalogTab, 'grid'], [this.btnLivesTab, 'live'], [getRequiredElement('btn-add-by-link'), 'plus'], [this.btnSettings, 'gear']] as const) {
+      const tile = document.createElement('span');
+      tile.className = 'nav-icon';
+      tile.append(icon(name));
+      el.prepend(tile);
+    }
+    window.addEventListener('resize', () => {
+      if (this.state) this.arrangeLook(this.state, findActiveGame(this.state));
+    });
     this.bindEvents();
   }
 
@@ -547,7 +583,7 @@ class IdleViewerController {
     this.btnAutoXp.className = 'ctrl-btn ctrl-btn--flat hidden';
     this.btnBestMap.id = 'btn-best-map';
     this.btnBestMap.className = 'game-tab hidden';
-    getRequiredElement('game-tools').append(this.btnBestMap);
+    this.gameToolsEl.append(this.btnBestMap);
     this.btnBestMap.addEventListener('click', () => {
       const state = this.state;
       if (!state) return;
@@ -586,8 +622,60 @@ class IdleViewerController {
         else this.runAction(this.valorTools.show(this.state, tool));
         this.renderGameTools(this.state);
       });
-      getRequiredElement('game-tools').append(btn);
+      this.gameToolsEl.append(btn);
     }
+  }
+
+  // Kept here because they move: while the numbers are not mounted, the document does not have them.
+  private readonly gameToolsEl = getRequiredElement<HTMLElement>('game-tools');
+  private readonly gameToolsTitleEl = getRequiredElement<HTMLElement>('game-tools-title');
+  private readonly stageHeadEl = getRequiredElement<HTMLElement>('stage-head');
+  private readonly railToolsEl = getRequiredElement<HTMLElement>('rail-tools');
+
+  /**
+   * Chooses between the thin menu and the wide column of the Palco look. The column only appears when no
+   * game page or stream is drawn: those are placed from the thin menu, whatever the look.
+   */
+  private arrangeLook(state: ViewerStateSnapshot, activeGame: GameConfig | undefined): void {
+    const look = state.config.look ?? 'palco';
+    const games = state.activeSection === 'games';
+    const eco = games && this.showsNumbers(state, activeGame);
+    const free = games ? eco || activeGame?.launchMode === 'external' : state.activeSection !== 'lives' || (livesPageShown(state) && state.lives.panelRects.length === 0);
+    const stage = look === 'palco' && free && window.innerWidth >= (state.sidePanelOpen ? STAGE_WITH_PANEL_MIN : STAGE_MIN);
+    const { body } = document;
+    document.documentElement.dataset.look = look;
+    body.classList.toggle('stage', stage);
+    body.classList.toggle('is-eco', eco);
+    body.dataset.game = activeGame?.id ?? '';
+    body.style.setProperty('--game-own', activeGame?.accentColor ?? 'var(--accent)');
+    const art = activeGame && /^[a-z0-9]+$/.test(activeGame.id) ? `url("./covers/${activeGame.id}.webp")` : 'none';
+    if (body.dataset.art !== art) {
+      body.dataset.art = art;
+      body.style.setProperty('--game-art', art);
+    }
+    const view = eco ? this.ensureSimpleView() : null;
+    this.moveKeepingFocus(this.gameToolsEl, view?.toolSlot ?? this.railToolsEl);
+    if (this.viewSegEl) {
+      if (view) this.moveKeepingFocus(this.viewSegEl, view.levelSlot);
+      else if (this.viewSegEl.parentElement !== this.btnAutoXp.parentElement) this.keepFocus(this.viewSegEl, (el) => this.btnAutoXp.after(el));
+    }
+    view?.placeHead(stage ? this.stageHeadEl : null);
+    // Another screen: the column goes back to the name of the hub.
+    if (!view) this.simpleView?.placeHead(null);
+  }
+
+  private keepFocus(el: HTMLElement, move: (el: HTMLElement) => void): void {
+    const focused = el.contains(document.activeElement) ? (document.activeElement as HTMLElement) : null;
+    move(el);
+    focused?.focus({ preventScroll: true });
+  }
+
+  private moveKeepingFocus(el: HTMLElement, parent: HTMLElement): void {
+    if (el.parentElement !== parent) this.keepFocus(el, () => parent.append(el));
+  }
+
+  private showsNumbers(state: ViewerStateSnapshot, game: GameConfig | undefined): boolean {
+    return Boolean(game && state.summaryActive && (game.id === 'pokeidle' || game.id === 'valoridle') && state.panelRects.length > 0);
   }
 
   /** A tool's row: its icon in a tile, then the name. */
@@ -611,8 +699,8 @@ class IdleViewerController {
     const game = state.activeSection === 'games' ? findActiveGame(state) : undefined;
     const poke = game?.id === 'pokeidle';
     const valor = game?.id === 'valoridle';
-    getRequiredElement('game-tools').classList.toggle('hidden', !poke && !valor);
-    if (game) getRequiredElement('game-tools-title').textContent = L`Ferramentas do ${game.name}`;
+    this.gameToolsEl.classList.toggle('hidden', !poke && !valor);
+    if (game) this.gameToolsTitleEl.textContent = L`Ferramentas do ${game.name}`;
     this.btnBestMap.classList.toggle('hidden', !poke);
     this.btnBestMap.classList.toggle('active', poke && this.bestMap.isOpen);
     for (const { tool, btn } of this.valorToolBtns) {
@@ -623,6 +711,7 @@ class IdleViewerController {
   }
 
   private readonly btnViewGames = document.createElement('button');
+  private readonly btnUltraEco = document.createElement('button');
   private readonly btnAccounts = document.createElement('button');
   private viewSegEl: HTMLElement | null = null;
   private economyPanel: EconomyPanel | null = null;
@@ -640,10 +729,15 @@ class IdleViewerController {
     this.btnViewGames.className = 'view-seg-btn';
     this.btnViewGames.addEventListener('click', () => {
       const state = this.state;
-      if (state?.summaryActive) this.runAction(this.api.setGameSummary(state.activeGameId, false));
+      if (state && (state.summaryActive || state.config.ultraEco)) this.runAction(this.api.setEcoLevel('off'));
     });
     this.btnGameSummary.className = 'view-seg-btn';
-    seg.append(this.btnViewGames, this.btnGameSummary);
+    this.btnUltraEco.type = 'button';
+    this.btnUltraEco.className = 'view-seg-btn';
+    this.btnUltraEco.addEventListener('click', () => {
+      if (this.state && !(this.state.config.ultraEco && this.state.summaryActive)) this.runAction(this.api.setEcoLevel('ultra'));
+    });
+    seg.append(this.btnViewGames, this.btnGameSummary, this.btnUltraEco);
     this.viewSegEl = seg;
 
     this.btnAccounts.type = 'button';
@@ -990,9 +1084,22 @@ class IdleViewerController {
     this.btnTimers.classList.add('timers-btn--active');
   }
 
+  private timersSignature = '';
+
+  /** Each second only the time left changes: the rows and their buttons stay, with the focus in them. */
   private renderTimersList(state: ViewerStateSnapshot): void {
-    this.timersListEl.textContent = '';
     const items = state.timers ?? [];
+    const signature = JSON.stringify([document.documentElement.lang, items.map(({ nextFireAt: _at, ...timer }) => timer), state.config.games.map(({ id, name }) => [id, name])]);
+    if (signature === this.timersSignature) {
+      const lefts = this.timersListEl.querySelectorAll<HTMLElement>('[data-left]');
+      items.filter(({ enabled }) => enabled).forEach((timer, i) => {
+        const left = L`faltam ${formatDuration(Math.max(0, timer.nextFireAt - Date.now()))}`;
+        if (lefts[i] && lefts[i].textContent !== left) lefts[i].textContent = left;
+      });
+      return;
+    }
+    this.timersSignature = signature;
+    this.timersListEl.textContent = '';
     if (items.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'eco-empty';
@@ -1018,12 +1125,10 @@ class IdleViewerController {
       }
       parts.push(timer.recurring ? L`a cada ${timer.intervalMinutes} min` : `${timer.intervalMinutes} min`);
       if (timer.sendToDiscord) parts.push('Discord');
-      if (timer.enabled) {
-        parts.push(L`faltam ${formatDuration(Math.max(0, timer.nextFireAt - now))}`);
-      } else {
-        parts.push(L`pausado / concluído`);
-      }
-      meta.textContent = parts.join(' · ');
+      const left = document.createElement('span');
+      left.textContent = timer.enabled ? L`faltam ${formatDuration(Math.max(0, timer.nextFireAt - now))}` : L`pausado / concluído`;
+      if (timer.enabled) left.dataset.left = '';
+      meta.append(`${parts.join(' · ')} · `, left);
       info.append(title, meta);
 
       const actions = document.createElement('div');
@@ -1273,11 +1378,7 @@ class IdleViewerController {
 
   private runAction(promise: Promise<unknown>, fallbackMessage = L`Erro ao executar ação.`): void {
     void promise.catch((error: unknown) => {
-      const message =
-        error instanceof Error && error.message.trim().length > 0
-          ? // Electron puts the channel name in front of what the hub wrote for the user.
-            error.message.trim().replace(/^Error invoking remote method '[^']*':\s*(?:\w*Error:\s*)?/, '')
-          : fallbackMessage;
+      const message = errorText(error, fallbackMessage);
       this.showToast(message);
     });
   }
@@ -1323,11 +1424,26 @@ class IdleViewerController {
         this.showToast(
           visible
             ? L`Aba ${name} de volta na lateral.`
-            : L`Aba ${name} escondida. Para trazer de volta: Configurar, aba Geral.`,
+            : L`Aba ${name} escondida. Para trazer de volta: Configurar, aba Aparência.`,
           'info',
         );
       }),
     );
+  }
+
+  private tellUpdate(info: UpdateSnapshot): void {
+    if (info.status === 'available' && info.latestVersion) {
+      this.showToast(
+        info.canInstall
+          ? L`Saiu a v${info.latestVersion} do MithHub. Clique em Atualizar quando quiser.`
+          : L`O projeto original lançou a v${info.latestVersion}. Clique de novo para ver as novidades no GitHub.`,
+        'info',
+      );
+    } else if (info.status === 'up-to-date') {
+      this.showToast(L`Você já está na última versão (v${info.currentVersion}).`, 'info');
+    } else if (info.status === 'error' && info.error) {
+      this.showToast(info.error, 'error');
+    }
   }
 
   private hideToast(): void {
@@ -1479,8 +1595,8 @@ class IdleViewerController {
 
     this.btnGameSummary.addEventListener('click', () => {
       const state = this.state;
-      if (!state || state.summaryActive) return;
-      this.runAction(this.api.setGameSummary(state.activeGameId, true));
+      if (!state || (state.summaryActive && !state.config.ultraEco)) return;
+      this.runAction(this.api.setEcoLevel('eco'));
     });
 
     this.btnHunteraAlertsCfg.addEventListener('click', () => {
@@ -1555,7 +1671,7 @@ class IdleViewerController {
           })
           .catch((err) => {
             this.haFormErrorEl.textContent =
-              err instanceof Error ? err.message : L`Erro ao salvar alertas.`;
+              errorText(err, L`Erro ao salvar alertas.`);
             this.haFormErrorEl.classList.remove('hidden');
           }),
       );
@@ -1681,6 +1797,8 @@ class IdleViewerController {
     this.btnNewVersion.addEventListener('click', () => {
       this.btnNewVersion.disabled = true;
       this.runAction(this.api.restartToNewVersion());
+      // Still here after a while: it did not restart, so it can be asked again.
+      setTimeout(() => (this.btnNewVersion.disabled = false), 20_000);
     });
 
     this.btnTopUpdate.addEventListener('click', () => {
@@ -1694,18 +1812,7 @@ class IdleViewerController {
         return;
       }
       this.runAction(
-        this.api.checkForUpdates(true).then((info) => {
-          if (info.status === 'available' && info.latestVersion) {
-            this.showToast(
-              L`O projeto original lançou a v${info.latestVersion}. Clique de novo para ver as novidades no GitHub.`,
-              'info',
-            );
-          } else if (info.status === 'up-to-date') {
-            this.showToast(L`Você já está na última versão (v${info.currentVersion}).`, 'info');
-          } else if (info.status === 'error' && info.error) {
-            this.showToast(info.error, 'error');
-          }
-        }),
+        this.api.checkForUpdates(true).then((info) => this.tellUpdate(info)),
         L`Erro ao verificar atualizações.`,
       );
     });
@@ -1716,18 +1823,7 @@ class IdleViewerController {
         return;
       }
       this.runAction(
-        this.api.checkForUpdates(true).then((info) => {
-          if (info.status === 'available' && info.latestVersion) {
-            this.showToast(
-              L`O projeto original lançou a v${info.latestVersion}. Clique de novo para ver as novidades no GitHub.`,
-              'info',
-            );
-          } else if (info.status === 'up-to-date') {
-            this.showToast(L`Você já está na última versão (v${info.currentVersion}).`, 'info');
-          } else if (info.status === 'error' && info.error) {
-            this.showToast(info.error, 'error');
-          }
-        }),
+        this.api.checkForUpdates(true).then((info) => this.tellUpdate(info)),
         L`Erro ao verificar atualizações.`,
       );
     });
@@ -1899,13 +1995,14 @@ class IdleViewerController {
         this.runAction(choice === 'light' ? this.api.setTheme('light') : this.api.setPalette(choice));
       });
     }
+    for (const input of this.appLookInputs) input.addEventListener('change', () => this.runAction(this.api.setLook(input.value as AppLook)));
     this.toggleMotion.addEventListener('change', () => {
       this.runAction(this.api.setFunAnimations(this.toggleMotion.checked));
     });
     this.toggleKeepAwake.addEventListener('change', () => {
       this.runAction(this.api.setKeepAwake(this.toggleKeepAwake.checked));
     });
-    for (const name of ['returnToHunt', 'reloadStopped', 'autoSimple', 'valorLight'] as const) {
+    for (const name of ['returnToHunt', 'reloadStopped', 'autoSimple', 'valorLight', 'valorStill'] as const) {
       const input = this.hubSwitches[name];
       input.addEventListener('change', () => this.runAction(this.api.setHubSwitch(name, input.checked)));
     }
@@ -2026,12 +2123,6 @@ class IdleViewerController {
       if (this.addGameWindow.isOpen) {
         event.preventDefault();
         this.addGameWindow.close();
-      } else if (this.valorTools.isOpen) {
-        event.preventDefault();
-        this.valorTools.close();
-      } else if (this.bestMap.isOpen) {
-        event.preventDefault();
-        this.bestMap.close();
       } else if (this.pendingDeleteGame) {
         event.preventDefault();
         this.runAction(this.closeDeleteGameConfirm());
@@ -2047,6 +2138,12 @@ class IdleViewerController {
       } else if (this.state.modalOpen) {
         event.preventDefault();
         this.runAction(this.closeModal());
+      } else if (this.valorTools.isOpen) {
+        event.preventDefault();
+        this.valorTools.close();
+      } else if (this.bestMap.isOpen) {
+        event.preventDefault();
+        this.bestMap.close();
       } else if (this.state.activeSection === 'lives' && this.state.lives.catalogOpen) {
         event.preventDefault();
         this.runAction(this.api.livesSetCatalogOpen(false));
@@ -2172,11 +2269,15 @@ class IdleViewerController {
     }
   }
 
-  private async openModal(initialTab: SettingsTab = 'general'): Promise<void> {
+  /** Settings was asked for: another window that closes leaves nothing behind it. */
+  private settingsOpen = false;
+
+  private async openModal(initialTab: SettingsTab = 'look'): Promise<void> {
     if (!this.state) return;
     this.metricsModalOpen = false;
     this.metricsModalEl.classList.add('hidden');
     this.activeModalTab = initialTab;
+    this.settingsOpen = true;
     this.initModalDrafts(this.state);
     this.detectedBrowserProfiles = await this.api.listBrowserProfiles().catch(() => []);
     this.switchModalTab(initialTab);
@@ -2186,6 +2287,7 @@ class IdleViewerController {
   }
 
   private async closeModal(): Promise<void> {
+    this.settingsOpen = false;
     this.gameDraft = null;
     this.profileDrafts = [];
     this.hideError(this.gameFormErrorEl);
@@ -2271,7 +2373,10 @@ class IdleViewerController {
     const activeTheme = nextState.config.theme === 'light' ? 'light' : 'dark';
     document.documentElement.dataset.theme = activeTheme;
     document.documentElement.dataset.palette = nextState.config.palette ?? 'black';
-    document.documentElement.dataset.motion = nextState.config.funAnimations === false ? 'off' : 'on';
+    const ultra = nextState.config.ultraEco === true;
+    // Ultra Eco: no movement on screen, whatever the choice for the entrance movements.
+    document.documentElement.dataset.motion = nextState.config.funAnimations === false || ultra ? 'off' : 'on';
+    document.body.classList.toggle('ultra-eco', ultra);
 
     const activeLang = this.currentLanguage;
     setMessageLanguage(activeLang);
@@ -2279,6 +2384,7 @@ class IdleViewerController {
       this.lastAppliedLang = activeLang;
       this.staticTexts.apply();
       applyStaticTranslations(document, activeLang);
+      this.labelReloadHeavy();
       if (this.lastMetrics) {
         this.renderMetrics(this.lastMetrics);
       }
@@ -2291,6 +2397,7 @@ class IdleViewerController {
       }
     }
 
+    this.arrangeLook(nextState, activeGame);
     this.renderGameTabs(nextState, activeGame);
     this.renderGlobalControls(nextState, activeGame);
     this.renderLivesToolbar(nextState);
@@ -2314,14 +2421,17 @@ class IdleViewerController {
         this.renderExternalGameCard(nextState, activeGame);
       }
       this.renderPanelHeaders(nextState, isGamesSection ? activeGame : undefined);
+      this.stills.render(nextState);
     }
 
     const appColor = activeTheme === 'light' ? 'light' : (nextState.config.palette ?? 'black');
     for (const input of this.appColorInputs) input.checked = input.value === appColor;
+    for (const input of this.appLookInputs) input.checked = input.value === (nextState.config.look ?? 'palco');
     this.toggleMotion.checked = nextState.config.funAnimations !== false;
     this.toggleKeepAwake.checked = nextState.config.keepAwake === true;
     for (const name of ['returnToHunt', 'reloadStopped', 'autoSimple'] as const) this.hubSwitches[name].checked = nextState.config[name] !== false;
     this.hubSwitches.valorLight.checked = nextState.config.valorLight !== false;
+    this.hubSwitches.valorStill.checked = nextState.config.valorStill !== false;
     this.toggleMinimizeTray.checked = nextState.config.minimizeToTray !== false;
     this.toggleLaunchLogin.checked = nextState.config.launchAtLogin === true;
     this.toggleAutoRecover.checked = nextState.config.autoRecoverCrashedTabs !== false;
@@ -2331,6 +2441,7 @@ class IdleViewerController {
     this.selectControlBridge.value = nextState.config.controlBridge ?? 'off';
     const showSettingsModal =
       nextState.modalOpen &&
+      this.settingsOpen &&
       !this.pendingDeleteGame &&
       !this.metricsModalOpen &&
       !this.hunteraAlertsModalOpen &&
@@ -2457,7 +2568,7 @@ class IdleViewerController {
   /** An account row holds two buttons: open the account, and rename it (pencil or F2). */
   private createAccountTab(state: ViewerStateSnapshot, game: GameConfig, profileId: ProfileId, gameActive: boolean): HTMLElement {
     const row = document.createElement('div');
-    row.className = 'account-tab';
+    row.className = `account-tab${game.id === state.activeGameId ? ' of-active' : ''}`;
     row.dataset.accountGame = game.id;
     row.dataset.accountProfile = profileId;
     row.classList.toggle('active', gameActive && state.focusedProfileId === profileId);
@@ -2579,7 +2690,8 @@ class IdleViewerController {
         this.openGame(game.id, null);
       });
       tab.addEventListener('keydown', (event) => {
-        if (event.key === 'Enter' || event.key === ' ') {
+        // The "×" inside has its own key press.
+        if (event.target === tab && (event.key === 'Enter' || event.key === ' ')) {
           event.preventDefault();
           this.openGame(game.id, null);
         }
@@ -2735,13 +2847,16 @@ class IdleViewerController {
     const isHunteraActive = isGames && isHunteraGame(activeGame);
     const isMisterFcActive = isGames && isMisterFcGame(activeGame);
     const supportsNativeEco = isHunteraActive || isMisterFcActive;
-    const ecoTr = getEcoTranslations(this.currentLanguage);
     this.viewSegEl?.classList.toggle('hidden', !isGames || !state.summaryAvailable);
     this.btnViewGames.textContent = L`Jogos`;
-    this.btnGameSummary.textContent = L`Simples`;
-    this.btnGameSummary.title = L`Mostra só os resultados e para de desenhar os jogos. Usa menos processador; a RAM quase não muda.`;
+    this.btnGameSummary.textContent = L`Eco`;
+    this.btnUltraEco.textContent = L`Ultra Eco`;
+    this.btnUltraEco.title = L`O nível mais leve: só os números, tudo lê e desenha menos, e o PokeIdle liga a ULTRA Economia dele depois de 2 minutos, recarregando uma conta por vez. Ao sair, volta como estava.`;
+    this.btnGameSummary.title = L`Mostra só os resultados e para de desenhar os jogos. No PokeIdle, liga a ULTRA Economia do jogo depois de 2 minutos, recarregando uma conta por vez. Ao sair, volta como estava.`;
     this.btnViewGames.setAttribute('aria-pressed', String(!state.summaryActive));
-    this.btnGameSummary.setAttribute('aria-pressed', String(state.summaryActive));
+    const ultra = state.config.ultraEco === true;
+    this.btnGameSummary.setAttribute('aria-pressed', String(state.summaryActive && !ultra));
+    this.btnUltraEco.setAttribute('aria-pressed', String(state.summaryActive && ultra));
     this.btnAccounts.textContent = L`Contas`;
     this.btnAccounts.title = L`Escolher as contas deste jogo em Configurar`;
     this.btnAccounts.classList.toggle('hidden', !isGames || !activeGame);
@@ -3082,7 +3197,12 @@ class IdleViewerController {
     return cell;
   }
 
+  private externalSignature = '';
+
   private renderExternalGameCard(state: ViewerStateSnapshot, game: GameConfig): void {
+    const signature = JSON.stringify([document.documentElement.lang, game, state.config.profiles]);
+    if (signature === this.externalSignature) return;
+    this.externalSignature = signature;
     const tr = this.tr();
     this.externalGameNameEl.textContent = game.name;
     this.externalGameUrlEl.textContent = game.url;
@@ -3135,21 +3255,20 @@ class IdleViewerController {
         if (pid) savedScrolls.set(pid, el.scrollTop);
       });
 
-    const simple = Boolean(
-      activeGame && state.summaryActive && (activeGame.id === 'pokeidle' || activeGame.id === 'valoridle') && state.panelRects.length > 0,
-    );
+    const simple = this.showsNumbers(state, activeGame);
     if (simple && activeGame) {
       const view = this.ensureSimpleView();
       const rects = state.panelRects;
-      const x = Math.min(...rects.map((r) => r.x));
       const y = Math.min(...rects.map((r) => r.y));
-      // The cards use the whole game area, also when the layout leaves cells empty (1 account in a 2×2 grid).
-      const bottomBar = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--bottom-bar-height')) || 0;
+      const style = getComputedStyle(document.body);
+      const size = (name: string): number => parseFloat(style.getPropertyValue(name)) || 0;
+      // The cards use everything beside the menu and the panel, also when the layout leaves cells empty.
+      const x = size('--sidebar-width');
       const area = {
         x,
         y,
-        width: Math.max(Math.max(...rects.map((r) => r.x + r.width)) - x, this.panelLayerEl.clientWidth - x - (state.sidePanelOpen ? this.bestMap.width : 0)),
-        height: Math.max(Math.max(...rects.map((r) => r.y + r.height)) - y, this.panelLayerEl.clientHeight - y - bottomBar),
+        width: this.panelLayerEl.clientWidth - x - (state.sidePanelOpen ? size('--side-panel-width') : 0),
+        height: Math.max(Math.max(...rects.map((r) => r.y + r.height)) - y, this.panelLayerEl.clientHeight - y - size('--bottom-bar-height')),
       };
       if (this.panelLayerEl.firstChild !== view.root || this.panelLayerEl.childNodes.length !== 1) {
         this.panelLayerEl.replaceChildren(view.root);
@@ -3180,7 +3299,7 @@ class IdleViewerController {
               timers: null,
               autoHunt: null,
               lives: null,
-              panels: Object.values(state.panels).flatMap((p) => (p.gameId === activeGame?.id ? [{ ...p, title: null }] : [])),
+              panels: Object.values(state.panels).flatMap((p) => (p.gameId === activeGame?.id ? [{ ...p, title: null, stillAt: null }] : [])),
             }),
       },
     ]);
@@ -3244,7 +3363,7 @@ class IdleViewerController {
     this.defaultsNoticeShown = true;
     sessionStorage.setItem('defaults-notice-shown', '1');
     const notes = [
-      notice.lives ? L`O padrão agora é 2 lives. Para mudar: Lives › Máx.` : null,
+      notice.lives ? L`O padrão agora é 2 lives. Para mudar: Lives, em "Lives ao mesmo tempo".` : null,
       notice.sound ? L`Os jogos agora começam sem som. Ligue no botão de som da barra de baixo.` : null,
     ].filter(Boolean);
     this.showToast(notes.join(' '), 'info', 9000);
@@ -4135,7 +4254,7 @@ class IdleViewerController {
     } catch (error) {
       this.showError(
         this.gameFormErrorEl,
-        error instanceof Error ? error.message : this.tr().errSaveGame,
+        errorText(error, this.tr().errSaveGame),
       );
     }
   }
@@ -4159,7 +4278,7 @@ class IdleViewerController {
     } catch (error) {
       this.showError(
         this.gameFormErrorEl,
-        error instanceof Error ? error.message : this.tr().errDeleteGame,
+        errorText(error, this.tr().errDeleteGame),
       );
     }
   }
@@ -4195,7 +4314,7 @@ class IdleViewerController {
     } catch (error) {
       this.showError(
         this.profilesFormErrorEl,
-        error instanceof Error ? error.message : tr.errSaveProfiles,
+        errorText(error, tr.errSaveProfiles),
       );
     }
   }

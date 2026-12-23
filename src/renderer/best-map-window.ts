@@ -5,6 +5,7 @@ import type { AccountGoal, GameConfig, ProfileId, ViewerStateSnapshot } from '..
 import { h } from './eco-views.js';
 import { compactNumber } from './format.js';
 import { L } from './messages.js';
+import { notice } from './panel-parts.js';
 import { copyName, gainOver, goalHunts, huntRate, huntTable, outlandLines, patch, stepText } from './simple-view.js';
 
 const GAME_ID = 'pokeidle';
@@ -75,7 +76,7 @@ export class BestMapWindow {
   private readonly body = h('div', 'modal-body bm-body');
   private readonly maps = h('div', 'bm-maps');
   private readonly status = h('div', 'bm-status');
-  private readonly stepsBox = h('section', '');
+  private readonly stepsBox = h('details', 'pn-more') as HTMLDetailsElement;
   private readonly steps: HTMLElement[];
   private readonly stepNow = h('p', 'sr-only');
   private readonly fullBtn = h('button', 'btn btn-secondary btn-sm') as HTMLButtonElement;
@@ -87,6 +88,7 @@ export class BestMapWindow {
   private readonly translate: () => void;
   private language: string | undefined = '';
   private open = false;
+  private changing = false;
   private state: ViewerStateSnapshot | null = null;
 
   constructor(
@@ -115,22 +117,20 @@ export class BestMapWindow {
 
     const names = [0, 1, 2].map(() => h('span', ''));
     this.steps = names.map((name, i) => h('li', '', h('span', 'bm-step-mark', String(i + 1)), name, h('span', 'bm-step-state')));
-    const stepsTitle = h('h3', '');
-    const note = h('p', 'bm-note');
+    const stepsTitle = h('summary', '');
+    const note = h('p', '');
     this.stepNow.setAttribute('role', 'status');
-    this.stepsBox.append(stepsTitle, h('ol', 'bm-steps', ...this.steps), this.stepNow);
+    this.stepsBox.append(stepsTitle, h('ol', 'bm-steps', ...this.steps), note);
 
     this.body.append(
-      this.tabs,
       this.maps,
-      this.stepsBox,
       this.status,
-      this.autoBox,
-      note,
+      this.stepNow,
+      this.stepsBox,
       this.fullBtn,
       this.fullList,
     );
-    this.root.append(h('div', 'modal-header', this.title, close), this.body);
+    this.root.append(h('div', 'modal-header', this.title, close), this.tabs, this.body, h('div', 'pn-foot', h('div', 'pn-foot-part', this.autoBox)));
     document.body.append(this.root);
     this.translate = () => {
       close.title = L`Fechar (Esc)`;
@@ -203,6 +203,7 @@ export class BestMapWindow {
         ...tabIds.map((id) => {
           const tab = h('button', `modal-tab${id === pid ? ' active' : ''}`, label(id)) as HTMLButtonElement;
           tab.type = 'button';
+          tab.title = label(id);
           tab.setAttribute('role', 'tab');
           tab.setAttribute('aria-selected', String(id === pid));
           tab.addEventListener('click', () => {
@@ -252,7 +253,7 @@ export class BestMapWindow {
       const result = last.result === 'done' ? L`confirmada` : last.result === 'failed' ? L`o jogo não aceitou a troca` : L`esperando o jogo`;
       lines.push(['sv-dim', L`Última troca: ${time}, ${last.fromName} → ${last.toName} (${result}).`]);
     }
-    patch(this.status, lines, () => lines.map(([className, text]) => h('p', className, text)));
+    patch(this.status, lines, () => lines.map(([className, text]) => (className === 'sv-text--warn' ? notice('warn', text) : className === 'sv-text--danger' ? notice('bad', text) : h('p', className, text))));
 
     const total = hunts?.total ?? 0;
     this.fullBtn.textContent = L`Ver todos os ${total} mapas`;
@@ -262,6 +263,9 @@ export class BestMapWindow {
   /** Which stage the change is in; nothing is marked while no change runs. */
   private updateSteps(step: AutoHuntStep | null): void {
     const now = step ? STEPS.indexOf(step) : -1;
+    // Opens by itself when a change starts; closed again only by the person.
+    if (now >= 0 && !this.changing) this.stepsBox.open = true;
+    this.changing = now >= 0;
     this.steps.forEach((li, i) => {
       const stage = step === 'returning' ? 'idle' : i === now ? 'now' : i < now ? 'done' : 'idle';
       if (li.dataset.stage === stage) return;

@@ -19,6 +19,8 @@ import {
 } from '../shared/lives';
 import { cleanRedeemChoice, normalizeRedemptions, type LiveRedeemChoice } from '../shared/live-redeem';
 import { DEFAULT_LIVE_CHECK_MINUTES, isAvatarUrl, LIVE_CHECK_CHOICES } from '../shared/live-rotation';
+import { withEcoLevel } from '../shared/eco-level';
+import { APP_LOOKS, DEFAULT_APP_LOOK } from '../shared/look';
 import { APP_PALETTES, DEFAULT_APP_PALETTE } from '../shared/palette';
 import { cleanValorMarket } from '../shared/valor-market';
 import {
@@ -336,6 +338,8 @@ function normalizeGame(
   if (autoHuntByProfile) game.autoHuntByProfile = autoHuntByProfile;
   const valorFarmByProfile = perProfile(rawGame.valorFarmByProfile, (value): value is boolean => value === true);
   if (valorFarmByProfile) game.valorFarmByProfile = valorFarmByProfile;
+  const valorAltOffByProfile = perProfile(rawGame.valorAltOffByProfile, (value): value is boolean => value === true);
+  if (valorAltOffByProfile) game.valorAltOffByProfile = valorAltOffByProfile;
 
   return game;
 }
@@ -559,6 +563,8 @@ export function validateAndNormalizeConfig(raw: unknown): AppConfig {
     theme,
   };
   if (palette !== undefined && palette !== DEFAULT_APP_PALETTE) result.palette = palette;
+  const look = APP_LOOKS.find((name) => name === raw.look);
+  if (look !== undefined && look !== DEFAULT_APP_LOOK) result.look = look;
   if (globalMutedChosen) {
     result.globalMutedChosen = true;
   }
@@ -578,6 +584,7 @@ export function validateAndNormalizeConfig(raw: unknown): AppConfig {
     if (off.length > 0) result.goodNews = Object.fromEntries(off.map((kind) => [kind, false]));
   }
   if (raw.reloadHeavy === false) result.reloadHeavy = false;
+  if (raw.ultraEco === true) result.ultraEco = true;
   if (raw.launchAtLogin !== undefined) {
     result.launchAtLogin = typeof raw.launchAtLogin === 'boolean' ? raw.launchAtLogin : false;
   }
@@ -612,6 +619,8 @@ export function validateAndNormalizeConfig(raw: unknown): AppConfig {
     const hidden = new Set<unknown>(raw.hiddenTabs);
     result.hiddenTabs = OPTIONAL_TABS.filter((tab) => hidden.has(tab));
   }
+  // Night mode became Ultra Eco: whoever left it on stays on the lightest level.
+  if (raw.nightMode === true) return withEcoLevel(result, 'ultra');
   return result;
 }
 
@@ -628,6 +637,7 @@ export function keepAccountChoices(edited: GameConfig, stored: GameConfig | unde
     mapTipsByProfile: edited.mapTipsByProfile ?? stored?.mapTipsByProfile,
     autoHuntByProfile: edited.autoHuntByProfile ?? stored?.autoHuntByProfile,
     valorFarmByProfile: edited.valorFarmByProfile ?? stored?.valorFarmByProfile,
+    valorAltOffByProfile: edited.valorAltOffByProfile ?? stored?.valorAltOffByProfile,
   };
 }
 
@@ -666,6 +676,11 @@ export function saveConfig(filePath: string, config: AppConfig): AppConfig {
   const normalized = validateAndNormalizeConfig(config);
   writeDataFile(filePath, `${JSON.stringify(normalized, null, 2)}\n`);
   return normalized;
+}
+
+/** A file this app exported: any other JSON would be read as an empty configuration and erase everything. */
+export function isExportedConfig(raw: unknown): boolean {
+  return isPlainObject(raw) && raw.version === 1 && Array.isArray(raw.profiles) && raw.profiles.length > 0 && Array.isArray(raw.games) && raw.games.length > 0;
 }
 
 /**

@@ -253,7 +253,6 @@
   gap: 12px;
   margin-top: 16px;
   padding-top: 12px;
-  border-top: 1px solid var(--border);
 }
 
 .home-extra dl {
@@ -987,10 +986,33 @@
   font-size: 14px;
 }
 
-.home-todo p {
-  margin: 4px 0 0;
-  color: var(--text-muted);
+.home-todo-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+}
+
+.home-todo-cards > div {
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--surface-elevated);
   font-size: 13px;
+}
+
+.home-todo ul {
+  margin: 5px 0 0;
+  padding: 0;
+  color: var(--text-muted);
+  list-style: none;
+}
+
+.home-todo li {
+  padding-block: 2px;
+}
+
+.home-todo li::before {
+  color: var(--warn);
+  content: '○ ';
 }
 
 .home-todo strong {

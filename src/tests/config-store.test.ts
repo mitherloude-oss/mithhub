@@ -15,6 +15,15 @@ import type { AppConfig } from '../shared/types';
 import { fitZoomFor, savedZoomFor, withGameZoom, withoutZoom, withPanelZoom } from '../shared/zoom';
 
 describe('config store', () => {
+  it('keeps the chosen look, and turns the old night mode into Ultra Eco', () => {
+    const base = createDefaultConfig();
+    assert.equal(validateAndNormalizeConfig({ ...base, look: 'vitrine' }).look, 'vitrine');
+    assert.equal(validateAndNormalizeConfig({ ...base, look: 'outro' }).look, undefined);
+    const old = validateAndNormalizeConfig({ ...base, nightMode: true });
+    assert.equal(old.ultraEco, true);
+    assert.equal('nightMode' in old, false);
+  });
+
   it('shrinks ValorIdle to its place until the person picks a zoom', () => {
     const valor = { id: 'valoridle', profileIds: ['a', 'b'] } as never as Parameters<typeof fitZoomFor>[0];
     assert.equal(fitZoomFor(valor, 'a', 848, 478), 0.66);

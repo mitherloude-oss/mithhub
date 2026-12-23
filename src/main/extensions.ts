@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { app, BaseWindow, BrowserWindow, dialog } from 'electron';
+import { readDataFile, writeDataFile } from '../config/safe-file';
 import {
   extractZipEntries,
   parseExtensionManifest,
@@ -62,11 +63,7 @@ export class ExtensionManager {
 
   private loadRegistry(): void {
     try {
-      if (!fs.existsSync(this.registryPath)) {
-        this.records = [];
-        return;
-      }
-      const parsed = JSON.parse(fs.readFileSync(this.registryPath, 'utf8')) as StoredExtensionRecord[];
+      const parsed = (readDataFile(this.registryPath) ?? []) as StoredExtensionRecord[];
       if (!Array.isArray(parsed)) {
         this.records = [];
         return;
@@ -159,9 +156,7 @@ export class ExtensionManager {
 
   private saveRegistry(): void {
     fs.mkdirSync(this.baseDir, { recursive: true });
-    const tmp = `${this.registryPath}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(this.records, null, 2), 'utf8');
-    fs.renameSync(tmp, this.registryPath);
+    writeDataFile(this.registryPath, JSON.stringify(this.records, null, 2));
   }
 
   private resolveExtensionDir(slug: string): string {

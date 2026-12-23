@@ -21,6 +21,8 @@ export interface ValorPageState {
   needs: 'human' | 'login' | 'session' | null;
   /** Last real click or key in the page; the hub's own presses do not count. */
   inputAt: number;
+  /** The page knows it is not on screen: the game stops drawing, so what it shows may be old. */
+  hidden?: boolean;
 }
 
 /** Runs inside the page, in the hub's isolated world: only looks, and notes when the person touches it. */
@@ -44,5 +46,6 @@ export function readValorPage(doc: Document): ValorPageState {
     fight: doc.querySelector('.mode-tag')?.textContent?.trim() ?? '',
     needs: check ? 'human' : doc.querySelector('.sess-out:not(.hidden), .b1-out:not(.hidden)') ? 'session' : doc.querySelector('#title:not(.out)') ? 'login' : null,
     inputAt: win?.__mithhubInputAt ?? 0,
+    hidden: doc.hidden,
   };
 }

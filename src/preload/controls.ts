@@ -15,11 +15,13 @@ import type {
 import type { LiveBonus } from '../shared/live-redeem';
 import type { LiveCheckMinutes } from '../shared/live-rotation';
 import type { SystemMetricsSnapshot } from '../shared/metrics';
+import type { AppLook } from '../shared/look';
 import type { AppPalette } from '../shared/palette';
 import type { GameLinkInfo } from '../shared/game-link';
 import type { AutoHuntEntry } from '../shared/pokeidle-autohunt';
 import type { BestHuntReport } from '../shared/pokeidle-hunts';
 import type { UpdateSnapshot } from '../shared/updater';
+import type { ValorTradeStep } from '../shared/valor-trade';
 import type { ValorPetGoal } from '../shared/valoridle';
 import type { ValorMarketFilters } from '../shared/valor-market';
 import type { ValorAnalysisKind } from '../shared/valoridle';
@@ -71,9 +73,12 @@ const IPC_CHANNELS: typeof SharedIpcChannels = {
   setHubAlerts: 'idle-viewer:set-hub-alerts',
   setGoodNews: 'idle-viewer:set-good-news',
   setReloadHeavy: 'idle-viewer:set-reload-heavy',
+  setEcoLevel: 'idle-viewer:set-eco-level',
   restartToNewVersion: 'idle-viewer:restart-to-new-version',
   valorAnalyze: 'idle-viewer:valor-analyze',
   valorStop: 'idle-viewer:valor-stop',
+  valorTrade: 'idle-viewer:valor-trade',
+  valorTradeStop: 'idle-viewer:valor-trade-stop',
   valorCopy: 'idle-viewer:valor-copy',
   valorApply: 'idle-viewer:valor-apply',
   valorStage: 'idle-viewer:valor-stage',
@@ -84,6 +89,7 @@ const IPC_CHANNELS: typeof SharedIpcChannels = {
   valorEverything: 'idle-viewer:valor-everything',
   valorStopJob: 'idle-viewer:valor-stop-job',
   setValorFarm: 'idle-viewer:set-valor-farm',
+  setValorAltDonor: 'idle-viewer:set-valor-alt-donor',
   valorFarmNow: 'idle-viewer:valor-farm-now',
   valorPets: 'idle-viewer:valor-pets',
   setValorMarket: 'idle-viewer:set-valor-market',
@@ -91,10 +97,13 @@ const IPC_CHANNELS: typeof SharedIpcChannels = {
   hideToTray: 'idle-viewer:hide-to-tray',
   setTheme: 'idle-viewer:set-theme',
   setPalette: 'idle-viewer:set-palette',
+  setLook: 'idle-viewer:set-look',
   setLanguage: 'idle-viewer:set-language',
   openPanelDevTools: 'idle-viewer:open-panel-devtools',
   focusPanelPopup: 'idle-viewer:focus-panel-popup',
   recoverPanel: 'idle-viewer:recover-panel',
+  panelPicture: 'idle-viewer:panel-picture',
+  showPanelLive: 'idle-viewer:show-panel-live',
   saveConfig: 'idle-viewer:save-config',
   addGame: 'idle-viewer:add-game',
   updateGame: 'idle-viewer:update-game',
@@ -288,6 +297,9 @@ const api: IdleViewerApi = {
   setReloadHeavy(enabled: boolean): Promise<ViewerStateSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.setReloadHeavy, enabled);
   },
+  setEcoLevel(level: 'off' | 'eco' | 'ultra'): Promise<ViewerStateSnapshot> {
+    return ipcRenderer.invoke(IPC_CHANNELS.setEcoLevel, level);
+  },
   setGoodNews(kind: string, enabled: boolean): Promise<ViewerStateSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.setGoodNews, kind, enabled);
   },
@@ -297,6 +309,12 @@ const api: IdleViewerApi = {
 
   valorAnalyze(profileIds: readonly ProfileId[], kind?: ValorAnalysisKind, allRarities?: boolean): Promise<ViewerStateSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.valorAnalyze, profileIds, kind, allRarities);
+  },
+  valorTrade(profileId: ProfileId, heroes: boolean, step: ValorTradeStep): Promise<ViewerStateSnapshot> {
+    return ipcRenderer.invoke(IPC_CHANNELS.valorTrade, profileId, heroes, step);
+  },
+  valorTradeStop(): Promise<ViewerStateSnapshot> {
+    return ipcRenderer.invoke(IPC_CHANNELS.valorTradeStop);
   },
   valorStop(): Promise<ViewerStateSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.valorStop);
@@ -319,14 +337,17 @@ const api: IdleViewerApi = {
   valorTransfer(profileId: ProfileId, pair: { fromHeroId: number; toHeroId: number; fromLabel: string }): Promise<ViewerStateSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.valorTransfer, profileId, pair);
   },
-  valorFuse(profileId: ProfileId, to: number, itemIds: number[], heroIds: number[]): Promise<ViewerStateSnapshot> {
-    return ipcRenderer.invoke(IPC_CHANNELS.valorFuse, profileId, to, itemIds, heroIds);
+  valorFuse(profileId: ProfileId, to: number, itemIds: number[], heroIds: number[], petIds: string[]): Promise<ViewerStateSnapshot> {
+    return ipcRenderer.invoke(IPC_CHANNELS.valorFuse, profileId, to, itemIds, heroIds, petIds);
   },
   valorEverything(profileId: ProfileId, targets: ValorRefineTarget[], limit: { fragments: number; gold: number }): Promise<ViewerStateSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.valorEverything, profileId, targets, limit);
   },
   valorStopJob(profileId: ProfileId): Promise<ViewerStateSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.valorStopJob, profileId);
+  },
+  setValorAltDonor(profileId: ProfileId, gives: boolean): Promise<ViewerStateSnapshot> {
+    return ipcRenderer.invoke(IPC_CHANNELS.setValorAltDonor, profileId, gives);
   },
   setValorFarm(profileId: ProfileId, enabled: boolean): Promise<ViewerStateSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.setValorFarm, profileId, enabled);
@@ -351,6 +372,9 @@ const api: IdleViewerApi = {
   setPalette(palette: AppPalette): Promise<ViewerStateSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.setPalette, palette);
   },
+  setLook(look: AppLook): Promise<ViewerStateSnapshot> {
+    return ipcRenderer.invoke(IPC_CHANNELS.setLook, look);
+  },
   setTheme(theme: AppTheme): Promise<ViewerStateSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.setTheme, theme);
   },
@@ -369,6 +393,14 @@ const api: IdleViewerApi = {
 
   recoverPanel(gameId: string, profileId: ProfileId): Promise<void> {
     return ipcRenderer.invoke(IPC_CHANNELS.recoverPanel, gameId, profileId);
+  },
+
+  panelPicture(gameId: string, profileId: ProfileId): Promise<string | null> {
+    return ipcRenderer.invoke(IPC_CHANNELS.panelPicture, gameId, profileId);
+  },
+
+  showPanelLive(gameId: string, profileId: ProfileId): Promise<void> {
+    return ipcRenderer.invoke(IPC_CHANNELS.showPanelLive, gameId, profileId);
   },
 
   saveConfig(config: AppConfig): Promise<ViewerStateSnapshot> {

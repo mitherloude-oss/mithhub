@@ -88,7 +88,6 @@ export function configureCleanSession(targetSession: Session): Session {
     const allowedPermissions = new Set([
       'storage-access',
       'clipboard-sanitized-write',
-      'clipboard-read',
       'fullscreen',
     ]);
     targetSession.setPermissionRequestHandler((_contents, permission, callback) => {

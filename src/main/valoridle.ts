@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { clipboard, type WebContents } from 'electron';
+import { app, clipboard, powerMonitor, type WebContents } from 'electron';
+import { readDataFile, writeDataFile } from '../config/safe-file';
 import { gameSaveRule, readSaveFromStorage } from '../shared/game-saves';
 import { L } from '../shared/messages';
 import { VALOR_GAME_ID } from '../shared/summary';
@@ -9,7 +10,8 @@ import { readValorPage, type ValorPageState } from '../shared/valoridle-jobs';
 import { createExclusive, type RunExclusive } from './valor-actions';
 import { goToListing, readMarketOf, type ValorMarketDeps } from './valor-market';
 import { applyValorSetup, assertValorReady, changedSinceAnalysis, freshValorSave, goToValorStage } from './valor-apply';
-import { loadValorGame, startValorLab, type ValorLabJob } from './valor-lab';
+import { analyzeWholeAccount } from './valor-full';
+import { leanValorGame, personAnalysisCores, startValorLab, type ValorLabJob } from './valor-lab';
 import {
   emptyValorAnalysis,
   parseValorAnalysis,
@@ -17,20 +19,41 @@ import {
   simulatedBoss,
   summarizeValorSave,
   type ValorAnalysisKind,
-  type ValorAnalysisState, type ValorPetGoal,
+  VALOR_PET_GOALS, type ValorAnalysisState, type ValorPetGoal,
   type ValorIdleSnapshot,
   type ValorIdleSummary,
+  type ValorStagesResult,
+  type ValorTiming,
 } from '../shared/valoridle';
+import { altChanged, altGives, altReserved, parseKeptAlts, type ValorAltReport, type ValorAltSource } from '../shared/valor-alt';
+import { orgGone, parseKeptOrg, type ValorOrgReports, type ValorOrgSource } from '../shared/valor-org';
+import { analyzeAlt, joinMemories } from './valor-alt';
+import { analyzeOrg } from './valor-org';
+import { readValorTrade, type ValorTradePage, type ValorTradeRun } from '../shared/valor-trade';
+import type { TradeButton } from './valor-trade';
 import { usualPrice, valorWorth } from '../shared/valor-worth';
 import { readValorMarket, useValorData, valorContext, valorDataBuild, valorSlotName, type ValorCopyReport, type ValorMarketRow } from '../shared/valoridle-export';
 import { parseValorSave, valorKeepIds } from '../shared/valoridle-actions';
+import { samePower } from '../shared/valoridle-farm';
 import { filterValorSetup, parseValorSetup, pressValorAction, setupOfSave, valorActions, type ValorAction, type ValorPart, type ValorSetup } from '../shared/valoridle-swaps';
 
 const POLL_INTERVAL_MS = 60_000;
+/** Night mode: the summary is only for the morning, and the 15-minute alert comes a few minutes later. */
+const NIGHT_POLL_MS = 5 * 60_000;
 const FIRST_READ_MS = 8_000;
 const READ_TIMEOUT_MS = 5_000;
 /** A PC with few cores takes several times longer than a fast one. */
 const ANALYSIS_TIMEOUT_MS = 25 * 60_000;
+/** The farm's simulation runs on fewer workers, so it takes longer; a stuck one must not hold the line for long. */
+const STAGES_TIMEOUT_MS = 15 * 60_000;
+/** Workers of the farm's simulation: a third of the memory of eight, and no burst over the games and lives. */
+const FARM_WORKERS = 2;
+const NIGHT_FARM_WORKERS = 1;
+/** The game saves every 30 s: this long without a new save, a page that answers may be asleep. */
+const STALL_MS = 3 * 60_000;
+/** Safe to reload: what was played since this save is at most this. */
+const RELOAD_SAVED_MS = 20_000;
+const PERSON_MS = 2 * 60_000;
 const DATA_TIMEOUT_MS = 60_000;
 const ISOLATED_WORLD_ID = 1003;
 // A new account's save is small: the content is what is checked.
@@ -49,8 +72,67 @@ interface PageRead {
   market: ValorMarketRow[];
   /** Diamonds shown by the game: they are kept in the server, not in the save. */
   dia: number | null;
-  /** Number on the Market tab. */
-  collect: number;
+  /** Number on the Market tab; null when it was not read (asleep, the drawing is old). */
+  collect: number | null;
+}
+
+/** What one reading of the page needs: the save alone is in the storage, the rest is on the screen. */
+interface ReadWants {
+  /** Screen numbers too; without `wake` they are left out of a hidden page. */
+  screen?: boolean;
+  wake?: boolean;
+  market?: boolean;
+  build?: boolean;
+}
+
+/** The last stage simulation of an account, kept on disk so a restart does not fight it again. */
+interface KeptStages {
+  build: string;
+  at: number;
+  stages: ValorStagesResult;
+  timing: ValorTiming | null;
+}
+
+export interface ValorIdleOptions {
+  /** File of the kept stage simulations; null keeps none. By default in the hub's data folder. */
+  stagesFile?: string | null;
+  /** A hidden page may sleep: woken before its screen is read or pressed. Reading the save needs none. */
+  wake?: (profileId: string) => Promise<void>;
+  /** The accounts in the order of the profiles, the most protected first; `off` ones give nothing. */
+  accounts?: () => ReadonlyArray<{ id: string; label: string; off: boolean }>;
+  /** The page answers, but the game has not saved for minutes. */
+  stalled?: (profileId: string) => void;
+}
+
+/** A file in the hub's data folder; null outside the app (tests). */
+export function dataFile(name: string): string | null {
+  try {
+    return path.join(app.getPath('userData'), name);
+  } catch {
+    return null;
+  }
+}
+
+function savedAtOf(save: string | null): number | null {
+  try {
+    const at = (JSON.parse(save ?? '') as { savedAt?: unknown }).savedAt;
+    return typeof at === 'number' && Number.isFinite(at) && at > 0 ? at : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A kept simulation as read from the disk: anything else is dropped. */
+export function parseKeptStages(raw: unknown): Map<string, KeptStages> {
+  const kept = new Map<string, KeptStages>();
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return kept;
+  for (const [id, value] of Object.entries(raw as Record<string, unknown>)) {
+    const one = value as Partial<KeptStages> | null;
+    const stages = one?.stages as Partial<ValorStagesResult> | undefined;
+    if (!one || typeof one.build !== 'string' || !one.build || typeof one.at !== 'number' || !stages || typeof stages.power !== 'number' || !Array.isArray(stages.best) || !stages.now) continue;
+    kept.set(id, { build: one.build, at: one.at, stages: stages as ValorStagesResult, timing: one.timing && typeof one.timing.queuedAt === 'number' ? one.timing : null });
+  }
+  return kept;
 }
 
 interface MarketReading {
@@ -66,9 +148,19 @@ interface WaitingJob {
   kind: ValorAnalysisKind;
   allRarities: boolean;
   market: MarketReading | null;
+  /** Asked by the farm, with this many workers; null: asked by the person, with all the PC allows. */
+  workers: number | null;
 }
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+/** Seconds since the person last touched the PC; 0 (in use) where it cannot be read. */
+function idleSeconds(): number {
+  try {
+    return powerMonitor.getSystemIdleTime();
+  } catch {
+    return 0;
+  }
+}
 
 function stamp(now: Date): string {
   const pad = (n: number): string => String(n).padStart(2, '0');
@@ -86,18 +178,45 @@ function nickOf(save: string): string {
   return typeof nick === 'string' ? nick : '';
 }
 
-/** Looks at the ValorIdle panels already open in the hub and runs the local analysis tool on request. */
-/** The stages take about 5 seconds; a slow computer or a first download takes more. */
-const STAGES_WAIT_MS = 60_000;
+/** Every account organized in one go, with or without heroes. */
+const isOrg = (kind: ValorAnalysisKind): boolean => kind === 'org' || kind === 'orgItems';
 
+/** Looks at the ValorIdle panels already open in the hub and runs the local analysis tool on request. */
 export class ValorIdleManager {
   private readonly panels = new Map<string, WebContents>();
   private readonly summaries = new Map<string, ValorIdleSummary>();
   private readonly timers = new Set<NodeJS.Timeout>();
-  private readonly interval: NodeJS.Timeout;
+  private interval: NodeJS.Timeout;
+  private night = false;
+  /** SITE_BUILD of each page, read once per load. */
+  private readonly builds = new WeakMap<WebContents, string>();
+  /** Last save time of each account and when the hub saw it change. */
+  private readonly saving = new Map<string, { savedAt: number; seen: number }>();
+  private readonly stagesFile: string | null;
+  /** The fights of each account's last analysis: the next one does not fight them again. Null in tests. */
+  private readonly memoryDir: string | null;
+  /** On disk, by account. */
+  private readonly keptStages: Map<string, KeptStages>;
+  /** The last ALT analysis of each account, kept because the ones below must not take what it asked for. */
+  private readonly altsFile: string | null;
+  /** The last general analysis: long to make, and the trades of it may take days. */
+  private readonly orgFile: string | null;
+  /** Kept ones not shown yet: each waits for its page to tell the build. */
+  private readonly restored: Map<string, KeptStages>;
+  /** Build of the code each account's last analysis fought with. */
+  private readonly labBuilds = new Map<string, string>();
   private readonly analyses = new Map<string, ValorAnalysisState>();
   private readonly waiting: WaitingJob[] = [];
   private simulating = false;
+  /**
+   * Accounts whose stages the farm simulates behind the scenes. They stay 'idle' on screen, so the
+   * person can still analyse, put pets on or apply while the farm waits for its numbers.
+   */
+  private readonly farmJobs = new Set<string>();
+  /** The farm's job that runs now; a request of the person stops it and it comes back later. */
+  private farmRunning: string | null = null;
+  /** The farm's job just stopped for the person: no error, and it goes back in line. */
+  private preempted: string | null = null;
   private stopLab: (() => void) | null = null;
   private stoppedByUser = false;
   private disposed = false;
@@ -144,17 +263,44 @@ export class ValorIdleManager {
     private readonly savesDir: string | null,
     private readonly onStateChange: () => void,
     private readonly marketFilters: () => ValorMarketFilters = defaultValorMarket,
+    private readonly options: ValorIdleOptions = {},
   ) {
+    this.stagesFile = options.stagesFile === undefined ? dataFile('valoridle-fases.json') : options.stagesFile;
+    this.memoryDir = options.stagesFile === null ? null : dataFile('valoridle-memoria');
+    this.keptStages = parseKeptStages(this.stagesFile ? readDataFile(this.stagesFile) : undefined);
+    this.restored = new Map(this.keptStages);
+    this.altsFile = options.stagesFile === null ? null : dataFile('valoridle-alt.json');
+    for (const [id, alt] of parseKeptAlts(this.altsFile ? readDataFile(this.altsFile) : undefined)) this.analyses.set(id, { ...emptyValorAnalysis(), alt });
+    this.orgFile = options.stagesFile === null ? null : dataFile('valoridle-organizar.json');
+    const org = parseKeptOrg(this.orgFile ? readDataFile(this.orgFile) : undefined);
+    if (org) this.analyses.set(org.profileId, { ...this.stateOf(org.profileId), org: org.reports });
     this.interval = setInterval(() => void this.poll(), POLL_INTERVAL_MS);
   }
 
+  /** Night mode: the summary is read every 5 minutes, and the farm's simulation takes one worker. */
+  setNight(on: boolean): void {
+    if (this.night === on || this.disposed) return;
+    this.night = on;
+    clearInterval(this.interval);
+    this.interval = setInterval(() => void this.poll(), on ? NIGHT_POLL_MS : POLL_INTERVAL_MS);
+  }
+
+  /** How many times the person pressed stop: whoever started before it knows it has to end. */
+  private stops = 0;
+
+  /** Set by who puts the trades together. */
+  trading: ValorTradeRun | null = null;
+
   get snapshot(): ValorIdleSnapshot {
-    return { profiles: Object.fromEntries(this.summaries), analyses: Object.fromEntries(this.analyses), readingMarket: this.reading };
+    return { profiles: Object.fromEntries(this.summaries), analyses: Object.fromEntries(this.analyses), readingMarket: this.reading, trading: this.trading };
   }
 
   observe(profileId: string, contents: WebContents): void {
     if (this.disposed) return;
     this.panels.set(profileId, contents);
+    contents.on('did-start-navigation', (event) => {
+      if (event.isMainFrame && !event.isSameDocument) this.builds.delete(contents);
+    });
     contents.on('did-finish-load', () => {
       const timer = setTimeout(() => {
         this.timers.delete(timer);
@@ -165,21 +311,36 @@ export class ValorIdleManager {
     contents.once('destroyed', () => {
       if (this.panels.get(profileId) !== contents) return;
       this.panels.delete(profileId);
+      this.saving.delete(profileId);
       if (this.summaries.delete(profileId) && !this.disposed) this.onStateChange();
     });
   }
 
   /** Puts the accounts in line for the simulator, which takes one at a time. */
-  async analyze(profileIds: readonly string[], kind: ValorAnalysisKind = 'new', allRarities = false): Promise<void> {
+  analyze(profileIds: readonly string[], kind: ValorAnalysisKind = 'new', allRarities = false): Promise<void> {
+    return this.queue(profileIds, kind, allRarities, null);
+  }
+
+  private async queue(profileIds: readonly string[], kind: ValorAnalysisKind, allRarities: boolean, workers: number | null): Promise<void> {
     const free = profileIds.filter((id) => this.stateOf(id).status === 'idle' && !this.isApplying(id));
     if (free.length === 0) throw new Error(profileIds.some((id) => this.isApplying(id)) ? L`Espere as trocas terminarem.` : L`A análise já está rodando.`);
+    if (workers !== null && kind === 'stages') {
+      // The farm's own simulation: in line behind everything, without making the account look busy.
+      for (const id of free) if (!this.farmJobs.has(id)) {
+        this.farmJobs.add(id);
+        this.waiting.push({ profileId: id, kind, allRarities, market: null, workers });
+      }
+      void this.simulateAll();
+      return;
+    }
     for (const id of free) {
-      this.change(id, { status: 'queued', startedAt: null, kind, error: null, timing: { ...this.stateOf(id).timing, [kind]: { queuedAt: Date.now(), startedAt: null, finishedAt: null } }, ...(kind === 'stages' ? { stages: null } : kind === 'worth' ? { worth: null } : { result: null, resultKind: null, market: null, pets: null, swaps: { ...IDLE_SWAPS } }) });
-      if (kind === 'stages' || kind === 'worth') continue;
+      this.change(id, { status: 'queued', startedAt: null, kind, error: null, timing: { ...this.stateOf(id).timing, [kind]: { queuedAt: Date.now(), startedAt: null, finishedAt: null } }, ...(kind === 'alt' || isOrg(kind) ? {} : kind === 'stages' ? { stages: null } : kind === 'worth' ? { worth: null } : { result: null, resultKind: null, market: null, pets: null, swaps: { ...IDLE_SWAPS } }) });
+      if (kind === 'stages' || kind === 'worth' || kind === 'alt' || isOrg(kind)) continue;
       this.wanted.delete(id);
       this.before.delete(id);
       this.analyzed.delete(id);
     }
+    const asked = this.stops;
     let market: MarketReading | null = null;
     if (kind === 'market' || kind === 'worth') {
       // The prices need everything that is for sale, not what the person is looking for.
@@ -188,9 +349,10 @@ export class ValorIdleManager {
       try {
         market = await turn;
       } catch (error) {
-        for (const id of free) this.change(id, { status: 'idle', error: messageOf(error), ...this.timed(id, kind, true) });
+        if (asked === this.stops) for (const id of free) this.change(id, { status: 'idle', error: messageOf(error), ...this.timed(id, kind, true) });
         return;
       }
+      if (asked !== this.stops) return;
     }
     if (kind === 'worth') {
       // No fights: it does not wait for the simulator.
@@ -203,20 +365,79 @@ export class ValorIdleManager {
       );
       return;
     }
-    for (const profileId of free) this.waiting.push({ profileId, kind, allRarities, market });
+    this.preemptFarm();
+    // Ahead of the farm's jobs, after the person's own ones already waiting.
+    const at = this.waiting.findIndex((job) => this.isFarmJob(job));
+    const jobs = free.map((profileId) => ({ profileId, kind, allRarities, market, workers }));
+    this.waiting.splice(at < 0 ? this.waiting.length : at, 0, ...jobs);
     void this.simulateAll();
   }
 
-  /** For the farm: the stages only, when nobody is using the simulator, and never waiting long. */
-  async simulateStages(profileId: string): Promise<void> {
-    if (this.simulating || this.stateOf(profileId).status !== 'idle' || this.isApplying(profileId)) return;
-    await this.analyze([profileId], 'stages');
-    for (let waited = 0; waited < STAGES_WAIT_MS && !this.disposed && this.stateOf(profileId).status !== 'idle'; waited += 500) await new Promise((resolve) => setTimeout(resolve, 500));
+  /**
+   * The person goes first: the farm's simulation that runs stops and goes back in line. Before its lab
+   * starts, simulate() stops it as soon as it does.
+   */
+  private preemptFarm(): void {
+    if (this.farmRunning === null) return;
+    this.preempted = this.farmRunning;
+    this.stopLab?.();
+  }
+
+  private isFarmJob(job: WaitingJob): boolean {
+    return job.kind === 'stages' && job.workers !== null && this.farmJobs.has(job.profileId);
+  }
+
+  /**
+   * For the farm: the stages only, when nobody is using the simulator, on few workers. Resolves when it
+   * ends; false when it did not start.
+   */
+  async simulateStages(profileId: string, workers?: number): Promise<boolean> {
+    if (this.farmJobs.has(profileId) || this.stateOf(profileId).status !== 'idle' || this.isApplying(profileId)) return false;
+    await this.queue([profileId], 'stages', false, workers ?? (this.night ? NIGHT_FARM_WORKERS : FARM_WORKERS));
+    while (!this.disposed && this.farmJobs.has(profileId)) await new Promise((resolve) => setTimeout(resolve, 1_000));
+    return true;
+  }
+
+  /**
+   * For the memory guard: may this page be reloaded now without losing anything? Wakes it to look. Only
+   * right after the game saved, with no fight of its own, nobody asked for, nobody playing and nothing
+   * of the hub going on in it. `hubInputAt` is the hub's own record of the last touch: the page's one
+   * starts only at its first look after a load.
+   */
+  async reloadCheck(profileId: string, hubInputAt = 0): Promise<{ ok: boolean; why: string }> {
+    const no = (why: string): { ok: boolean; why: string } => ({ ok: false, why });
+    const busy = (): string =>
+      this.inUse.get(profileId) || this.moves.has(profileId) || this.reading?.profileId === profileId ? 'busy' : this.stateOf(profileId).status !== 'idle' || this.isApplying(profileId) || this.farmRunning === profileId ? 'analysis' : '';
+    if (busy()) return no(busy());
+    const page = await this.inspect(profileId);
+    if (!page) return no('closed');
+    if (page.needs) return no(page.needs);
+    if (page.fight) return no('fight');
+    if (Date.now() - Math.max(page.inputAt, hubInputAt) < PERSON_MS) return no('person');
+    const savedAt = savedAtOf(await this.readSave(profileId));
+    if (savedAt === null || Math.abs(Date.now() - savedAt) >= RELOAD_SAVED_MS) return no('save');
+    // Something may have started while the page was looked at.
+    if (busy()) return no(busy());
+    return { ok: true, why: '' };
+  }
+
+  /** The farm's simulation of this account has not started: another one is in the simulator. */
+  farmInLine(profileId: string): boolean {
+    return this.farmJobs.has(profileId) && this.farmRunning !== profileId;
   }
 
   /** João's stop button: the line empties and the running analysis ends without an error. */
   stopAnalyses(): void {
-    for (const job of this.waiting.splice(0)) this.change(job.profileId, { status: 'idle' });
+    this.stops += 1;
+    // Still reading the Market, before the line: it does not get into it.
+    for (const [id, { status }] of this.analyses) if (status === 'queued') this.change(id, { status: 'idle' });
+    for (const job of this.waiting.splice(0)) {
+      if (this.isFarmJob(job)) this.farmJobs.delete(job.profileId);
+      else this.change(job.profileId, { status: 'idle' });
+    }
+    if (this.farmRunning !== null) this.farmJobs.delete(this.farmRunning);
+    // The farm's simulation that was giving way is not put back in line either.
+    this.preempted = null;
     this.stoppedByUser = this.stopLab !== null;
     this.stopLab?.();
   }
@@ -256,17 +477,79 @@ export class ValorIdleManager {
     if (this.simulating) return;
     this.simulating = true;
     for (let job = this.waiting.shift(); job && !this.disposed; job = this.waiting.shift()) {
-      this.change(job.profileId, { status: 'running', startedAt: Date.now(), ...this.timed(job.profileId, job.kind, false) });
+      const farm = this.isFarmJob(job);
+      if (farm && this.isApplying(job.profileId)) {
+        // Its account is changing its team: it reads the save once that ends.
+        this.waiting.push(job);
+        await new Promise((resolve) => setTimeout(resolve, 1_000));
+        continue;
+      }
+      if (farm) this.farmRunning = job.profileId;
+      // The farm's simulation leaves the account free on screen: only the person's own work shows as busy.
+      this.change(job.profileId, { ...(farm ? {} : { status: 'running' as const, startedAt: Date.now() }), ...this.timed(job.profileId, job.kind, false) });
       let changes: Partial<ValorAnalysisState>;
       try {
         changes = await this.simulate(job);
       } catch (error) {
-        changes = this.stoppedByUser ? {} : { error: messageOf(error) };
+        if (farm && this.preempted === job.profileId) {
+          // Stopped so the person could go first: back in line, after what the person asked for.
+          this.preempted = null;
+          this.stoppedByUser = false;
+          this.waiting.push(job);
+          continue;
+        }
+        if (farm) console.error('[valoridle] farm simulation stopped:', messageOf(error));
+        changes = this.stoppedByUser || farm ? {} : { error: messageOf(error) };
         this.stoppedByUser = false;
+      } finally {
+        if (farm && this.farmRunning === job.profileId) this.farmRunning = null;
       }
-      this.change(job.profileId, { status: 'idle', ...changes, ...this.timed(job.profileId, job.kind, true) });
+      if (farm) {
+        this.farmJobs.delete(job.profileId);
+        // It ended before the stop arrived: nothing to put back in line.
+        if (this.preempted === job.profileId) this.preempted = null;
+      }
+      this.change(job.profileId, { ...(farm ? {} : { status: 'idle' as const }), ...changes, ...this.timed(job.profileId, job.kind, true) });
+      if (job.kind === 'stages' && changes.stages) this.keepStages(job.profileId);
     }
     this.simulating = false;
+  }
+
+  /** The new simulation replaces the kept one; written only now, never at each look. */
+  private keepStages(profileId: string): void {
+    const { stages, timing } = this.stateOf(profileId);
+    const build = this.labBuilds.get(profileId);
+    this.restored.delete(profileId);
+    if (!stages || !build) return;
+    this.keptStages.set(profileId, { build, at: Date.now(), stages, timing: timing.stages ?? null });
+    this.writeKept();
+  }
+
+  private writeKept(): void {
+    if (!this.stagesFile) return;
+    try {
+      writeDataFile(this.stagesFile, JSON.stringify(Object.fromEntries(this.keptStages)));
+    } catch (error) {
+      console.error('[valoridle] stages not kept:', messageOf(error));
+    }
+  }
+
+  /** The page told its build: a kept simulation of the same build comes back, one of another is dropped. */
+  private confirmBuild(profileId: string, build: string): void {
+    const kept = this.restored.get(profileId);
+    if (!kept) return;
+    this.restored.delete(profileId);
+    if (kept.build !== build) {
+      this.keptStages.delete(profileId);
+      this.writeKept();
+      return;
+    }
+    const state = this.stateOf(profileId);
+    // A newer one was made meanwhile.
+    if (state.stages || state.status !== 'idle') return;
+    // Shown with the time it was made, not as a new analysis.
+    const timing = kept.timing ?? { queuedAt: kept.at, startedAt: kept.at, finishedAt: kept.at };
+    this.change(profileId, { stages: kept.stages, boss: state.boss ?? (kept.stages.wall && { stage: kept.stages.wall.stage, wins: kept.stages.wall.wins }), timing: { ...state.timing, stages: timing } });
   }
 
   /** An account with nothing going on: a long refine or a dungeon in one does not hold the Market of the others. */
@@ -340,7 +623,7 @@ export class ValorIdleManager {
     try {
       const kept = await fs.promises.readFile(file, 'utf8').catch(() => '');
       if (kept.includes(`"build":"${build}"`) && useValorData(kept)) return;
-      const game = await loadValorGame(this.labDir);
+      const game = await leanValorGame(this.labDir, build);
       if (game.build === valorDataBuild()) return;
       const text = await startValorLab(game, { entry: 'dados.js', args: [], files: { save } }, DATA_TIMEOUT_MS).result;
       if (useValorData(text)) await fs.promises.writeFile(file, text, 'utf8');
@@ -350,8 +633,10 @@ export class ValorIdleManager {
   }
 
   /** Reads the account and fights with it in the isolated simulator. */
-  private async simulate({ profileId, kind, allRarities, market }: WaitingJob): Promise<Partial<ValorAnalysisState>> {
-    const page = await this.read(profileId);
+  private async simulate({ profileId, kind, allRarities, market, workers }: WaitingJob): Promise<Partial<ValorAnalysisState>> {
+    const asked = this.stops;
+    // The diamonds on screen only count for the Market: the other analyses leave a sleeping page alone.
+    const page = await this.read(profileId, { screen: market !== null, wake: market !== null, build: true });
     const save = page?.save;
     const summary = save && save.length >= MIN_SAVE_CHARS ? summarizeValorSave(save) : null;
     if (!save || !summary) throw new Error(L`Não achei o save: abra o ValorIdle no hub e entre na conta.`);
@@ -363,29 +648,80 @@ export class ValorIdleManager {
     );
     if (kind === 'market' && offers.length === 0) throw new Error(L`Nenhum anúncio com esses filtros. Mude os filtros e tente de novo.`);
     if (kind === 'pets' && summary.pets === 0) throw new Error(L`Esta conta ainda não tem pets.`);
+    const others = kind === 'alt' ? await this.otherAccounts(profileId) : [];
+    const everyone = isOrg(kind) ? await this.everyAccount(profileId, save) : [];
     await this.keepSave(save);
     const options: Record<ValorAnalysisKind, string[]> = {
-      new: [],
-      all: ['--itens', 'todos', '--herois', 'todos'],
+      new: ['--itens', 'todos', '--herois', 'todos'],
+      heroes: ['--itens', 'nada', '--herois', 'todos', '--so', 'herois'],
+      items: ['--itens', 'todos', '--herois', 'nada', '--so', 'itens'],
       market: ['--mercado', 'market'],
       stages: [],
       pets: [],
       worth: [],
+      alt: [],
+      org: [],
+      orgItems: [],
     };
-    const job: ValorLabJob = {
-      entry: kind === 'stages' ? 'fases.js' : kind === 'pets' ? 'pets.js' : 'triagem.js',
-      args: ['save', ...options[kind], ...(allRarities && kind !== 'stages' && kind !== 'pets' ? ['--minr', '0'] : [])],
-      files: { save, market: JSON.stringify(offers) },
-    };
+    const byFarm = workers !== null && kind === 'stages';
     const startedAt = Date.now();
-    const game = await loadValorGame(this.labDir).catch(() => null);
+    // The code of the build this very page runs: while it is the one in memory, nothing is downloaded or parsed.
+    const game = await leanValorGame(this.labDir, page.build).catch(() => null);
     if (!game) throw new Error(L`Não consegui baixar o código do jogo para simular. Confira a internet e tente de novo.`);
     if (this.disposed) return {};
+    // Stopped while it was still reading the save or the game's code.
+    if (asked !== this.stops) return {};
+    this.labBuilds.set(profileId, game.build);
+    // A whole analysis opens several labs: stop has to hold between them too.
+    let stopped = false;
+    let stopOne: (() => void) | null = null;
+    this.stopLab = () => {
+      stopped = true;
+      stopOne?.();
+    };
+    const fight = async (entry: ValorLabJob['entry'], args: string[], files: Record<string, string>): Promise<string> => {
+      if (stopped || this.disposed) throw new Error('stopped');
+      const began = Date.now();
+      const cores = workers !== null ? 2 * workers : personAnalysisCores(idleSeconds(), this.night);
+      const lab = startValorLab(game, { entry, args: ['save', ...args], files, maxCores: cores }, workers !== null ? STAGES_TIMEOUT_MS : ANALYSIS_TIMEOUT_MS);
+      stopOne = lab.stop;
+      // Asked to give way while it was still reading the save or the game's code.
+      if (byFarm && this.preempted === profileId) lab.stop();
+      return lab.result.finally(() => {
+        stopOne = null;
+        console.log(`[valoridle] lab ${kind} ${entry} for ${workers !== null ? 'farm' : 'person'}: ${lab.cores} cores, ${Math.round((Date.now() - began) / 1000)} s, build ${game.build}`);
+      });
+    };
+    const low = allRarities ? ['--minr', '0'] : [];
+    const memory = this.fightMemory(profileId, game.build) ?? '';
     let text: string;
     try {
-      const lab = startValorLab(game, job, ANALYSIS_TIMEOUT_MS);
-      this.stopLab = lab.stop;
-      text = await lab.result;
+      if (kind === 'stages') {
+        // The farm reads no line of the frontier boss it keeps losing to: those fights are left out.
+        text = await fight('fases.js', byFarm ? ['--farm'] : [], { save });
+      } else if (kind === 'pets') {
+        text = await fight('pets.js', [], { save });
+      } else if (kind === 'new') {
+        const whole = await analyzeWholeAccount(save, fight, { args: [...options.new, ...low], memory, stopped: () => stopped || this.disposed });
+        text = whole.text;
+        this.keepFightMemory(profileId, game.build, whole.memory);
+      } else if (kind === 'alt') {
+        const { report, memory: fights } = await analyzeAlt(save, others, fight, { memory, stopped: () => stopped || this.disposed });
+        this.keepFightMemory(profileId, game.build, fights);
+        this.keepAlt(profileId, report);
+        return { alt: report, altChanged: [] };
+      } else if (isOrg(kind)) {
+        const report = await analyzeOrg(everyone, fight, { heroes: kind === 'org', memory, stopped: () => stopped || this.disposed });
+        const org: ValorOrgReports = { ...this.stateOf(profileId).org, [report.heroes ? 'heroes' : 'items']: report };
+        this.keepOrg(profileId, org);
+        return { org };
+      } else if (kind === 'items' || kind === 'heroes') {
+        // The same memory as the whole analysis: what one fought, the others do not fight again.
+        text = await fight('triagem.js', [...options[kind], ...low, '--memoria', 'memoria'], { save, memoria: memory });
+        this.keepFightMemory(profileId, game.build, joinMemories(memory, (JSON.parse(text) as { memoria?: unknown }).memoria));
+      } else {
+        text = await fight('triagem.js', [...options[kind], ...low], { save, market: JSON.stringify(offers) });
+      }
     } catch (error) {
       console.error('[valoridle] analysis stopped:', messageOf(error));
       throw new Error(L`A análise parou antes do fim.`);
@@ -395,7 +731,14 @@ export class ValorIdleManager {
     if (kind === 'stages') {
       const stages = parseValorStages(text);
       if (!stages) throw new Error(L`A análise parou antes do fim.`);
-      return { stages, boss: stages.wall && { stage: stages.wall.stage, wins: stages.wall.wins } };
+      // The team changed while the farm's run fought (an apply, pets): its numbers are of the old one.
+      const power = byFarm ? summarizeValorSave((await this.readSave(profileId)) ?? '')?.power : null;
+      if (power && !samePower(stages.power, power)) {
+        console.log(`[valoridle] farm stages dropped: power ${stages.power}, account now ${power}`);
+        return {};
+      }
+      // The farm's run may leave the frontier boss out: the chance on screen stays the one before.
+      return { stages, boss: stages.wall ? { stage: stages.wall.stage, wins: stages.wall.wins } : byFarm ? this.stateOf(profileId).boss : null };
     }
     if (kind === 'pets') {
       const pets = parseValorPets(text, save);
@@ -422,39 +765,166 @@ export class ValorIdleManager {
     return { result, resultKind: kind, market: seen, boss: simulatedBoss(result, summary.frontier) ?? this.stateOf(profileId).boss, swaps: { ...IDLE_SWAPS, total, left: total } };
   }
 
-  private async read(profileId: string, withMarket = false): Promise<PageRead | null> {
+  /** The other accounts open in the hub, read now from what the game saved, each with what its place lets it give. No page is touched. */
+  private async otherAccounts(main: string): Promise<ValorAltSource[]> {
+    const accounts = this.options.accounts?.() ?? [...this.panels.keys()].map((id) => ({ id, label: id, off: false }));
+    const order = accounts.map(({ id }) => id);
+    const above = order.slice(0, Math.max(0, order.indexOf(main)));
+    const found: ValorAltSource[] = [];
+    for (const { id, label, off } of accounts) {
+      if (id === main || off || !this.panels.has(id)) continue;
+      const save = (await this.read(id).catch(() => null))?.save;
+      if (!save || save.length < MIN_SAVE_CHARS || !summarizeValorSave(save)) continue;
+      const reserved = new Set(above.flatMap((one) => altReserved(this.stateOf(one).alt, id, Date.now())));
+      found.push({ profileId: id, label, save, gives: altGives(order, main, id), reserved });
+    }
+    if (found.length === 0) throw new Error(L`Abra no hub pelo menos mais uma conta do ValorIdle: é das outras contas que saem os heróis e itens.`);
+    return found;
+  }
+
+  /** Every account that takes part, in the order of the profiles, the main one first. No page is touched. */
+  private async everyAccount(main: string, mainSave: string): Promise<ValorOrgSource[]> {
+    const accounts = this.options.accounts?.() ?? [...this.panels.keys()].map((id) => ({ id, label: id, off: false }));
+    const found: ValorOrgSource[] = [{ profileId: main, label: accounts.find(({ id }) => id === main)?.label ?? main, save: mainSave }];
+    for (const { id, label, off } of accounts) {
+      if (id === main || off || !this.panels.has(id)) continue;
+      const save = (await this.read(id).catch(() => null))?.save;
+      if (save && save.length >= MIN_SAVE_CHARS && summarizeValorSave(save)) found.push({ profileId: id, label, save });
+    }
+    if (found.length < 2) throw new Error(L`Abra no hub pelo menos mais uma conta do ValorIdle: é das outras contas que saem os heróis e itens.`);
+    return found;
+  }
+
+  /** Trades of the general analysis that the person already made. */
+  private watchOrg(profileId: string, save: string): boolean {
+    let changed = false;
+    for (const [main, state] of this.analyses) {
+      const reports = [state.org.items, state.org.heroes].flatMap((report) => report ?? []);
+      if (reports.length === 0) continue;
+      const orgNow = [...state.orgGone.filter((key) => !key.startsWith(`${profileId} `)), ...new Set(reports.flatMap((report) => orgGone(report, profileId, save)))].sort();
+      if (orgNow.join() === state.orgGone.join()) continue;
+      this.analyses.set(main, { ...state, orgGone: orgNow });
+      changed = true;
+    }
+    return changed;
+  }
+
+  private keepOrg(profileId: string, reports: ValorOrgReports): void {
+    if (!this.orgFile) return;
+    try {
+      writeDataFile(this.orgFile, JSON.stringify({ profileId, reports }));
+    } catch (error) {
+      console.error('[valoridle] general analysis not kept:', messageOf(error));
+    }
+  }
+
+  /** An account that changed since an ALT analysis read it: the screen says the answer is old. */
+  private watchAlts(profileId: string, save: string): boolean {
+    let changed = false;
+    for (const [main, state] of this.analyses) {
+      if (!state.alt) continue;
+      const now = altChanged(state.alt, main, profileId, save);
+      if (now === state.altChanged.includes(profileId)) continue;
+      this.analyses.set(main, { ...state, altChanged: now ? [...state.altChanged, profileId] : state.altChanged.filter((id) => id !== profileId) });
+      changed = true;
+    }
+    return changed;
+  }
+
+  private keepAlt(profileId: string, report: ValorAltReport): void {
+    if (!this.altsFile) return;
+    const all = Object.fromEntries([...this.analyses].flatMap(([id, { alt }]) => (alt ? [[id, alt]] : [])));
+    try {
+      writeDataFile(this.altsFile, JSON.stringify({ ...all, [profileId]: report }));
+    } catch (error) {
+      console.error('[valoridle] alt not kept:', messageOf(error));
+    }
+  }
+
+  private memoryFile(profileId: string): string | null {
+    return this.memoryDir && path.join(this.memoryDir, `${profileId.replace(/[^\w-]/g, '_')}.json`);
+  }
+
+  /** The fights kept from this account's last analysis, for the same build of the game. */
+  private fightMemory(profileId: string, build: string): string | null {
+    const file = this.memoryFile(profileId);
+    try {
+      const kept = file ? (JSON.parse(fs.readFileSync(file, 'utf8')) as { build?: unknown; fights?: unknown }) : null;
+      return kept && kept.build === build && typeof kept.fights === 'string' ? kept.fights : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Keeps the fights of the last analysis on disk (a few MB a account). */
+  private keepFightMemory(profileId: string, build: string, fights: string | null): void {
+    const file = this.memoryFile(profileId);
+    if (!file || fights === null) return;
+    const temporary = `${file}.${process.pid}.tmp`;
+    void fs.promises
+      .mkdir(path.dirname(file), { recursive: true })
+      .then(() => fs.promises.writeFile(temporary, JSON.stringify({ build, fights }), 'utf8'))
+      .then(() => fs.promises.rename(temporary, file))
+      .catch((error: unknown) => console.error('[valoridle] fight memory not kept:', messageOf(error)));
+  }
+
+  /**
+   * One reading of the page. The save comes from the storage, which needs no drawing. The build is
+   * looked for once per load, in the small scripts only: the game's own are megabytes long.
+   */
+  private async read(profileId: string, wants: ReadWants = {}): Promise<PageRead | null> {
     const contents = this.panels.get(profileId);
     if (!contents || contents.isDestroyed() || contents.isCrashed() || contents.isLoadingMainFrame()) return null;
     const rule = gameSaveRule(VALOR_GAME_ID, contents.getURL());
     if (!rule) return null;
+    if (wants.wake) await this.options.wake?.(profileId).catch(() => undefined);
+    if (contents.isDestroyed()) return null;
+    const known = this.builds.get(contents) ?? null;
+    // A kept simulation waits for the build: the farm's first look already brings it.
+    const scan = !known && (wants.build === true || this.restored.has(profileId));
     const read: unknown = await Promise.race([
       contents.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD_ID, [
         {
-          code: `(() => ({
-            save: (${readSaveFromStorage.toString()})(localStorage, ${JSON.stringify(rule.keyPattern)}),
-            build: [...document.scripts].map((s) => /SITE_BUILD\\s*=\\s*"(\\w+)"/.exec(s.textContent)?.[1]).find(Boolean) ?? null,
-            collect: Number(document.querySelector('button.nv[data-tab="mercado"] .tb:not(.sn)')?.textContent) || 0,
-            dia: (document.querySelector('.topbar .cur.dia') ?? document.querySelector('.mk-wal .mk-cur.dia'))?.textContent ?? '',
-            market: ${withMarket ? `(${readValorMarket.toString()})(document)` : '[]'},
-          }))()`,
+          code: `(() => {
+            const screen = ${wants.screen === true} && (${wants.wake === true} || !document.hidden);
+            const build = () => {
+              for (const s of document.scripts) {
+                if ((s.firstChild?.length ?? 0) > 4096) continue;
+                const found = /SITE_BUILD\\s*=\\s*"(\\w+)"/.exec(s.textContent ?? '');
+                if (found) return found[1];
+              }
+              return null;
+            };
+            return {
+              save: (${readSaveFromStorage.toString()})(localStorage, ${JSON.stringify(rule.keyPattern)}),
+              build: ${scan} ? build() : null,
+              collect: screen ? Number(document.querySelector('button.nv[data-tab="mercado"] .tb:not(.sn)')?.textContent) || 0 : null,
+              dia: screen ? (document.querySelector('.topbar .cur.dia') ?? document.querySelector('.mk-wal .mk-cur.dia'))?.textContent ?? '' : null,
+              market: ${wants.market ? `(${readValorMarket.toString()})(document)` : '[]'},
+            };
+          })()`,
         },
       ]),
       new Promise((resolve) => setTimeout(resolve, READ_TIMEOUT_MS, null)),
     ]);
     if (!read || typeof read !== 'object') return null;
     const { save, build, market, dia, collect } = read as Record<string, unknown>;
+    const found = typeof build === 'string' && build ? build : null;
+    if (found && !contents.isDestroyed()) this.builds.set(contents, found);
+    const pageBuild = known ?? found;
+    if (pageBuild) this.confirmBuild(profileId, pageBuild);
     return {
       save: typeof save === 'string' ? save : null,
-      build: typeof build === 'string' ? build : null,
+      build: pageBuild,
       market: Array.isArray(market) ? (market as ValorMarketRow[]) : [],
       dia: typeof dia === 'string' ? shortNumber(dia) : null,
-      collect: typeof collect === 'number' ? collect : 0,
+      collect: typeof collect === 'number' ? collect : null,
     };
   }
 
   /** Puts the account, with the context another AI needs, in the clipboard. */
   async copyContext(profileId: string): Promise<ValorCopyReport> {
-    const page = await this.read(profileId, true);
+    const page = await this.read(profileId, { screen: true, wake: true, market: true, build: true });
     if (page?.save) await this.refreshNames(page.save, page.build);
     const context = page?.save ? valorContext(page.save, page.market, Date.now(), page.build) : null;
     if (!context) throw new Error(L`Não achei o save: abra o ValorIdle no hub e entre na conta.`);
@@ -516,6 +986,8 @@ export class ValorIdleManager {
         // One part after the other, or a second try, still goes back to the first start.
         if (!undo && now && !this.before.has(profileId)) this.before.set(profileId, now);
         total = all;
+        // The farm's simulation of this account would describe the old team: it starts over after this.
+        if (all > 0 && this.farmRunning === profileId) this.preemptFarm();
         // Another team fights from now on: the chance measured with the old one no longer holds.
         this.change(profileId, { boss: null });
         report('running', left);
@@ -549,16 +1021,39 @@ export class ValorIdleManager {
     }
   }
 
-  /** For the actions and the farm (valor-actions.ts, valoridle-farm.ts). */
+  /** For the actions and the farm (valor-actions.ts, valoridle-farm.ts): the save alone, without waking the page. */
   async readSave(profileId: string): Promise<string | null> {
     return (await this.read(profileId).catch(() => null))?.save ?? null;
   }
 
-  private async inPage<T>(profileId: string, code: string): Promise<T | null> {
+  /** The page of an account, awake; null while it is closed or loading. */
+  private async openPage(profileId: string): Promise<WebContents | null> {
+    const open = (contents: WebContents | undefined): contents is WebContents =>
+      !!contents && !contents.isDestroyed() && !contents.isCrashed() && !contents.isLoadingMainFrame() && !!gameSaveRule(VALOR_GAME_ID, contents.getURL());
+    if (!open(this.panels.get(profileId))) return null;
+    await this.options.wake?.(profileId).catch(() => undefined);
     const contents = this.panels.get(profileId);
-    if (!contents || contents.isDestroyed() || contents.isCrashed() || contents.isLoadingMainFrame() || !gameSaveRule(VALOR_GAME_ID, contents.getURL())) return null;
+    return open(contents) ? contents : null;
+  }
+
+  /** Reads or changes the screen of the game: a sleeping page is woken first, or the drawing would be old. */
+  private async inPage<T>(profileId: string, code: string): Promise<T | null> {
+    const contents = await this.openPage(profileId);
+    if (!contents) return null;
     const run = contents.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD_ID, [{ code }]) as Promise<T>;
     return Promise.race([run.catch(() => null), new Promise<null>((resolve) => setTimeout(resolve, READ_TIMEOUT_MS, null))]);
+  }
+
+  /** What the game shows of its friends and trades. */
+  tradePage(profileId: string): Promise<ValorTradePage | null> {
+    return this.inPage<ValorTradePage>(profileId, `(${readValorTrade.toString()})(document)`);
+  }
+
+  /** A button of the trade window. Unlike `press`, the window stays open: the person has to see it. */
+  async tapTrade(profileId: string, button: TradeButton): Promise<void> {
+    if (!(await this.openPage(profileId))) throw new Error(L`O jogo fechou no meio das trocas.`);
+    await this.inPage(profileId, `(${pressValorAction.toString()})(document, ${JSON.stringify(button)})`);
+    await new Promise((resolve) => setTimeout(resolve, PRESS_GAP_MS));
   }
 
   /** What is on the screen of the game: null while the account is closed or loading. */
@@ -576,9 +1071,18 @@ export class ValorIdleManager {
     return (this.wanted.get(profileId)?.party ?? []).filter(Boolean);
   }
 
+  /** Pets the last analyses chose, for any goal: combining leaves them alone. */
+  keepPets(profileId: string): string[] {
+    const { pets } = this.stateOf(profileId);
+    const chosen = pets ? VALOR_PET_GOALS.flatMap((goal) => pets[goal].rows.map((row) => row.key)) : [];
+    return [...new Set([...Object.values(this.wanted.get(profileId)?.heroes ?? {}).map((hero) => hero.pt ?? ''), ...chosen])].filter(Boolean);
+  }
+
   async press(profileId: string, action: ValorAction): Promise<void> {
     const contents = this.panels.get(profileId);
     if (!contents || contents.isDestroyed() || contents.isCrashed() || !gameSaveRule(VALOR_GAME_ID, contents.getURL())) throw new Error(L`O jogo fechou no meio das trocas.`);
+    await this.options.wake?.(profileId).catch(() => undefined);
+    if (contents.isDestroyed()) throw new Error(L`O jogo fechou no meio das trocas.`);
     // Each change opens a window in the game (the hero, or "pass the items?"): it is closed unanswered.
     // A switch opens none, and must leave alone the one the person may have open.
     const code = (action.chg ? [action] : [action, { act: 'closeModal' }]).map((step) => `(${pressValorAction.toString()})(document, ${JSON.stringify(step)});`).join('');
@@ -597,17 +1101,41 @@ export class ValorIdleManager {
     await new Promise((resolve) => setTimeout(resolve, PRESS_GAP_MS));
   }
 
+  /** The summary of each account; the screen hears only of what changed. Never wakes a page. */
   private async poll(): Promise<void> {
     if (this.disposed || this.panels.size === 0) return;
+    let changed = false;
     await Promise.allSettled(
       [...this.panels.keys()].map(async (profileId) => {
-        const page = await this.read(profileId);
+        const page = await this.read(profileId, { screen: true, build: true });
         if (!page || this.disposed || !this.panels.has(profileId)) return;
+        const was = this.summaries.get(profileId);
         const summary = page.save ? summarizeValorSave(page.save) : null;
-        if (summary) this.summaries.set(profileId, { ...summary, toCollect: page.collect });
+        // A sleeping page draws nothing new: the number read while awake stays.
+        const next = summary && { ...summary, toCollect: page.collect ?? was?.toCollect ?? 0 };
+        if (next) this.summaries.set(profileId, next);
         else this.summaries.delete(profileId);
+        if (JSON.stringify(next ?? null) !== JSON.stringify(was ?? null)) changed = true;
+        this.watchSaving(profileId, summary?.savedAt ?? null);
+        if (page.save && summary && this.watchAlts(profileId, page.save)) changed = true;
+        if (page.save && summary && this.watchOrg(profileId, page.save)) changed = true;
       }),
     );
-    if (!this.disposed) this.onStateChange();
+    if (changed && !this.disposed) this.onStateChange();
+  }
+
+  /** Safety net: a page that answers but stopped saving is told to whoever keeps pages awake. */
+  private watchSaving(profileId: string, savedAt: number | null): void {
+    const now = Date.now();
+    const last = this.saving.get(profileId);
+    if (savedAt === null) {
+      this.saving.delete(profileId);
+      return;
+    }
+    if (!last || last.savedAt !== savedAt) {
+      this.saving.set(profileId, { savedAt, seen: now });
+      return;
+    }
+    if (now - last.seen >= STALL_MS) this.options.stalled?.(profileId);
   }
 }

@@ -2,6 +2,8 @@
 // Triagem rápida de MUITOS itens e heróis novos: poucas lutas em todos, muitas só em quem sobra, e confirmação com lutas novas.
 // Opções: [--itens novos|todos|id,id] [--herois novos|todos|nada|id,id] [--mercado arquivo] [--saida arquivo]
 // Sem opções: todos os heróis fora do time (a etiqueta de novo some e um mais forte ficava esquecido), os itens novos e
+// --so herois|itens: só heróis e habilidades, ou só peças. --times arquivo: não procura; compara os times do arquivo com o de hoje e fica com
+// o melhor (com --sempre, fica com o primeiro e só faz o relatório).
 // as peças livres, dos dois só de Épico para cima (raridade menor, só se faltar Épico). --cheio dá todas as lutas a todos e --esforco N multiplica as montagens sorteadas (só para validar a triagem).
 const { Worker } = require('worker_threads');
 const os = require('os'), fs = require('fs'), path = require('path');
@@ -17,9 +19,15 @@ const RAR = ['Comum', 'Incomum', 'Raro', 'Épico', 'Lendário', 'Mítico', 'Supr
 //  Herói luta em TODAS as vagas. Até 19/12 entrava só na da própria função, e um time sem tanque nunca testava um: o Brax
 //     no lugar do Elyon levou o chefe 259 de 45% para 95%.
 const CORTES = !args.includes('--sem-cortes');
-// PC ocupado luta devagar: passado este tempo, a busca para de procurar mais e fica com o melhor que já confirmou.
-const LIMITE = +opt('minutos', 8) * 60000, haTempo = () => Date.now() - T0 < LIMITE;
-const seg = () => `${((Date.now() - T0) / 1000).toFixed(0)}s, ${lutas} lutas`;
+// --rapido: só o time escolhido e os placares. Sem peças paradas, duelos nem explicações: para medir quanto uma conta perde na ALT.
+const RAPIDO = args.includes('--rapido');
+const SO = opt('so', ''), TIMES = opt('times') ? JSON.parse(fs.readFileSync(opt('times'), 'utf8')) : null;
+// Orçamento em LUTAS, não em relógio: passado dele, a busca para de procurar mais e fica com o melhor que já confirmou.
+// Com relógio, a resposta mudava com o PC ocupado (a mesma régua deu a Couraça #7522 em 503 s e a #7381 em 831 s).
+// Conta as lutas pedidas, mesmo as que vêm do cache: assim o cache não muda a resposta.
+// O relógio fica só como trava, bem abaixo dos 25 min em que o hub desiste: PC lento (ou de 4 núcleos) ainda termina com resposta.
+const ORC = +opt('lutas', 25000), LIMITE = +opt('minutos', 14) * 60000, haTempo = () => lutas < ORC && Date.now() - T0 < LIMITE;
+const seg = () => `${((Date.now() - T0) / 1000).toFixed(0)}s, ${lutas} lutas${reais !== lutas ? ` (${reais} de verdade)` : ''}`;
 
 // Todos no mesmo nível (visão de longo prazo), num save temporário.
 const S = JSON.parse(fs.readFileSync(ORIG, 'utf8'));
@@ -40,9 +48,9 @@ const AG = g.ev('AGENTS.map(a=>({n:a.name,fn:a.role==="healer"||a.role==="buffer
 const nomeH = id => `${AG[H.get(id).a].n} ${RAR[H.get(id).r]} ${tag(H.get(id))}`;
 const nomeI = id => (I.get(id) ? `${EXIBE[I.get(id).nm] || I.get(id).nm} ${RAR[I.get(id).r]} ${tag(I.get(id))}` : '(vazio)');
 
-// No máximo metade do processador: os jogos abertos vêm primeiro.
-const NW = Math.max(1, Math.min(8, Math.floor(os.cpus().length / 2)));
-const livres = [], fila = [], pend = new Map(); let seq = 0, lutas = 0;
+// No máximo metade do processador: os jogos abertos vêm primeiro. --workers N fixa (a resposta não muda: o orçamento é em lutas).
+const NW = +opt('workers', 0) || Math.max(1, Math.min(8, Math.floor(os.cpus().length / 2)));
+const livres = [], fila = [], pend = new Map(); let seq = 0, lutas = 0, reais = 0;
 for (let i = 0; i < NW; i++) {
   const w = new Worker(path.join(__dirname, 'trab.js'), { workerData: { save: SAVE } });
   w.on('message', m => { const p = pend.get(m.id); pend.delete(m.id); livres.push(w); m.err ? p.no(new Error(m.err)) : p.ok(m.out); bombear(); });
@@ -50,17 +58,69 @@ for (let i = 0; i < NW; i++) {
   livres.push(w);
 }
 function bombear() { while (livres.length && fila.length) livres.pop().postMessage(fila.shift()); }
+// A luta é determinística: a mesma montagem, na mesma fase, com a mesma semente, dá sempre o mesmo resultado.
+// Cada uma luta uma vez só; as repetidas (parede, confirmações, quem vira o time atual) vêm daqui.
+// A chave é o texto da montagem na hora do pedido (o código pode mexer no objeto depois); cada pedido leva uma cópia.
+const CACHE = new Map(), copia = o => JSON.parse(JSON.stringify(o)), SEM_CACHE = args.includes('--sem-cache'); // --sem-cache: só para conferir
+// Resumo de 53 bits do texto da montagem (cyrb53): a chave fica curta para guardar em disco entre análises.
+function resumo(t) {
+  let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+  for (let i = 0; i < t.length; i++) { const c = t.charCodeAt(i); h1 = Math.imul(h1 ^ c, 2654435761); h2 = Math.imul(h2 ^ c, 1597334677); }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+}
+// O que esta análise usou (para a memória em disco) e as primeiras lutas de verdade, inteiras, que servem de sonda.
+const USADAS = new Set(), SONDA = [];
+function pedir(setup, stages, seeds) {
+  const t = JSON.stringify(setup), k = resumo(t), chaves = seeds.map((sd, i) => `${k}|${stages[i]}|${sd}`);
+  if (SEM_CACHE) CACHE.clear();
+  const falta = chaves.map((c, i) => (CACHE.has(c) ? -1 : i)).filter(i => i >= 0);
+  lutas += seeds.length;
+  if (MEMORIA) chaves.forEach(c => USADAS.add(c));
+  if (!falta.length) return Promise.all(chaves.map(c => CACHE.get(c).then(copia)));
+  reais += falta.length;
+  const vem = new Promise((ok, no) => { const id = ++seq; pend.set(id, { ok, no }); fila.push({ id, setup, stage: falta.map(i => stages[i]), seeds: falta.map(i => seeds[i]) }); });
+  // Guardado como promessa: outro pedido igual que chegue antes da resposta espera a mesma luta.
+  falta.forEach((i, j) => {
+    CACHE.set(chaves[i], vem.then(out => out[j]));
+    if (SONDA.length < 4) SONDA.push({ s: t, st: stages[i], sd: seeds[i], k: chaves[i] });
+  });
+  return Promise.all(chaves.map(c => CACHE.get(c).then(copia)));
+}
+// Memória da última análise desta conta (--memoria arquivo): as lutas já feitas não lutam de novo.
+// Só vale no mesmo nível; antes de usar, refaz as lutas-sonda e joga tudo fora se alguma der diferente
+// (algo do save fora da montagem mudou: VIP, evento, melhoria da conta).
+const MEMORIA = opt('memoria', '');
+async function lembrar() {
+  if (!MEMORIA || SEM_CACHE) return;
+  let m; try { m = JSON.parse(fs.readFileSync(MEMORIA, 'utf8')); } catch { return; }
+  if (!m || m.v !== 1 || m.niv !== NIV || !Array.isArray(m.sonda) || !m.sonda.length || !m.lutas) return console.log('Memória: de outro nível ou vazia, não usada');
+  const refeitas = await Promise.all(m.sonda.map(x => new Promise((ok, no) => { const id = ++seq; pend.set(id, { ok, no }); fila.push({ id, setup: JSON.parse(x.s), stage: [x.st], seeds: [x.sd] }); bombear(); }).then(out => out[0])));
+  if (refeitas.some((r, i) => JSON.stringify(enxuta(r, m.sonda[i].sd)) !== JSON.stringify(m.lutas[m.sonda[i].k]))) return console.log('Memória: a sonda deu diferente, não usada');
+  for (const [c, r] of Object.entries(m.lutas)) CACHE.set(c, Promise.resolve(r));
+  SONDA.push(...m.sonda.slice(0, 4));
+  console.log(`Memória: ${Object.keys(m.lutas).length} lutas da última análise`);
+}
+const enxuta = (r, sd) => ({ win: r.win, d: r.d, x: r.x, bf: r.bf, ...(r.her && (sd - 100) % 7919 === 0 ? { her: r.her } : {}) });
+async function memoriaTexto() {
+  const lutas = {};
+  // Só o que a análise lê de uma luta (vitória, duração, XP, vida do chefe); o placar por herói só nas lutas de
+  // chefe da base 77 (semente 100 + k·7919), as do "quem carrega o time". Com tudo, eram 16 MB por conta.
+  for (const c of USADAS) lutas[c] = enxuta(await CACHE.get(c), +c.split('|')[2]);
+  return JSON.stringify({ v: 1, niv: NIV, sonda: SONDA.filter(x => x.k in lutas).slice(0, 4), lutas });
+}
 // Uma montagem, uma luta em cada fase pedida.
 function umaDeCada(setup, stages, seed) {
-  lutas += stages.length;
-  return new Promise((ok, no) => { const id = ++seq; pend.set(id, { ok, no }); fila.push({ id, setup, stage: stages, seeds: stages.map((_, i) => seed + i) }); bombear(); });
+  const p = pedir(setup, stages, stages.map((_, i) => seed + i));
+  bombear();
+  return p;
 }
 function lutar(setup, stage, de, ate, base) {
   const ps = [];
   for (let i = de; i < ate; i += 8) {
     const seeds = []; for (let k = i; k < Math.min(ate, i + 8); k++) seeds.push(base + k * 7919);
-    lutas += seeds.length;
-    ps.push(new Promise((ok, no) => { const id = ++seq; pend.set(id, { ok, no }); fila.push({ id, setup, stage, seeds }); }));
+    ps.push(pedir(setup, seeds.map(() => stage), seeds));
   }
   bombear();
   return Promise.all(ps).then(x => x.flat());
@@ -75,7 +135,10 @@ function inicial() {
   return st;
 }
 function setup(st) {
-  const s = { party: st.party, heroes: {}, rf: st.rf };
+  // Só o refino do que está vestido: com o de todas as peças da conta, um item novo no inventário mudava o nome de todas as
+  // lutas e a memória da última análise não servia para nada (22/12). O refino de peça parada não entra em luta nenhuma.
+  const rf = {}; for (const p of st.party) for (const s of SLOTS) { const i = (st.heroes[p] || { eq: {} }).eq[s]; if (i && st.rf[i]) rf[i] = st.rf[i]; }
+  const s = { party: st.party, heroes: {}, rf };
   for (const id of st.saiu) s.heroes[id] = { eq: Object.fromEntries(SLOTS.map(x => [x, 0])) };
   return Object.assign(s, { heroes: Object.assign(s.heroes, st.heroes) });
 }
@@ -130,7 +193,7 @@ function opcoesHab(st) {
 // Herói pior em tudo que outro igual (raridade e os 6 atributos) nunca entra: sai sem gastar luta.
 // Com folga, sai também a cópia de raridade menor com atributos até 20 pontos melhores na média: a raridade pesa mais.
 function semDominados(ids, folga) {
-  const fora = new Map(), melhor = (x, y) => x.a === y.a && ((x.r >= y.r && x.b.every((v, k) => v >= y.b[k]) && (x.r > y.r || x.b.some((v, k) => v > y.b[k]) || x.id < y.id)) || (folga && !x.mk && x.r > y.r && med(x.b) >= med(y.b) - 20));
+  const fora = new Map(), melhor = (x, y) => x.a === y.a && ((x.r >= y.r && x.b.every((v, k) => v >= y.b[k]) && (x.r > y.r || x.b.some((v, k) => v > y.b[k]) || x.id < y.id)) || (folga && !x.anuncio && x.r > y.r && med(x.b) >= med(y.b) - 20));
   for (const id of ids) { const y = H.get(id), m = S.heroes.find(x => x.id !== id && melhor(x, y)); if (m) fora.set(id, m.id); }
   return { ids: ids.filter(i => !fora.has(i)), fora };
 }
@@ -141,6 +204,7 @@ function invertidas(v) {
   return v.map(c => { const z = clone(c.st); z.heroes[c.hid].ab.reverse(); const [i, j] = z.heroes[c.hid].ab;
     return novo(z, c.d.replace(/, com .*/, `, com ${AG[H.get(c.hid).a].ab[i]} + ${AG[H.get(c.hid).a].ab[j]}`), { hid: c.hid, dupla: c.dupla.replace(/\d+$/, '' + i + j) }); });
 }
+const podePassar = c => c.r.g + 3 * c.r.ep >= 0.012;
 // Com porHeroi, cada herói do time segue com as suas melhores opções: sem isso, as finalistas viram variações de um só.
 async function etapas(ref, ops, rot, E = EI, porHeroi = null) {
   let v = ops;
@@ -148,7 +212,12 @@ async function etapas(ref, ops, rot, E = EI, porHeroi = null) {
     await Promise.all([ref, ...v].map(c => ate(c, E[e], 0)));
     for (const c of v) { c.r = ganho(c, ref, 0); c.etapa = e; }
     v.sort((a, b) => b.r.g - a.r.g);
-    console.log(`  ${rot} etapa ${e + 1}: ${v.length} opções, melhor ${pct(v[0].r.g)} (${seg()})`);
+    console.log(`  ${rot} etapa ${e + 1}: ${v.length} opções, melhor ${pct(v[0].r.g)} ± ${pct(v[0].r.ep)} (${seg()})`);
+    // Nem a melhor tem chance (mesma regra de 3 margens da confirmação): a etapa mais cara não precisa lutar.
+    // Só com 3+ lutas de farm e 16+ de chefe: com 2 a 8 lutas a margem ainda não diz nada (nos heróis, a etapa [1,4,2]).
+    if (CORTES && E[e][0] >= 3 && E[e][1] >= 16 && e < E.length - 1 && !v.some(podePassar)) { console.log(`  ${rot}: nenhuma opção pode passar, para aqui`); break; }
+    // O mesmo corte, uma a uma: quem já não alcança o mínimo nem com 3 margens a favor não gasta a etapa cara (22/12).
+    if (CORTES && E[e][0] >= 3 && E[e][1] >= 16 && e < E.length - 1) { const n = v.length; v = v.filter(podePassar); if (v.length < n) console.log(`  ${rot}: ${n - v.length} sem chance saem antes da próxima etapa`); }
     if (porHeroi && porHeroi[e] && e < E.length - 1) { const n = new Map(); v = v.filter(c => { const k = c.hid ?? c.mexe[0], x = (n.get(k) || 0) + 1; n.set(k, x); return x <= porHeroi[e]; }); }
     else if (e < E.length - 1) v = v.slice(0, e < E.length - 2 ? Math.max(20, Math.ceil(v.length * 0.25)) : 8);
     if (CORTES && e === E.length - 3 && v[0].hid && !v[0].fix) { const x = invertidas(v); v = v.concat(x); }
@@ -156,7 +225,9 @@ async function etapas(ref, ops, rot, E = EI, porHeroi = null) {
   return v;
 }
 async function confirmar(ref, c, N = CONF) {
-  const b = 100000 + 1000003 * (++confirmar.n); // sementes nunca usadas na escolha
+  // Sementes novas a cada confirmação, nunca usadas na escolha. Presas ao time de referência (uma amostra só dele para
+  // todos os candidatos) parecia economia, mas uma amostra de sorte derrubava todos juntos: a régua perdeu a Couraça #7522 (21/12).
+  const b = 100000 + 1000003 * (++confirmar.n);
   // Metade das lutas primeiro: se já está claro (passa ou falha com 3 margens de erro de folga), para aí. Na dúvida, luta tudo.
   const meio = N.map(x => Math.ceil(x / 2));
   await Promise.all([ate(ref, meio, b), ate(c, meio, b)]);
@@ -177,6 +248,7 @@ function noSaldo(c, r) {
 }
 
 (async () => {
+  await lembrar();
   let atual = novo(inicial(), 'hoje');
   const s0 = setup(atual.st), mx = S.prog.max, base9 = x => Math.floor(x / 10) * 10 + 9;
   if (!FARM) { const fs9 = [110, 100, 90, 80, 70, 60].map(d => base9(mx - d - 1))  .filter(x => x > 0); if (!fs9.length) fs9.push(Math.max(0, mx - 1)); // conta nova: ainda não há 60 fases para trás
@@ -185,9 +257,22 @@ function noSaldo(c, r) {
   // toda troca parecia empate: metade das contas era analisada só pelo farm.
   // Vai até 120 fases acima e pede menos de 70% de vitória: perto de 100% não sobra espaço para a troca boa aparecer (Brax, 19/12).
   const pedido = PUSH;
+  // A 1ª chamada varre os 17 chefes; as seguintes partem do chefe anterior e andam de 10 em 10 (a vitória cai com a fase).
+  let kParede = null;
   const acharParede = async () => {
     if (!pedido) { const bs = Array.from({ length: 17 }, (_, i) => -40 + i * 10).map(d => base9(mx + d - 1)).filter(x => x > 0), s = setup(atual.st);
-      const r = await Promise.all(bs.map(f => lutar(s, f, 0, 16, 5))); let k = r.findIndex(v => med(v.map(x => x.win)) < .7); if (k < 0) k = bs.length - 1;
+      const r = [], vit = async i => { if (!r[i]) r[i] = await lutar(s, bs[i], 0, 16, 5); return med(r[i].map(x => x.win)); };
+      let k;
+      if (kParede === null || kParede >= bs.length) {
+        await Promise.all(bs.map((_, i) => vit(i)));
+        k = r.findIndex(v => med(v.map(x => x.win)) < .7); if (k < 0) k = bs.length - 1;
+      } else {
+        k = kParede;
+        while (k > 0 && (await vit(k - 1)) < .7) k--; // a revisão pode ter piorado o time
+        while (k < bs.length - 1 && (await vit(k)) >= .7) k++;
+        await vit(k); if (k > 0) await vit(k - 1);
+      }
+      kParede = k;
       if (k > 0 && med(r[k].map(x => 1 - (x.bf || 0))) < .1) k--; // nem arranha: o anterior ainda diz mais
       // Salto de "vence quase sempre" para "nunca vence" (MITH_2, 19/12): o anterior, abaixo de 95%, separa melhor; o 2º chefe (+10) segue medindo a vida.
       else if (k > 0 && med(r[k].map(x => x.win)) < .05 && med(r[k - 1].map(x => x.win)) < .95) k--;
@@ -205,7 +290,7 @@ function noSaldo(c, r) {
   // Regra do dono: só de Épico para cima. Falta Épico para os 5 (naquele espaço, ou personagens diferentes)? Vale o corte de antes:
   // Item: o corte é por espaço. Sai a peça abaixo da pior que o time usa ali, ou que tem 8 de raridade maior na frente
   // (5 heróis e 3 de folga). Nunca corta de Épico para cima: no começo da conta um Comum ainda pode ser o melhor.
-  const minI = Object.fromEntries(SLOTS.map(s => { const r = S.items.filter(i => i.s === s && !i.mk).map(i => i.r).sort((a, b) => b - a);
+  const minI = Object.fromEntries(SLOTS.map(s => { const r = S.items.filter(i => i.s === s && !i.anuncio).map(i => i.r).sort((a, b) => b - a);
     return [s, minr !== null ? +minr : (r[4] ?? 0) >= 3 ? 3 : Math.min(3, Math.max(r[7] ?? 0, Math.min(...noTime.map(p => { const i = I.get(H.get(p).eq[s]); return i ? i.r : 0; }))))]; }));
   const minH = minr !== null ? +minr : new Set(S.heroes.filter(h => h.r >= 3).map(h => h.a)).size >= 5 ? 3 : Math.max(0, Math.min(...noTime.map(p => H.get(p).r)) - 1);
   const piorUsada = Object.fromEntries(SLOTS.map(s => [s, Math.min(...noTime.map(p => { const i = I.get(H.get(p).eq[s]); return i ? i.r : 0; }))]));
@@ -222,15 +307,15 @@ function noSaldo(c, r) {
   const anota = (ops, chave) => { for (const c of ops) if (c.r) { const k = c[chave], o = visto.get(chave + k); if (!o || c.etapa > o.etapa || (c.etapa === o.etapa && c.r.g > o.r.g)) visto.set(chave + k, c); } };
 
   // Antes dos heróis e de novo depois deles: a dupla certa vale mais que muita peça, e muda conforme o time.
-  let ruins = null;
+  let ruins = null, habVisto = ''; // habVisto: o time em que as habilidades já foram testadas por último
   const acertarHab = async (rot, voltas) => {
-    if (MERCADO) return false; let mudou = false;
+    if (MERCADO || TIMES || SO === 'itens') return false; let mudou = false;
     for (let volta = 1; volta <= voltas; volta++) {
       // Dupla que já foi muito mal não luta de novo.
       const ops = opcoesHab(atual.st).filter(c => !ruins || !ruins.has(c.d)); if (!ops.length) break;
       const top = await etapas(atual, ops, `${rot} volta ${volta}`, volta === 1 ? [[1, 8, 4], [3, 20, 10], [6, 48, 20]] : [[2, 14, 14], [4, 32, 32], [8, 64, 64]], volta === 1 ? [5, 2] : [4, 2]);
       ruins = ruins || new Set(); for (const c of ops) if (c.etapa < 1 && c.r.g <= -0.1) ruins.add(c.d);
-      const boas = top.filter(c => c.r.g > 0.012); if (!boas.length) break;
+      habVisto = JSON.stringify(setup(atual.st)); const boas = top.filter(c => c.r.g > 0.012); if (!boas.length) break;
       const pac = clone(atual.st), usa = new Set(), ds = [];
       for (const c of boas) { if (usa.has(c.mexe[0])) continue; usa.add(c.mexe[0]); c.ap(pac); ds.push(c); }
       const tent = [...(ds.length > 1 ? [novo(pac, ds.map(c => c.d).join('\n    '), { pac: ds })] : []), ...boas.slice(0, 3)];
@@ -245,7 +330,7 @@ function noSaldo(c, r) {
   await acertarHab('habilidades', 2); await acharParede();
   let entrouHeroi = false; const poucoGanho = [], NIVEIS_BAIXO = 10, GANHO_BAIXO = 0.05;
   // Conta nova troca vários heróis de uma vez: repete enquanto um herói novo ainda ajudar.
-  for (let vez = 1, fila = herois; vez <= 3 && fila.length; vez++) {
+  for (let vez = 1, fila = TIMES ? [] : herois; vez <= 3 && fila.length; vez++) {
     const herois = fila; fila = [];
     // A cópia mais forte de cada personagem testa todas as duplas; as outras só as 3 melhores dela.
     const forca = h => h.r * 100 + med(h.b), porA = new Map();
@@ -292,20 +377,29 @@ function noSaldo(c, r) {
       r.ok = noSaldo(c, r); if (r.ok) { feitas.push({ d: c.d, r }); atual = novo(c.st, 'peças'); return true; } }
     return false;
   };
-  if (itens.size || !MERCADO) {
+  if (TIMES) {
+    const ops = TIMES.map((t, k) => { const st = inicial(); st.saiu = st.party.filter(p => !t.party.includes(p)); st.party = t.party.slice(); const de = st.heroes; st.heroes = {};
+      for (const p of st.party) { const h = H.get(p), x = t.heroes[p] || {}, v = de[p] || { ab: h.ab.slice(), eq: h.eq, pt: h.pt || '' };
+        st.heroes[p] = { ab: (x.ab || v.ab).slice(), eq: Object.fromEntries(SLOTS.map(s => [s, (x.eq || {})[s] ?? (v.eq[s] || 0)])) /* 0 é vaga vazia de propósito: a peça saiu da conta */, pt: x.pt ?? v.pt }; }
+      return novo(st, `time ${k + 1}`); });
+    let melhor = args.includes('--sempre') ? ops[0] : null;
+    if (!melhor) for (const c of ops) { c.r = await confirmar(atual, c); console.log(`  ${c.r.ok ? 'melhora' : 'não melhora'}: ${c.d} (${pct(c.r.g)} ± ${(c.r.ep * 100).toFixed(1)})`); if (c.r.ok && (!melhor || c.r.g > melhor.r.g)) melhor = c; }
+    if (melhor) { atual = novo(melhor.st, melhor.d); feitas.push({ d: melhor.d, r: melhor.r || {} }); }
+  } else if (SO !== 'herois' && (itens.size || !MERCADO)) {
     // Com outras peças a melhor dupla pode ser outra, e vice-versa: uma coisa puxa a outra até nenhuma melhorar.
     for (let volta = 1, ciclo = 1; ciclo <= 3 && (ciclo === 1 || haTempo()); ciclo++) {
       let entrou = false;
       for (let k = 0; k < 3 && (k === 0 || haTempo()); k++) { const ok = await distribuir(volta++, 400 * ESFORCO); if (ok) { entrou = true; await acharParede(); } else if (volta > 2) break; }
       if (!entrou && ciclo > 1) break;
       if (!haTempo()) break;
+      if (CORTES && habVisto === JSON.stringify(setup(atual.st))) break; // mesmo time de antes: as mesmas lutas dariam a mesma resposta
       ruins = null; if (!(await acertarHab(`habilidades com as peças novas ${ciclo}`, 2))) break;
       await acharParede();
     }
   }
   // Revisão: cada troca tem que se pagar no time final. O que não paga volta a ser como é hoje (poupa também o refino, e no Mercado a compra).
   const orig = inicial().heroes, minimo = MERCADO ? 0.01 : 0;
-  for (let k = 0; k < 2 && feitas.length && (k === 0 || haTempo()); k++) {
+  for (let k = 0; k < 2 && !TIMES && feitas.length && (k === 0 || haTempo()); k++) {
     const ops = [], desfaz = (d, ap) => ops.push(novo(ap(atual.st), d, { ap }));
     for (const p of atual.st.party) for (const s of SLOTS) { const o = (orig[p] || { eq: {} }).eq[s]; if (o && o !== atual.st.heroes[p].eq[s]) desfaz(`${AG[H.get(p).a].n} · ${SLOTN[s]}: fica ${nomeI(o)}`, z => comPeca(z, p, o)); }
     for (const p of atual.st.party) if (orig[p] && orig[p].ab.join() !== atual.st.heroes[p].ab.join()) desfaz(`${AG[H.get(p).a].n}: ficam as habilidades de hoje`, z => { z = clone(z); z.heroes[p].ab = orig[p].ab.slice(); return z; });
@@ -328,7 +422,7 @@ function noSaldo(c, r) {
     const perde = Object.keys(AT[sai] || {}).map(a => ({ a, n: AT[sai][a] - (AT[iid][a] || 0) })).filter(x => x.n >= .005 && NOMES[x.a]).map(x => ({ ...x, v: x.n * dist.peso(p, x.a) })).sort((x, y) => y.v - x.v)[0];
     return perde && perde.v > 0 ? `perde ${perde.n < 1 ? Math.round(perde.n * 100) + '%' : Math.round(perde.n)} de ${NOMES[perde.a].toLowerCase()}` : '';
   };
-  for (let vez = 1; vez <= 3 && dist && (vez === 1 || haTempo()); vez++) {
+  for (let vez = 1; vez <= 3 && dist && !RAPIDO && (vez === 1 || haTempo()); vez++) {
     paradas.length = 0;
     const emUso = new Set(atual.st.party.flatMap(p => Object.values(atual.st.heroes[p].eq))), livresJa = [...itens].filter(i => !emUso.has(i));
     const pior = s => Math.min(...atual.st.party.map(p => (I.get(atual.st.heroes[p].eq[s]) || { r: -1 }).r)), rara = i => I.get(i).r >= 4 || I.get(i).r > pior(I.get(i).s);
@@ -339,7 +433,10 @@ function noSaldo(c, r) {
     const ops = vai.map(u => novo(u.z, `${AG[H.get(u.p).a].n} · ${SLOTN[I.get(u.i).s]}: entra ${nomeI(u.i)}`, { iid: u.i, p: u.p, mexe: [u.i] }));
     await etapas(atual, ops, `peças paradas ${vez}`, [[4, 24, 12], [10, 72, 36]], [1]); anota(ops, 'iid');
     let entrou = false;
-    for (const c of ops.filter(c => c.etapa === 1).sort((a, b) => b.r.g - a.r.g)) {
+    // Uma linha por peça, a do melhor uso: a que já perdia feio na 1ª etapa é explicada com as lutas de lá.
+    const jaFoi = new Set();
+    for (const c of ops.filter(c => c.etapa === 1 || (c.r && !podePassar(c))).sort((a, b) => b.r.g - a.r.g)) {
+      if (jaFoi.has(c.iid)) continue; jaFoi.add(c.iid);
       if (!entrou && c.r.g > 0.012) { const r = await confirmar(atual, c); console.log(`  ${r.ok ? 'ENTRA' : 'não confirmou'}: ${c.d} (${pct(r.g)} ± ${(r.ep * 100).toFixed(1)}) (${seg()})`);
         r.ok = noSaldo(c, r); if (r.ok) { feitas.push({ d: c.d, r }); atual = novo(c.st, 'peça parada'); entrou = true; break; } c.r = r; }
       if (!rara(c.iid)) continue;
@@ -348,6 +445,14 @@ function noSaldo(c, r) {
       paradas.push(`${ref(c.iid)}: melhor uso em ${quem}, ${!sai ? 'não muda o resultado' : c.r.g < 0 && g100 >= 1 ? `rende ${g100}% a menos que ${ref(sai)}${por ? ` porque ${por}` : ''}` : `empata com ${ref(sai)} (diferença de ${g100}%, dentro da margem de erro)`}`);
     }
     if (!entrou) break;
+  }
+  // O conjunto todo precisa ganhar do time de hoje com folga: trocas de 1% que se somavam por sorte faziam cada análise pedir
+  // mudanças de novo (João, 22/12). Espaço vazio que ganhou peça sempre vale.
+  if (!MERCADO && !TIMES && feitas.length) {
+    const ref = novo(inicial(), 'hoje'), vazio = ref.st.party.some(p => SLOTS.some(s => !ref.st.heroes[p].eq[s] && (atual.st.heroes[p] || { eq: {} }).eq[s])), N = [20, 240, 96];
+    await Promise.all([ate(ref, N, 7000003), ate(atual, N, 7000003)]); const r = ganho(atual, ref, 7000003);
+    console.log(`  conjunto: ${pct(r.g)} ± ${(r.ep * 100).toFixed(1)}`);
+    if (!vazio && r.g <= Math.max(0.02, 2 * r.ep)) { console.log('  ganho pequeno demais: fica o time de hoje'); atual = ref; feitas.length = 0; }
   }
   const ini = novo(inicial(), 'hoje'); await Promise.all([ate(ini, CONF, 77), ate(atual, CONF, 77)]);
   // Quem carrega o time no chefe: parte do dano e da cura (com escudo) de cada herói do time sugerido. Só explica, não escolhe.
@@ -385,7 +490,7 @@ function noSaldo(c, r) {
   }
   // Cada herói que entrou contra quem saiu: quanto rende no mesmo nível e a partir de qual nível já ganha do de hoje.
   const duelos = [];
-  for (const [k, p] of atual.st.party.entries()) { const sai = S.party[k]; if (p === sai || !H.get(sai) || atual.st.party.includes(sai)) continue;
+  if (!RAPIDO) for (const [k, p] of atual.st.party.entries()) { const sai = S.party[k]; if (p === sai || !H.get(sai) || atual.st.party.includes(sai)) continue;
     const semEle = clone(atual.st); semEle.party[k] = sai; semEle.heroes[sai] = { ...clone(atual.st.heroes[p]), ab: orig[sai].ab.slice() }; delete semEle.heroes[p];
     semEle.saiu = (semEle.saiu || []).filter(x => x !== sai).concat(p);
     const M = [6, 48, 20], velho = novo(semEle, 'quem saiu'), igual = novo(atual.st, 'quem entrou'); await Promise.all([ate(velho, M, 88), ate(igual, M, 88)]);
@@ -401,7 +506,8 @@ function noSaldo(c, r) {
   }
   const somaDe = cur => compras.filter(x => x.cur === cur).reduce((t, x) => t + x.price, 0), fmt = n => n.toLocaleString('pt-BR');
   const saldo = MERCADO ? `Você tem ${fmt(+S.dia || 0)} diamantes e ${fmt(+S.gold || 0)} de ouro. As compras sugeridas somam ${fmt(somaDe('dia'))} diamantes e ${fmt(somaDe('gold'))} de ouro.` : '';
-  const texto = JSON.stringify({ saldo, caros, carrega, duelos, agora, refino, explica, paradas, cortes: { testados: herois.length, pecas: itens.size, itens: fraco.i.length, herois: fraco.h.length, copias: fora.size }, hoje: placar(ini), depois: placar(atual), passos, compras, fora: fora2, save: ORIG, nivel: NIV, farm: FARM, push: PUSH, push2: PUSH2, trocas: feitas.map(f => f.d), estado: atual.st, ranking: [...visto.values()].map(c => ({ id: c.iid || c.hid, d: c.d, ...c.r })) }, null, 1);
+  const mem = MEMORIA && !SEM_CACHE ? await memoriaTexto() : null;
+  const texto = JSON.stringify({ saldo, caros, carrega, duelos, agora, refino, explica, paradas, cortes: { testados: herois.length, pecas: itens.size, itens: fraco.i.length, herois: fraco.h.length, copias: fora.size }, hoje: placar(ini), depois: placar(atual), passos, compras, fora: fora2, save: ORIG, nivel: NIV, farm: FARM, push: PUSH, push2: PUSH2, trocas: feitas.map(f => f.d), estado: atual.st, ranking: [...visto.values()].map(c => ({ id: c.iid || c.hid, d: c.d, ...c.r })), ...(mem ? { memoria: mem } : {}) }, null, 1);
   fs.writeFileSync(opt('saida'), texto);
   console.log(`\n${lutas} lutas em ${seg()}`);
   process.exit(0);

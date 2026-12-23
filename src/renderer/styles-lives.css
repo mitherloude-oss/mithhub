@@ -88,43 +88,6 @@
   background-color: var(--ok);
 }
 
-details.lv-auto > summary {
-  cursor: pointer;
-}
-
-.lv-accounts {
-  display: flex;
-  flex-direction: column;
-}
-
-.lv-account {
-  display: grid;
-  grid-template-columns: minmax(180px, 1fr) 120px 320px 90px;
-  align-items: center;
-  gap: 8px 16px;
-  min-height: 44px;
-  padding: 6px 0;
-  border-top: 1px solid var(--border);
-}
-
-.lv-account:first-child {
-  border-top: 0;
-}
-
-.lv-account-bonus {
-  display: flex;
-  flex-direction: column;
-  grid-column: 1 / -1;
-  gap: 8px;
-  padding-bottom: 6px;
-}
-
-.lv-redeem {
-  display: grid;
-  grid-template-columns: 130px max-content minmax(160px, 1fr);
-  align-items: center;
-  gap: 4px 12px;
-}
 
 .lv-chip {
   padding: 4px 10px;
@@ -156,15 +119,95 @@ details.lv-auto > summary {
   min-width: 0;
 }
 
+/* Accounts, one at a time */
+.lv-accounts > .lv-account {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.lv-account-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 20px;
+}
+
+.lv-account-who {
+  margin-right: auto;
+}
+
+.lv-account-who strong {
+  font-size: 15px;
+}
+
+.lv-account-bonus {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.lv-redeem {
+  display: grid;
+  grid-template-columns: 130px max-content minmax(160px, 1fr);
+  align-items: center;
+  gap: 4px 12px;
+}
+
+.lv-tab-count {
+  margin-left: 6px;
+  opacity: 0.75;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Automatic, closed: its line says what is on */
+.lv-auto > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 14px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.lv-auto > summary::after {
+  margin-left: auto;
+  color: var(--text-muted);
+  content: '▾';
+}
+
+.lv-auto[open] > summary::after {
+  content: '▴';
+}
+
+.lv-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.lv-option {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 9px;
+  min-width: 0;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background-color: var(--surface-subtle);
+}
+
 .lv-add {
   display: flex;
   flex: 1 1 340px;
+  flex-wrap: wrap;
   gap: 8px;
   max-width: 520px;
 }
 
 .lv-add input {
-  flex: 1;
+  flex: 1 1 150px;
   min-width: 0;
 }
 
@@ -201,23 +244,6 @@ details.lv-auto > summary {
   cursor: default;
 }
 
-/* Automation */
-.lv-auto-grid,
-.lv-more-grid {
-  display: grid;
-  grid-template-columns: repeat(3, auto);
-  justify-content: space-between;
-  gap: 16px 32px;
-}
-
-.lv-field {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 8px;
-  min-width: 0;
-}
-
 .lv-switch {
   display: flex;
   align-items: center;
@@ -239,25 +265,6 @@ details.lv-auto > summary {
   color: var(--warn);
 }
 
-.lv-more summary {
-  width: fit-content;
-  color: var(--text-muted);
-  cursor: pointer;
-}
-
-.lv-more summary:hover {
-  color: var(--text);
-}
-
-.lv-more-grid {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  margin-top: 14px;
-}
-
-.lv-games-field {
-  grid-column: 1 / -1;
-}
-
 .lv-games {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
@@ -270,6 +277,50 @@ details.lv-auto > summary {
 }
 
 /* Channels */
+.lv-main {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.lv-list--cards .lv-who-line:last-child {
+  flex-wrap: wrap;
+  gap: 0 8px;
+}
+
+/* The open ones are what matters: a card each. */
+.lv-list--cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
+  gap: 12px;
+}
+
+.lv-list--cards > .lv-row {
+  grid-template-columns: 40px minmax(0, 1fr) auto;
+  gap: 10px 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background-color: var(--surface-subtle);
+}
+
+.lv-list--cards .lv-row-end {
+  grid-column: 1 / -1;
+}
+
+.lv-list--cards .lv-actions > .btn {
+  margin-right: auto;
+}
+
+.lv-list--cards .lv-numbers {
+  font-size: 15px;
+}
+
+.lv-list:not(.lv-list--cards) > .lv-row + .lv-row {
+  border-top: 1px solid var(--border);
+}
+
 .lv-cols {
   display: grid;
   grid-template-columns: minmax(0, 1fr) clamp(310px, 29cqi, 420px);
@@ -307,10 +358,6 @@ details.lv-auto > summary {
   align-items: center;
   gap: 12px;
   padding: 10px 0;
-}
-
-.lv-row + .lv-row {
-  border-top: 1px solid var(--border);
 }
 
 .lv-avatar {
@@ -574,11 +621,7 @@ details.lv-auto > summary {
 
 @container (max-width: 940px) {
   .lv-cols,
-  .lv-more-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .lv-auto-grid {
+  .lv-options {
     grid-template-columns: minmax(0, 1fr);
   }
 

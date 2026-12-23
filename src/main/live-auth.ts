@@ -80,10 +80,31 @@ export async function checkAllLiveAuth(
   return { twitch, kick };
 }
 
+/** Below this a page is too small to read. */
+const READABLE_ZOOM = 0.5;
+
+/**
+ * Chromium shares the zoom per session and host, so hidden Kick streams can leave kick.com tiny:
+ * a window a person reads goes back to its normal size once it loads.
+ */
+function keepReadable(contents: WebContents): void {
+  contents.on('did-finish-load', () => {
+    if (!contents.isDestroyed() && contents.getZoomFactor() < READABLE_ZOOM) contents.setZoomFactor(1);
+  });
+}
+
 export class LiveAuthManager {
   private readonly loginWindows = new Map<string, BrowserWindow>();
 
-  constructor(private readonly parent: BaseWindow) {}
+  /** onWindowsChange: a login window opened or closed. */
+  constructor(
+    private readonly parent: BaseWindow,
+    private readonly onWindowsChange?: () => void,
+  ) {}
+
+  hasLoginWindow(platform: LivePlatform): boolean {
+    return [...this.loginWindows].some(([key, win]) => key.endsWith(`|${platform}`) && !win.isDestroyed());
+  }
 
   async openLoginWindow(
     platform: LivePlatform,
@@ -122,6 +143,9 @@ export class LiveAuthManager {
         },
       });
       this.loginWindows.set(windowKey, win);
+      // Before it loads, so the streams of that session stop using the tiny zoom first.
+      this.onWindowsChange?.();
+      keepReadable(win.webContents);
       win.webContents.setUserAgent(cleanUa);
       restrictWebNavigation(win.webContents);
       attachGoogle400Recovery(win.webContents);
@@ -207,6 +231,7 @@ export class LiveAuthManager {
       });
       win.webContents.on('did-create-window', (child) => {
         childPopups.add(child);
+        keepReadable(child.webContents);
         child.webContents.setUserAgent(cleanUa);
         restrictWebNavigation(child.webContents);
         attachGoogle400Recovery(child.webContents);
@@ -227,9 +252,12 @@ export class LiveAuthManager {
         resolve(status);
       };
 
+      let checking = false;
       const checkAndAutoClose = async () => {
-        if (settled || win.isDestroyed()) return;
-        const status = await checkPlatformAuth(platform, partition);
+        if (settled || checking || win.isDestroyed()) return;
+        checking = true;
+        const status = await checkPlatformAuth(platform, partition).finally(() => (checking = false));
+        if (settled) return;
         if (status === 'authenticated') {
           onAuthenticated?.(platform);
           finish('authenticated');
@@ -251,7 +279,8 @@ export class LiveAuthManager {
         for (const child of childPopups) {
           if (!child.isDestroyed()) child.destroy();
         }
-        this.loginWindows.delete(windowKey);
+        if (this.loginWindows.get(windowKey) === win) this.loginWindows.delete(windowKey);
+        this.onWindowsChange?.();
         if (!settled) {
           void checkPlatformAuth(platform, partition).then((status) => {
             if (status === 'authenticated') onAuthenticated?.(platform);

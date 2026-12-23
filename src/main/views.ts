@@ -1,4 +1,4 @@
-import { app, BaseWindow, BrowserWindow, dialog, screen, WebContentsView, type Rectangle, type WebContents } from 'electron';
+import { app, BaseWindow, BrowserWindow, dialog, net, screen, WebContentsView, type Rectangle, type WebContents } from 'electron';
 import {
   GAME_NOTIFICATION_OBSERVER_SCRIPT,
   parseGameNotificationConsoleMessage,
@@ -27,16 +27,26 @@ import {
 import type { GameStepResult } from './pokeidle-autohunt';
 import { PopupManager, restrictWebNavigation } from './popups';
 import {
-  attachGoogle400Recovery,
   getProfileSession,
   isGoogleEmbeddedRejectionUrl,
 } from './sessions';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { VALOR_GAME_ID } from '../shared/summary';
 import { ValorLight } from './valor-light';
 import { startAddress } from '../shared/game-link';
 import { L } from '../shared/messages';
 import { fitZoomFor, savedZoomFor, withGameZoom, withoutZoom, withPanelZoom } from '../shared/zoom';
+import {
+  LOAD_AWAKE_MS,
+  PARKING_IDLE_MS,
+  pageLowPriority,
+  pageShouldSleep,
+  WAKE_HOLD_MS,
+  WAKE_SETTLE_MS,
+  wakeDeadline,
+} from '../shared/page-sleep';
+import { STILL_LOAD_MS, STILL_TICK_MS, stillPlan } from '../shared/panel-still';
 
 interface Panel {
   view: WebContentsView;
@@ -49,10 +59,37 @@ interface Panel {
   parking?: BaseWindow;
   /** Set while a resized panel waits to draw at its new size before it is shown. */
   reveal?: object;
+  /** Background throttling on: the hidden page does not draw and knows it is hidden. */
+  asleep: boolean;
+  /** Kept awake until this time by `wake` or a fresh load. */
+  awakeUntil: number;
+  sleepTimer?: NodeJS.Timeout;
+  offlineTimer?: NodeJS.Timeout;
+  offlineTries?: number;
+  /** The wait of a wake in progress, shared by concurrent calls. */
+  waking?: Promise<void>;
+  keepAwake: boolean;
+  /** Shown live at least until this time, never as a picture. */
+  liveUntil: number;
+  /** The picture in place of the page (see src/shared/panel-still.ts); `state.stillAt` says when it was taken. */
+  picture?: string;
+  /** `pid:low` last given to the OS, so a new process gets it again. */
+  priority?: string;
+  parkingTimer?: NodeJS.Timeout;
 }
 
 /** Longest wait for a resized page to draw before it is shown anyway. */
 const REVEAL_TIMEOUT_MS = 600;
+/** A picture of a page: the wait for it to draw, one tick of its numbers, the longest capture and the time the hub takes to show it. */
+const PICTURE_DRAW_MS = 1_500;
+const PICTURE_HUD_MS = 300;
+const PICTURE_LIMIT_MS = 3_000;
+const PICTURE_SHOW_MS = 250;
+const PICTURE_QUALITY = 82;
+const CRASH_RETRY_MS = 30 * 60_000;
+const OFFLINE_RETRY_MS = [15_000, 30_000, 60_000, 5 * 60_000];
+/** Chromium's connection errors go from -100 to -199, except the ones of the certificate, that a new try does not solve. */
+const isConnectionError = (code: number): boolean => code <= -100 && code > -200;
 
 /** Resolves once the page has drawn at the given size: two animation frames after it took that size. */
 async function drawnAt(contents: WebContents, width: number, height: number): Promise<void> {
@@ -123,6 +160,8 @@ export class PanelManager {
   private readonly accountWindows = new Map<string, BrowserWindow>();
   private readonly popups: PopupManager;
   private readonly valorLight: ValorLight;
+  private readonly stillTimer: NodeJS.Timeout;
+  private takingPicture = false;
   private focusedProfileId: string | null = null;
   private readonly shortcutPages = new Set<string>();
   private readonly inputAt = new Map<string, number>();
@@ -132,6 +171,7 @@ export class PanelManager {
   private panelRects: PanelRect[] = [];
   private layoutWidth = -1;
   private layoutHeight = -1;
+  private night = false;
 
   constructor(
     private readonly window: BaseWindow,
@@ -175,6 +215,7 @@ export class PanelManager {
             alone: displayed ? this.panelRects.length === 1 : null,
           })),
     );
+    this.stillTimer = setInterval(() => void this.syncStills(), STILL_TICK_MS);
     window.on('minimize', this.placePanels);
     window.on('restore', this.placePanels);
     window.on('hide', this.placePanels);
@@ -241,6 +282,13 @@ export class PanelManager {
       }
     }
     return list;
+  }
+
+  /** Open pages of a game, by account. */
+  pagesOf(gameId: string): Array<{ profileId: string; contents: WebContents }> {
+    return [...this.panels.values()]
+      .filter((panel) => panel.state.gameId === gameId && !panel.view.webContents.isDestroyed())
+      .map((panel) => ({ profileId: panel.state.profileId, contents: panel.view.webContents }));
   }
 
   getPanelProcessIds(): Array<{ key: string; gameId: string; profileId: string; pid: number }> {
@@ -330,10 +378,6 @@ export class PanelManager {
     this.layout();
   }
 
-  isPanelSuspended(gameId: string, profileId: string): boolean {
-    return this.suspendedPanels.has(this.key(gameId, profileId));
-  }
-
   /** With `open` false, only finds panels already loaded: opening one could take over a session elsewhere. */
   getControlView(gameId: string, profileId: string, open = true): WebContentsView | undefined {
     if (!this.config.games.some((game) => game.id === gameId && game.profileIds.includes(profileId))) {
@@ -347,13 +391,17 @@ export class PanelManager {
     const panel = [...this.panels.values()].find((entry) => entry.view === view);
     if (!panel) throw new Error(L`Painel indisponível`);
     const releaseParking = restorePlacement && !panel.parking;
+    clearTimeout(panel.parkingTimer);
+    panel.parkingTimer = undefined;
     panel.controlled = true;
+    this.dropPicture(panel);
     this.placePanel(panel);
     return () => {
       panel.controlled = false;
       const { gameId, profileId } = panel.state;
       if (!this.window.isDestroyed() && this.panels.get(this.key(gameId, profileId)) === panel) {
         this.placePanel(panel, releaseParking);
+        if (panel.parking) this.releaseParkingLater(panel);
       }
     };
   }
@@ -454,6 +502,7 @@ export class PanelManager {
         ? visibleRects.get(panel.state.profileId)
         : undefined;
       panel.displayed = rect !== undefined;
+      if (!rect) this.dropPicture(panel);
       if (rect) {
         const bounds = {
           ...(compact ? pokeIdleCompactSpan(rect, panel.state.zoomFactor) : { x: rect.x, width: rect.width }),
@@ -504,11 +553,167 @@ export class PanelManager {
   async pressGame(gameId: string, profileId: string, step: 'leave' | 'heal'): Promise<GameStepResult> {
     const contents = this.panels.get(this.key(gameId, profileId))?.view.webContents;
     if (!contents || contents.isDestroyed()) return 'blocked';
+    await this.wake(gameId, profileId);
+    if (contents.isDestroyed()) return 'blocked';
     const result: unknown = await Promise.race([
       contents.executeJavaScriptInIsolatedWorld(1001, [{ code: `(${GAME_STEP_JS})(${JSON.stringify(step)})` }]).catch(() => 'lost'),
       new Promise((resolve) => setTimeout(resolve, GAME_STEP_LIMIT_MS, 'lost')),
     ]);
     return result === 'pressed' || result === 'blocked' || result === 'human' || result === 'lost' ? result : 'unknown';
+  }
+
+  /**
+   * Wakes a sleeping hidden game page and resolves once it has had time to draw again; it stays awake
+   * until `holdMs` after the last call. A closed or crashed page resolves at once.
+   */
+  wake(gameId: string, profileId: string, holdMs = WAKE_HOLD_MS): Promise<void> {
+    const panel = this.panels.get(this.key(gameId, profileId));
+    if (!panel || panel.view.webContents.isDestroyed() || panel.state.isCrashed) return Promise.resolve();
+    panel.awakeUntil = wakeDeadline(panel.awakeUntil, Date.now(), holdMs);
+    this.scheduleSleep(panel);
+    if (!panel.asleep) return panel.waking ?? Promise.resolve();
+    this.setAsleep(panel, false);
+    const waking = new Promise<void>((resolve) => setTimeout(resolve, WAKE_SETTLE_MS)).then(() => {
+      if (panel.waking === waking) panel.waking = undefined;
+    });
+    panel.waking = waking;
+    return waking;
+  }
+
+  /** Safety net: with `on`, the page never sleeps. A reload or a new panel forgets it. */
+  keepAwake(gameId: string, profileId: string, on: boolean): void {
+    const panel = this.panels.get(this.key(gameId, profileId));
+    if (!panel || panel.keepAwake === on) return;
+    panel.keepAwake = on;
+    panel.liveUntil = Math.max(panel.liveUntil, Date.now() + STILL_LOAD_MS);
+    // Whatever the hub does in a page on the screen is seen live.
+    if (on && this.dropPicture(panel)) this.placePanel(panel);
+    this.syncSleep(panel);
+  }
+
+  /** Whether the account's page is on screen now. */
+  isDisplayed(gameId: string, profileId: string): boolean {
+    return this.panels.get(this.key(gameId, profileId))?.displayed === true;
+  }
+
+  /** The picture shown in place of the page, as a data URL. */
+  pictureOf(gameId: string, profileId: string): string | null {
+    return this.panels.get(this.key(gameId, profileId))?.picture ?? null;
+  }
+
+  /** The person clicked the picture: the page comes back and becomes the account in use. */
+  showLive(gameId: string, profileId: string): void {
+    const panel = this.panels.get(this.key(gameId, profileId));
+    if (!panel) return;
+    this.inputAt.set(this.key(gameId, profileId), Date.now());
+    if (!this.dropPicture(panel)) return;
+    this.placePanel(panel);
+    if (panel.displayed && !panel.view.webContents.isDestroyed()) panel.view.webContents.focus();
+    this.onStateChange();
+  }
+
+  /** Forgets the picture; the caller places the panel. False when there was none. */
+  private dropPicture(panel: Panel): boolean {
+    if (panel.state.stillAt === undefined) return false;
+    delete panel.state.stillAt;
+    panel.picture = undefined;
+    return true;
+  }
+
+  /** Covered by its picture: in its place on the screen, but the page itself is hidden and may sleep. */
+  private onScreen(panel: Panel): boolean {
+    return panel.displayed && panel.state.stillAt === undefined;
+  }
+
+  private async syncStills(): Promise<void> {
+    if (this.takingPicture || this.window.isDestroyed() || this.window.isMinimized() || !this.window.isVisible()) return;
+    const shown = [...this.panels].filter(([, panel]) => panel.displayed && panel.state.gameId === VALOR_GAME_ID);
+    const plan = stillPlan(
+      this.config.valorStill !== false,
+      shown.map(([id, panel]) => ({
+        id,
+        inputAt: this.inputAt.get(id) ?? 0,
+        liveUntil: panel.liveUntil,
+        busy:
+          panel.controlled || panel.keepAwake || panel.reveal !== undefined || panel.parking !== undefined || panel.state.isLoading ||
+          panel.state.isCrashed || panel.state.errorText !== null || panel.state.hasPopup || panel.view.webContents.isDestroyed(),
+        stillAt: panel.state.stillAt ?? null,
+      })),
+      Date.now(),
+    );
+    for (const id of plan.live) {
+      const panel = this.panels.get(id);
+      if (panel && this.dropPicture(panel)) this.placePanel(panel);
+    }
+    if (plan.live.length > 0) this.onStateChange();
+    if (plan.take === null) return;
+    this.takingPicture = true;
+    try {
+      await this.takePicture(plan.take);
+    } catch {
+      // A page going away, or one that did not draw: it stays as it is until the next look.
+    } finally {
+      this.takingPicture = false;
+    }
+  }
+
+  /** Shows the page, takes its picture, lets the screen draw it and only then hides the page behind it. */
+  private async takePicture(id: string): Promise<void> {
+    const panel = this.panels.get(id);
+    if (!panel) return;
+    const contents = panel.view.webContents;
+    const askedAt = Date.now();
+    const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+    const stillFits = (): boolean =>
+      !this.window.isDestroyed() && this.panels.get(id) === panel && !contents.isDestroyed() && panel.displayed && !panel.controlled &&
+      !panel.keepAwake && !panel.reveal && !panel.state.isLoading && this.config.valorStill !== false && (this.inputAt.get(id) ?? 0) < askedAt;
+    if (panel.state.stillAt !== undefined) {
+      // Awake and drawn while still behind its old picture, so nothing blinks.
+      this.setAsleep(panel, false);
+      panel.view.setVisible(true);
+      await Promise.race([drawnAt(contents, panel.bounds.width, panel.bounds.height).catch(() => undefined), pause(PICTURE_DRAW_MS)]);
+      await pause(PICTURE_HUD_MS);
+    }
+    const image = stillFits() ? await Promise.race([contents.capturePage(), pause(PICTURE_LIMIT_MS).then(() => null)]) : null;
+    if (!image || image.isEmpty() || !stillFits()) {
+      if (this.panels.get(id) === panel && !this.window.isDestroyed()) {
+        if (this.dropPicture(panel)) this.onStateChange();
+        this.placePanel(panel);
+      }
+      return;
+    }
+    panel.picture = `data:image/jpeg;base64,${image.toJPEG(PICTURE_QUALITY).toString('base64')}`;
+    panel.state.stillAt = Date.now();
+    this.onStateChange();
+    await pause(PICTURE_SHOW_MS);
+    if (stillFits()) this.placePanel(panel);
+    else if (this.panels.get(id) === panel && !this.window.isDestroyed()) {
+      if (this.dropPicture(panel)) this.onStateChange();
+      this.placePanel(panel);
+    }
+  }
+
+  /** For diagnostics: whether the page is sleeping now. */
+  isAsleep(gameId: string, profileId: string): boolean {
+    return this.panels.get(this.key(gameId, profileId))?.asleep === true;
+  }
+
+  /**
+   * Night mode: hidden game pages run below normal priority, panels parked for the control bridge go
+   * back to the window, and ValorIdle also reduces its motion. Off, everything goes back.
+   */
+  setNight(on: boolean): void {
+    if (this.night === on) return;
+    this.night = on;
+    for (const panel of this.panels.values()) {
+      if (on && panel.parking && !panel.controlled) {
+        clearTimeout(panel.parkingTimer);
+        panel.parkingTimer = undefined;
+        this.placePanel(panel, true);
+      }
+      this.applyPriority(panel);
+    }
+    this.valorLight.setNight(on);
   }
 
   /** Space kept free at the right of the games for the hub's side panel. */
@@ -545,6 +750,15 @@ export class PanelManager {
   /** When the player last clicked, scrolled or typed in the account's page; 0 when never. */
   lastInputAt(gameId: string, profileId: string): number {
     return this.inputAt.get(this.key(gameId, profileId)) ?? 0;
+  }
+
+  /** Someone is on the page: the control bridge drives it, or it is shown with the keyboard in the hub. */
+  isInUse(gameId: string, profileId: string): boolean {
+    const panel = this.panels.get(this.key(gameId, profileId));
+    if (!panel) return false;
+    if (panel.controlled) return true;
+    if (!this.onScreen(panel) || this.window.isDestroyed() || this.window.isMinimized() || !this.window.isFocused()) return false;
+    return !panel.view.webContents.isDestroyed() && panel.view.webContents.isFocused();
   }
 
   /** A page opened through the hunt shortcut goes back to the plain address on its next reload. */
@@ -834,6 +1048,7 @@ export class PanelManager {
 
   dispose(): void {
     this.valorLight.dispose();
+    clearInterval(this.stillTimer);
     this.window.off('minimize', this.placePanels);
     this.window.off('restore', this.placePanels);
     this.window.off('hide', this.placePanels);
@@ -902,18 +1117,24 @@ export class PanelManager {
         parking.setContentSize(width, height);
       }
       view.setBounds({ x: 0, y: 0, width, height });
+      // Awake before it is shown: a page that thinks it is hidden would not answer the bridge.
+      this.setAsleep(panel, false);
       view.setVisible(true);
+      this.applyPriority(panel);
       return;
     }
 
-    if (displayed && panel.reveal) {
+    // Awake before it is shown, or it would wait for frames that never come.
+    const live = this.onScreen(panel);
+    if (live) this.setAsleep(panel, false);
+    if (live && panel.reveal) {
       // A hidden page does not take a new size: shown for the resize itself, hidden again until it has drawn.
       view.setVisible(true);
       view.setBounds(bounds);
       view.setVisible(false);
     } else {
       view.setBounds(bounds);
-      view.setVisible(displayed);
+      view.setVisible(live);
     }
     if (parking) {
       parking.contentView.removeChildView(view);
@@ -922,7 +1143,97 @@ export class PanelManager {
       const next = ordered.slice(ordered.indexOf(panel) + 1).find((entry) => children.includes(entry.view));
       this.window.contentView.addChildView(view, next ? children.indexOf(next.view) : children.length);
       panel.parking = undefined;
+      clearTimeout(panel.parkingTimer);
+      panel.parkingTimer = undefined;
       parking.destroy();
+    }
+    this.syncSleep(panel);
+  }
+
+  /** A parked panel left without commands goes back to the window, where a hidden page can sleep. */
+  private releaseParkingLater(panel: Panel): void {
+    clearTimeout(panel.parkingTimer);
+    panel.parkingTimer = setTimeout(() => {
+      panel.parkingTimer = undefined;
+      if (this.window.isDestroyed() || panel.controlled || !panel.parking || ![...this.panels.values()].includes(panel)) return;
+      this.placePanel(panel, true);
+    }, PARKING_IDLE_MS);
+  }
+
+  private shouldSleep(panel: Panel): boolean {
+    return pageShouldSleep({
+      gameId: panel.state.gameId,
+      displayed: this.onScreen(panel),
+      controlled: panel.controlled,
+      parked: panel.parking !== undefined,
+      keepAwake: panel.keepAwake,
+      awakeUntil: panel.awakeUntil,
+      now: Date.now(),
+    });
+  }
+
+  /** Puts the page to sleep or wakes it as its place asks; only for a panel already placed. */
+  private syncSleep(panel: Panel): void {
+    const contents = panel.view.webContents;
+    if (contents.isDestroyed()) return;
+    if (!this.shouldSleep(panel)) {
+      this.setAsleep(panel, false);
+    } else if (!panel.asleep) {
+      try {
+        contents.setBackgroundThrottling(true);
+        panel.asleep = true;
+        // Already hidden, the page only hears it when hidden again: shown and hidden in the same task,
+        // so nothing is drawn in between.
+        panel.view.setVisible(true);
+        panel.view.setVisible(false);
+      } catch {
+        // A page going away: nothing to save.
+      }
+    }
+    this.applyPriority(panel);
+  }
+
+  private setAsleep(panel: Panel, asleep: boolean): void {
+    const contents = panel.view.webContents;
+    if (panel.asleep === asleep || contents.isDestroyed()) return;
+    try {
+      contents.setBackgroundThrottling(asleep);
+      panel.asleep = asleep;
+    } catch {
+      // A page going away.
+    }
+  }
+
+  /** When the wake runs out the page sleeps again, if it is still hidden. */
+  private scheduleSleep(panel: Panel): void {
+    clearTimeout(panel.sleepTimer);
+    const wait = panel.awakeUntil - Date.now();
+    if (wait <= 0) return;
+    panel.sleepTimer = setTimeout(() => {
+      panel.sleepTimer = undefined;
+      if (!this.window.isDestroyed() && [...this.panels.values()].includes(panel)) this.syncSleep(panel);
+    }, wait + 50);
+  }
+
+  /** Below normal only while night mode is on and the page is hidden; the PID changes with the process. */
+  private applyPriority(panel: Panel): void {
+    const contents = panel.view.webContents;
+    if (contents.isDestroyed() || contents.isCrashed()) return;
+    const low = pageLowPriority({ night: this.night, gameId: panel.state.gameId, displayed: this.onScreen(panel), controlled: panel.controlled });
+    let pid = 0;
+    try {
+      pid = contents.getOSProcessId();
+    } catch {
+      return;
+    }
+    if (!Number.isInteger(pid) || pid <= 0) return;
+    const mark = `${pid}:${low}`;
+    if (panel.priority === mark || (!low && panel.priority === undefined)) return;
+    panel.priority = mark;
+    try {
+      os.setPriority(pid, low ? os.constants.priority.PRIORITY_BELOW_NORMAL : os.constants.priority.PRIORITY_NORMAL);
+    } catch {
+      // Not allowed on this system: only the share of the CPU changes.
     }
   }
 
@@ -936,6 +1247,8 @@ export class PanelManager {
       if (!this.window.isDestroyed() && [...this.panels.values()].includes(panel)) this.placePanel(panel);
     };
     setTimeout(show, REVEAL_TIMEOUT_MS);
+    // A sleeping page draws no frames: woken first, so the wait is not the whole time limit.
+    this.setAsleep(panel, false);
     drawnAt(panel.view.webContents, width, height).then(show, show);
   }
 
@@ -971,6 +1284,10 @@ export class PanelManager {
       bounds: { x: 0, y: 0, width: 960, height: 540 },
       displayed: false,
       controlled: false,
+      asleep: false,
+      awakeUntil: Date.now() + LOAD_AWAKE_MS,
+      keepAwake: false,
+      liveUntil: Date.now() + STILL_LOAD_MS,
     };
     const update = (changes: Partial<PanelRuntimeState>): void => {
       if (this.panels.get(key) !== panel) return;
@@ -1012,11 +1329,15 @@ export class PanelManager {
     });
     webContents.on('did-stop-loading', () => update({ isLoading: false }));
     webContents.on('did-fail-load', (_event, code, description, _url, isMainFrame) => {
-      if (isMainFrame && code !== -3) update({ isLoading: false, errorText: description });
+      if (!isMainFrame || code === -3) return;
+      update({ isLoading: false, errorText: description });
+      if (isConnectionError(code)) this.retryOffline(key, panel);
     });
     webContents.on('page-title-updated', (_event, title) => update({ title }));
     webContents.on('did-navigate', (_event, url) => {
       update({ url, isCrashed: false });
+      clearTimeout(panel.offlineTimer);
+      panel.offlineTries = 0;
       if (state.zoomFactor !== webContents.getZoomFactor()) this.applyZoom(panel, state.zoomFactor);
     });
     webContents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
@@ -1039,10 +1360,12 @@ export class PanelManager {
       });
     });
     webContents.on('render-process-gone', (_event, details) => {
+      // The next process gets its priority again.
+      panel.priority = undefined;
+      if (this.dropPicture(panel)) this.placePanel(panel);
       update({ isCrashed: true, isLoading: false, errorText: details.reason });
       if (details.reason !== 'clean-exit') {
-        const autoRecovering = this.config.autoRecoverCrashedTabs !== false;
-        this.scheduleCrashAutoRecover(game.id, profile.id);
+        const autoRecovering = this.scheduleCrashAutoRecover(game.id, profile.id);
         this.onUniversalGameAlert?.('crash', {
           gameId: game.id,
           gameName: game.name,
@@ -1053,6 +1376,19 @@ export class PanelManager {
           autoRecovering,
         });
       }
+    });
+    webContents.on('did-start-navigation', (event) => {
+      // A new document starts awake for a while and forgets an old keep-awake request.
+      if (!event.isMainFrame || event.isSameDocument || this.panels.get(key) !== panel) return;
+      panel.keepAwake = false;
+      panel.liveUntil = Date.now() + STILL_LOAD_MS;
+      if (this.dropPicture(panel)) this.placePanel(panel);
+      panel.awakeUntil = wakeDeadline(panel.awakeUntil, Date.now(), LOAD_AWAKE_MS);
+      this.scheduleSleep(panel);
+      this.setAsleep(panel, false);
+    });
+    webContents.on('did-finish-load', () => {
+      if (this.panels.get(key) === panel) this.applyPriority(panel);
     });
     webContents.on('input-event', (_event, input) => {
       if (input.type === 'mouseDown' || input.type === 'mouseWheel' || input.type === 'rawKeyDown' || input.type === 'keyDown') {
@@ -1100,18 +1436,17 @@ export class PanelManager {
     });
   }
 
-  private scheduleCrashAutoRecover(gameId: string, profileId: string): void {
-    if (this.config.autoRecoverCrashedTabs === false) return;
+  /** Answers whether the page will be opened again by itself. */
+  private scheduleCrashAutoRecover(gameId: string, profileId: string): boolean {
+    if (this.config.autoRecoverCrashedTabs === false) return false;
     const key = this.key(gameId, profileId);
-    if (this.crashTimers.has(key) || this.suspendedPanels.has(key)) return;
+    if (this.crashTimers.has(key)) return true;
+    if (this.suspendedPanels.has(key)) return false;
     const now = Date.now();
     const recent = (this.crashHistory.get(key) ?? []).filter((ts) => now - ts < 10 * 60_000);
-    if (recent.length >= 3) {
-      this.crashHistory.set(key, recent);
-      return;
-    }
+    // Falling again and again: one try each half hour, so a whole night is not lost to a bad moment.
     const delaysMs = [3_000, 10_000, 30_000];
-    const delayMs = delaysMs[recent.length] ?? 30_000;
+    const delayMs = delaysMs[recent.length] ?? CRASH_RETRY_MS;
     recent.push(now);
     this.crashHistory.set(key, recent);
 
@@ -1128,6 +1463,21 @@ export class PanelManager {
       }
     }, delayMs);
     this.crashTimers.set(key, timer);
+    return true;
+  }
+
+  /** The page did not open for lack of connection: tries again by itself, further and further apart. */
+  private retryOffline(key: string, panel: Panel): void {
+    clearTimeout(panel.offlineTimer);
+    const tries = panel.offlineTries ?? 0;
+    panel.offlineTries = tries + 1;
+    panel.offlineTimer = setTimeout(() => {
+      const contents = panel.view.webContents;
+      if (this.window.isDestroyed() || this.panels.get(key) !== panel || contents.isDestroyed()) return;
+      if (!panel.state.errorText || panel.state.isCrashed || contents.isLoadingMainFrame()) return;
+      if (net.isOnline()) contents.reload();
+      else this.retryOffline(key, panel);
+    }, OFFLINE_RETRY_MS[Math.min(tries, OFFLINE_RETRY_MS.length - 1)]);
   }
 
   private removePanel(key: string, panel: Panel): void {
@@ -1137,6 +1487,9 @@ export class PanelManager {
       this.crashTimers.delete(key);
     }
     this.panels.delete(key);
+    clearTimeout(panel.sleepTimer);
+    clearTimeout(panel.offlineTimer);
+    clearTimeout(panel.parkingTimer);
     this.popups.closePopup(key);
     if (panel.parking) {
       panel.parking.contentView.removeChildView(panel.view);

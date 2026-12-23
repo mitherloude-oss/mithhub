@@ -6,6 +6,7 @@ import type { ValorPrice, ValorWorth, ValorWorthRow } from '../shared/valor-wort
 import { h } from './eco-views.js';
 import { compactNumber } from './format.js';
 import { L } from './messages.js';
+import { card, choices, notice, readStep, risk, thing } from './panel-parts.js';
 import { patch } from './simple-view.js';
 
 const ORDER = ['same', 'near', 'kind'];
@@ -105,20 +106,25 @@ export class ValorMarketView {
     ) as HTMLDetailsElement;
     more.open = this.moreOpen;
     more.addEventListener('toggle', () => (this.moreOpen = more.open));
-    const mode = (value: 'market' | 'worth', label: string): HTMLButtonElement =>
-      this.toggle(label, this.mode === value, () => {
-        this.mode = value;
+    const modes = choices(
+      [
+        { value: 'market' as const, label: L`O que vale comprar` },
+        { value: 'worth' as const, label: L`Quanto valem os meus` },
+      ],
+      this.mode,
+      (mode) => {
+        this.mode = mode;
         this.refresh();
-      });
-    const modes = h('div', 'vt-buttons', mode('market', L`O que vale comprar`), mode('worth', L`Quanto valem os meus`));
-    const risk = h('p', 'sv-text--warn', L`Por sua conta e risco: os termos do ValorIdle proíbem robôs, e a conta pode ser bloqueada. O hub só abre o Mercado, filtra e lê. Nunca compra, dá lance, anuncia ou vende.`);
-    if (this.mode === 'worth') return [modes, risk];
+      },
+    );
+    const warning = risk(L`Por sua conta e risco: os termos do ValorIdle proíbem robôs, e a conta pode ser bloqueada.`, L`Por sua conta e risco: os termos do ValorIdle proíbem robôs, e a conta pode ser bloqueada. O hub só abre o Mercado, filtra e lê. Nunca compra, dá lance, anuncia ou vende.`);
+    if (this.mode === 'worth') return [modes, warning];
     return [
       modes,
-      h('div', 'vt-buttons', ...kinds.map(([value, label]) => this.toggle(label, value === kind, () => this.set({ kind: value })))),
-      h('div', 'vt-buttons', ...tiers.map(([r, label]) => this.toggle(label, rarities.includes(r), () => tier(r)))),
+      choices(kinds.map(([value, label]) => ({ value, label })), kind, (value) => this.set({ kind: value }), L`Procurar`),
+      h('div', 'pn-field', h('span', 'pn-label', L`Raridades`), h('div', 'vt-buttons', ...tiers.map(([r, label]) => this.toggle(label, rarities.includes(r), () => tier(r))))),
       more,
-      risk,
+      warning,
     ];
   }
 
@@ -127,7 +133,7 @@ export class ValorMarketView {
     if (!buy.usual || buy.mode === 'leilao') return null;
     const off = Math.round((1 - buy.price / buy.usual) * 100);
     const usual = money(buy.usual, buy.cur);
-    if (off >= 10) return h('span', 'vt-strong', L`Bom preço: ${off}% abaixo dos parecidos (${usual}).`);
+    if (off >= 10) return h('span', 'sv-text--good', L`Bom preço: ${off}% abaixo dos parecidos (${usual}).`);
     return off <= -10 ? h('span', 'sv-text--warn', L`Caro: ${-off}% acima dos parecidos (${usual}).`) : h('span', 'sv-dim', L`Preço normal: os parecidos custam ${usual}.`);
   }
 
@@ -141,12 +147,12 @@ export class ValorMarketView {
       };
       return h(
         'div',
-        'vt-buy',
-        h('p', '', h('strong', '', name), ` · ${detail}`),
-        ...(main.length === 0 ? [h('span', 'sv-dim', L`Sem anúncio parecido agora.`)] : main.flatMap((price) => [h('span', 'vt-strong', money(price.price, price.cur)), h('span', price.count < 3 || price.like === 'kind' ? 'sv-text--warn' : 'sv-dim', how(price))])),
+        'pn-price',
+        h('p', '', thing(name), h('small', '', ` ${detail}`)),
+        ...(main.length === 0 ? [h('span', 'sv-dim', L`Sem anúncio parecido agora.`)] : main.map((price) => h('div', 'pn-line', h('b', '', money(price.price, price.cur)), h('span', price.count < 3 || price.like === 'kind' ? 'sv-text--warn' : 'sv-dim', how(price))))),
       );
     };
-    const part = (title: string, rows: ValorWorthRow[]): HTMLElement[] => [h('h3', '', title), ...(rows.length > 0 ? rows.map(row) : [h('p', 'sv-dim', L`Nenhum.`)])];
+    const part = (title: string, rows: ValorWorthRow[]): HTMLElement[] => [card(title, null, ...(rows.length > 0 ? rows.map(row) : [h('p', 'sv-dim', L`Nenhum.`)]))];
     return [
       ...part(L`Heróis no time`, worth.team),
       ...part(L`5 melhores heróis do banco`, worth.bench),
@@ -160,7 +166,7 @@ export class ValorMarketView {
     const { missing } = marketBill([buy], buy.cur, balance);
     if (missing === null) return h('span', 'sv-dim', L`Confira no jogo se a conta tem ${money(buy.price, buy.cur)}.`);
     const has = money(balance ?? 0, buy.cur);
-    return missing > 0 ? h('span', 'sv-text--warn', L`Faltam ${money(missing, buy.cur)}: a conta tem ${has}.`) : h('span', 'sv-dim', L`Dá para pagar: a conta tem ${has}.`);
+    return missing > 0 ? h('span', 'sv-text--danger', L`Faltam ${money(missing, buy.cur)}: a conta tem ${has}.`) : h('span', 'sv-dim', L`Dá para pagar: a conta tem ${has}.`);
   }
 
   /** One suggestion: the step as the analysis wrote it, whether the account can pay, and the way there. */
@@ -181,7 +187,17 @@ export class ValorMarketView {
     go.disabled = busy || this.seen.get(key) === L`Procurando no Mercado…`;
     go.setAttribute('aria-label', L`Ver anúncio: ${buy.name}`);
     const note = this.seen.get(key);
-    return h('li', 'vt-buy', h('span', '', text), this.deal(buy), this.fits(buy, buy.cur === 'dia' ? dia : gold), h('div', 'vt-buttons', go, note ? h('span', 'sv-dim', note) : null));
+    const change = readStep(text);
+    return card(
+      thing(buy.name),
+      h('b', '', money(buy.price, buy.cur)),
+      change
+        ? h('div', 'pn-lines', h('div', 'pn-line', h('span', '', change.slot ? L`Vai para` : L`Entra no lugar de`), change.slot ? h('b', '', `${change.hero} · ${change.slot}`) : thing(change.from)), change.slot && change.from ? h('div', 'pn-line', h('span', '', L`Sai`), thing(change.from)) : null)
+        : h('p', '', text),
+      this.deal(buy),
+      this.fits(buy, buy.cur === 'dia' ? dia : gold),
+      h('div', 'vt-buttons', go, note ? h('span', 'sv-dim', note) : null),
+    );
   }
 
   /** Each purchase may fit alone and not all together. */
@@ -190,7 +206,7 @@ export class ValorMarketView {
       const buys = result.buys.filter((buy) => buy.cur === cur);
       const { total, missing } = marketBill(buys, cur, cur === 'dia' ? dia : gold);
       if (buys.length < 2) return [];
-      return [h('p', missing ? 'sv-text--warn' : 'bm-note', missing ? L`Tudo junto custa ${money(total, cur)}: faltam ${money(missing, cur)}.` : L`Tudo junto custa ${money(total, cur)}.`)];
+      return [missing ? notice('warn', L`Tudo junto custa ${money(total, cur)}: faltam ${money(missing, cur)}.`) : h('p', 'bm-note', L`Tudo junto custa ${money(total, cur)}.`)];
     });
   }
 }

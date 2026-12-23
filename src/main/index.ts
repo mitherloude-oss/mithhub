@@ -1,7 +1,15 @@
+import * as path from 'node:path';
 import { app, type BaseWindow } from 'electron';
 import { L } from '../shared/messages';
 import { newerLocalVersion } from './local-version';
 import { createMainWindow } from './window';
+import { noteError } from './error-log';
+
+// Without this, Electron stops everything behind an error box until someone clicks it: a night of games lost.
+process.on('uncaughtException', (error) => {
+  console.error(error);
+  noteError(path.join(app.getPath('userData'), 'erros.log'), error);
+});
 
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
@@ -11,7 +19,8 @@ app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 // - Disable BackForwardCache so Chromium doesn't retain frozen old page snapshots in RAM
 // - Cap HTTP disk cache (100 MB) and media buffer cache (32 MB) per session
 // - Cap per-renderer V8 old-space heap so multi-day idle tabs trigger GC proactively
-app.commandLine.appendSwitch('disable-features', 'BackForwardCache');
+// - Hidden game pages sleep (no drawing), but their timers keep their pace: no intensive wake-up throttling
+app.commandLine.appendSwitch('disable-features', 'BackForwardCache,IntensiveWakeUpThrottling');
 // Games on high-refresh monitors would draw up to 144+ times per second each. Chromium divides the
 // refresh rate down to roughly 60 FPS (144 Hz -> 72), easing the GPU; timers and game logic keep pace.
 app.commandLine.appendSwitch('enable-features', 'ThrottleMainFrameTo60Hz');

@@ -10,6 +10,7 @@ import {
   type NativeImage,
 } from 'electron';
 import { formatTrayVersion, TRAY_STRINGS, type AppLanguage } from '../shared/i18n';
+import { L } from '../shared/messages';
 
 export interface AppTrayActions {
   /** The window went to the tray maximized (true), or is back (false). */
@@ -18,6 +19,9 @@ export interface AppTrayActions {
   isGlobalMuted: () => boolean;
   onToggleGlobalMute: () => void;
   onHibernateInactive: () => Promise<number>;
+  isUltraEco?: () => boolean;
+  /** Turned on here, the hub also goes to the tray. */
+  onToggleUltraEco?: () => void;
   onCheckUpdates: () => void;
   onInstallUpdate: () => void;
   onQuit: () => void;
@@ -329,6 +333,16 @@ export class AppTray {
           void this.actions.onHibernateInactive();
         },
       },
+      ...(this.actions.onToggleUltraEco
+        ? [
+            {
+              label: L`Ultra Eco`,
+              type: 'checkbox' as const,
+              checked: this.actions.isUltraEco?.() === true,
+              click: () => this.actions.onToggleUltraEco?.(),
+            },
+          ]
+        : []),
       {
         label: strings.checkUpdates,
         click: () => {

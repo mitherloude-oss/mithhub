@@ -247,6 +247,8 @@ describe('farm engine', () => {
       enabled: () => on,
       turnOff: (id) => { on = on.filter((one) => one !== id); },
       notify: (_id, text) => void notes.push(text),
+      // The hub saw a touch that the page, just loaded, did not.
+      inputAt: (id) => (id === 'e' ? 1e9 - 1000 : 0),
     });
     farm.dispose();
     Object.assign(farm, { disposed: false });
@@ -254,9 +256,9 @@ describe('farm engine', () => {
   };
 
   it('presses nothing in a closed account, another fight, a login or while the person plays', async () => {
-    const world = start({ a: null, b: { fight: 'Masmorra' }, c: { needs: 'login' }, d: { inputAt: 1e9 - 1000 } });
-    await Promise.all(['a', 'b', 'c', 'd'].map((id) => world.farm.step(id)));
-    assert.deepEqual([world.pressed, world.notes.length, world.farm.snapshot.c.status], [[], 1, 'waiting']);
+    const world = start({ a: null, b: { fight: 'Masmorra' }, c: { needs: 'login' }, d: { inputAt: 1e9 - 1000 }, e: {} });
+    await Promise.all(['a', 'b', 'c', 'd', 'e'].map((id) => world.farm.step(id)));
+    assert.deepEqual([world.pressed, world.notes.length, world.farm.snapshot.c.status, world.farm.snapshot.e.status], [[], 1, 'waiting', 'waiting']);
   });
 
   it('turns itself off when the game asks for a human', async () => {

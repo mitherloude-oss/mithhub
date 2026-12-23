@@ -264,7 +264,7 @@ class GameSection {
         'div',
         'home-todo',
         h('h4', '', pending.length === 0 ? L`Tudo feito por hoje nas contas lidas.` : L`Falta fazer hoje (o dia vira em ${turns} h)`),
-        ...pending.map(({ name, todo }) => h('p', '', h('strong', '', name), ` ${todo}`)),
+        h('div', 'home-todo-cards', ...pending.map(({ name, todo }) => h('div', '', h('strong', '', name), h('ul', '', ...todo.split(' · ').map((one) => h('li', '', one)))))),
       ),
       accounts.length === 1
         ? h('dl', '', ...accounts[0].facts.map(([label, value]) => h('div', '', h('dt', '', label), h('dd', '', value))))
@@ -514,7 +514,7 @@ export class HomeView {
     const choices: Array<[on: boolean, name: string, note: string, change: (on: boolean) => Promise<unknown>]> = [
       [config.returnToHunt !== false, L`Voltar para a caça no PokeIdle`, L`Se a equipe cair, cura e volta para o mesmo mapa.`, (on) => this.api.setHubSwitch('returnToHunt', on)],
       [config.reloadStopped !== false, L`Recarregar conta parada no PokeIdle`, L`Depois de 10 min. Tira a conta do celular, se estiver aberta lá.`, (on) => this.api.setHubSwitch('reloadStopped', on)],
-      [config.autoSimple !== false, L`Ir para o modo simples`, L`Depois de 10 min sem usar o hub. O PC trabalha menos.`, (on) => this.api.setHubSwitch('autoSimple', on)],
+      [config.autoSimple !== false, L`Ir para o Eco`, L`Depois de 10 min sem usar o hub. O PC trabalha menos.`, (on) => this.api.setHubSwitch('autoSimple', on)],
       [lives.openOnStart, L`Abrir as lives ao iniciar o app`, L`Precisa entrar na Twitch ou na Kick na tela Lives.`, (on) => this.api.livesSetOpenOnStart(on)],
       [lives.autoClaimChests, L`Pegar o baú da Twitch e a recompensa da Kick`, L`Só o que é grátis. As plataformas não permitem automação.`, (on) => this.api.livesSetAutoClaim(on)],
     ];

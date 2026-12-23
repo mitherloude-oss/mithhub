@@ -1,6 +1,6 @@
 {
   "name": "mithhub",
-  "version": "2.2.5",
+  "version": "2.6.0",
   "private": true,
   "description": "Hub multi-perfil leve em Electron para rodar e organizar jogos idle de navegador (Windows, Linux e macOS)",
   "main": "dist/main/index.js",
@@ -37,6 +37,7 @@
     "files": [
       "dist/**/*",
       "!dist/tests/**/*",
+      "!dist/**/*.map",
       "LICENSE",
       "package.json"
     ],

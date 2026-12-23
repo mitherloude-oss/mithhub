@@ -1,7 +1,9 @@
+import { withEcoLevel } from '../shared/eco-level';
 import { GOOD_NEWS } from '../shared/good-news';
 import * as fs from 'node:fs/promises';
-import { dialog, ipcMain, net, type IpcMainInvokeEvent, type WebContents } from 'electron';
-import { isValidHttpUrl, keepAccountChoices, sanitizeConfigForExport, validateAndNormalizeConfig } from '../config/store';
+import * as path from 'node:path';
+import { app, dialog, ipcMain, net, type IpcMainInvokeEvent, type WebContents } from 'electron';
+import { isExportedConfig, isValidHttpUrl, keepAccountChoices, sanitizeConfigForExport, validateAndNormalizeConfig } from '../config/store';
 import { ACCOUNT_RULES_CHECKED_AT, accountLimitFor, GAME_CATALOG, type GameCatalog } from '../shared/catalog';
 import { findSameSite, normalizeInvite, parseGameLink, suggestGameName } from '../shared/game-link';
 import { isHunteraGame } from '../shared/huntera';
@@ -20,6 +22,7 @@ import {
 } from '../shared/lives';
 import { isLiveBonus, type LiveBonus } from '../shared/live-redeem';
 import { LIVE_CHECK_CHOICES } from '../shared/live-rotation';
+import { APP_LOOKS } from '../shared/look';
 import { APP_PALETTES } from '../shared/palette';
 import type { AutoHuntEntry } from '../shared/pokeidle-autohunt';
 import type { BestHuntReport } from '../shared/pokeidle-hunts';
@@ -42,6 +45,8 @@ import type { ValorPlanRequest, ValorRefineTarget } from '../shared/valoridle-ac
 import type { ExtensionManager } from './extensions';
 import { VALOR_PARTS } from '../shared/valoridle-swaps';
 import { applyRefineAndFarm, type ValorActions } from './valor-actions';
+import type { ValorTrades } from './valor-trade';
+import { VALOR_TRADE_STEPS } from '../shared/valor-trade';
 import type { ValorFarm } from './valoridle-farm';
 import type { ValorIdleManager } from './valoridle';
 import { listInstalledBrowserProfiles } from './external-browser';
@@ -169,7 +174,7 @@ export function registerIpc(
   valorIdle: ValorIdleManager,
   restartToNewVersion: () => void,
   pokeIdle: PokeIdleServices,
-  valor: { actions: ValorActions; farm: ValorFarm },
+  valor: { actions: ValorActions; farm: ValorFarm; trades: ValorTrades },
 ): () => void {
   const channels: IpcChannel[] = [];
   const config = () => panels.currentConfig;
@@ -329,6 +334,12 @@ export function registerIpc(
     requireValid(typeof enabled === 'boolean', L`Valor inválido`);
     save({ ...config(), reloadHeavy: enabled ? undefined : false });
   });
+  state(IPC_CHANNELS.setEcoLevel, (level) => {
+    requireValid(level === 'off' || level === 'eco' || level === 'ultra', L`Valor inválido`);
+    save(withEcoLevel(config(), level));
+    if (level !== 'off') panels.setFocusedProfile(null);
+    tray.refreshMenu();
+  });
   const valorProfile = (profileId: unknown): string => {
     requireValid(isText(profileId) && config().profiles.some((p) => p.id === profileId), L`Perfil inválido`);
     return profileId;
@@ -343,6 +354,17 @@ export function registerIpc(
     await valorIdle.analyze(valorProfiles(profileIds), known, allRarities === true);
   });
   state(IPC_CHANNELS.valorStop, () => valorIdle.stopAnalyses());
+  state(IPC_CHANNELS.valorTrade, (profileId, heroes, step) => {
+    const known = VALOR_TRADE_STEPS.find((name) => name === step);
+    requireValid(known !== undefined, L`Valor inválido`);
+    const kept = valorIdle.snapshot.analyses[valorProfile(profileId)];
+    const report = kept?.org[heroes === true ? 'heroes' : 'items'];
+    requireValid(report, L`Analise esta conta primeiro.`);
+    requireValid(!valor.trades.busy, L`Espere as trocas terminarem.`);
+    // Runs on its own: the person confirms each trade meanwhile, and the state tells how it goes.
+    void valor.trades.start(report, kept.orgGone, known);
+  });
+  state(IPC_CHANNELS.valorTradeStop, () => valor.trades.stop());
   handle(IPC_CHANNELS.valorCopy, (profileId) => valorIdle.copyContext(valorProfile(profileId)));
   state(IPC_CHANNELS.valorPets, (profileId, goal) => {
     const known = VALOR_PET_GOALS.find((name) => name === goal);
@@ -417,10 +439,11 @@ export function registerIpc(
     requireValid(whole(fromHeroId) && whole(toHeroId) && isText(fromLabel), L`Valor inválido`);
     startJob(profileId, (pid) => valor.actions.transfer(pid, { fromHeroId, toHeroId, fromLabel }));
   });
-  state(IPC_CHANNELS.valorFuse, (profileId, to, itemIds, heroIds) => {
+  state(IPC_CHANNELS.valorFuse, (profileId, to, itemIds, heroIds, petIds) => {
     requireValid(whole(to, 6) && to > 0, L`Valor inválido`);
     for (const ids of [itemIds, heroIds]) requireValid(Array.isArray(ids) && ids.length <= 5_000 && ids.every((id) => whole(id)), L`Valor inválido`);
-    startJob(profileId, (pid) => valor.actions.fuse(pid, to, itemIds as number[], heroIds as number[]));
+    requireValid(Array.isArray(petIds) && petIds.length <= 1_000 && petIds.every((id) => isText(id) && id.length <= 100), L`Valor inválido`);
+    startJob(profileId, (pid) => valor.actions.fuse(pid, to, itemIds as number[], heroIds as number[], petIds as string[]));
   });
   state(IPC_CHANNELS.valorStopJob, (profileId) => valor.actions.stop(valorProfile(profileId)));
   handle(IPC_CHANNELS.hideToTray, () => {
@@ -429,6 +452,11 @@ export function registerIpc(
   state(IPC_CHANNELS.setTheme, (theme) => {
     requireValid(theme === 'dark' || theme === 'light', L`Tema inválido`);
     save({ ...config(), theme });
+  });
+  state(IPC_CHANNELS.setLook, (look) => {
+    const chosen = APP_LOOKS.find((name) => name === look);
+    requireValid(chosen !== undefined, L`Valor inválido`);
+    save({ ...config(), look: chosen });
   });
   state(IPC_CHANNELS.setPalette, (palette) => {
     const chosen = APP_PALETTES.find((name) => name === palette);
@@ -455,6 +483,8 @@ export function registerIpc(
   handle(IPC_CHANNELS.openPanelDevTools, panelAction((id, pid) => panels.openPanelDevTools(id, pid)));
   handle(IPC_CHANNELS.focusPanelPopup, panelAction((id, pid) => panels.focusPanelPopup(id, pid)));
   handle(IPC_CHANNELS.recoverPanel, panelAction((id, pid) => panels.recoverPanel(id, pid)));
+  handle(IPC_CHANNELS.panelPicture, panelAction((id, pid) => panels.pictureOf(id, pid)));
+  handle(IPC_CHANNELS.showPanelLive, panelAction((id, pid) => panels.showLive(id, pid)));
 
   state(IPC_CHANNELS.saveConfig, (value) => {
     requireValid(isRecord(value) && value.version === 1 && typeof value.globalMuted === 'boolean',
@@ -474,6 +504,7 @@ export function registerIpc(
         minimizeToTray: value.minimizeToTray ?? config().minimizeToTray,
         theme: value.theme ?? config().theme,
         palette: value.palette ?? config().palette,
+        look: value.look ?? config().look,
         language: value.language ?? config().language,
         lives: value.lives ?? config().lives,
         hunteraAlerts: value.hunteraAlerts ?? config().hunteraAlerts,
@@ -482,6 +513,7 @@ export function registerIpc(
         hubAlerts: value.hubAlerts ?? config().hubAlerts,
         goodNews: value.goodNews ?? config().goodNews,
         reloadHeavy: value.reloadHeavy ?? config().reloadHeavy,
+        ultraEco: config().ultraEco,
         launchAtLogin: value.launchAtLogin ?? config().launchAtLogin,
         launchAtLoginMinimized: value.launchAtLoginMinimized ?? config().launchAtLoginMinimized,
         timers: value.timers ?? config().timers,
@@ -493,6 +525,7 @@ export function registerIpc(
         reloadStopped: value.reloadStopped ?? config().reloadStopped,
         autoSimple: value.autoSimple ?? config().autoSimple,
         valorLight: value.valorLight ?? config().valorLight,
+        valorStill: value.valorStill ?? config().valorStill,
         valorLightNotice: config().valorLightNotice,
         firstSteps: config().firstSteps,
         valorMarket: config().valorMarket,
@@ -518,10 +551,10 @@ export function registerIpc(
     validateGameProfiles(value, current.profiles);
     validateAccountLimit(value, target.profileIds.length);
     // The edit form doesn't know about zoom or the account choices: the stored ones always stay.
-    const { zoomFactor, zoomByProfile, goalByProfile, mapTipsByProfile, autoHuntByProfile, valorFarmByProfile } = target;
+    const { zoomFactor, zoomByProfile, goalByProfile, mapTipsByProfile, autoHuntByProfile, valorFarmByProfile, valorAltOffByProfile } = target;
     const inviteUrl = normalizeInvite(target.id, String(value.inviteUrl ?? target.inviteUrl ?? ''));
     requireValid(inviteUrl !== null, L`Link de convite inválido.`);
-    const updated = { ...value, inviteUrl: inviteUrl || undefined, zoomFactor, zoomByProfile, goalByProfile, mapTipsByProfile, autoHuntByProfile, valorFarmByProfile };
+    const updated = { ...value, inviteUrl: inviteUrl || undefined, zoomFactor, zoomByProfile, goalByProfile, mapTipsByProfile, autoHuntByProfile, valorFarmByProfile, valorAltOffByProfile };
     save({ ...current, games: current.games.map((entry) => entry === target ? updated : entry) });
     syncHunteraEcoProfiles();
   });
@@ -578,8 +611,14 @@ export function registerIpc(
     try {
       const rawText = await fs.readFile(res.filePaths[0], 'utf8');
       const parsed: unknown = JSON.parse(rawText);
+      requireValid(isExportedConfig(parsed), L`Este arquivo não é uma configuração exportada pelo MithHub.`);
       const current = config();
+      // The way back, if the file was not the one the person wanted.
+      await fs.writeFile(path.join(app.getPath('userData'), 'config-antes-de-importar.json'), `${JSON.stringify(current, null, 2)}\n`, 'utf8');
       const normalized = validateAndNormalizeConfig(parsed);
+      // Starting with the system is a choice of this PC.
+      normalized.launchAtLogin = current.launchAtLogin;
+      normalized.launchAtLoginMinimized = current.launchAtLoginMinimized;
       // An imported file must never open this PC to other programs.
       normalized.controlBridge = current.controlBridge;
       // Preserve local Discord webhook if imported file had it stripped
@@ -592,6 +631,7 @@ export function registerIpc(
       }
       save(normalized);
       timers.replaceAll(normalized.timers);
+      if (normalized.hunteraAlerts) hunteraEco.updateAlertsConfig(normalized.hunteraAlerts);
       syncHunteraEcoProfiles();
       await extensions.syncAllProfiles();
       return { ok: true, state: getSnapshot() };
@@ -765,6 +805,8 @@ export function registerIpc(
       }
     }
     hunteraEco.pruneRemovedProfiles(activeHunteraProfiles);
+    const misterfc = current.games.find((entry) => isMisterFcGame(entry) && entry.launchMode !== 'external');
+    misterfcEco.pruneRemovedProfiles(new Set(misterfc?.profileIds.filter((pid) => validProfiles.has(pid)) ?? []));
   };
 
   state(IPC_CHANNELS.hunteraToggleEco, async (profileId, enabled) => {
@@ -866,7 +908,9 @@ export function registerIpc(
     const ids = new Set(current.summaryGameIds ?? []);
     if (enabled) ids.add(target.id);
     else ids.delete(target.id);
-    save({ ...current, summaryGameIds: [...ids] });
+    // Ultra Eco covers every game: showing one again means leaving it.
+    save({ ...current, summaryGameIds: [...ids], ultraEco: enabled ? current.ultraEco : undefined });
+    tray.refreshMenu();
     // The economy switch turns on games that are not on screen: only the one on screen loses its focus.
     if (enabled && target.id === current.activeGameId) panels.setFocusedProfile(null);
   });
@@ -966,7 +1010,7 @@ export function registerIpc(
     save({ ...current, profiles: current.profiles.map((p) => (p.id === profileId ? { ...p, label: clean } : p)) });
   });
   /** Changes one account's entry in a per-account map of a game, keeping only non-default values. */
-  const setAccountChoice = <K extends 'goalByProfile' | 'mapTipsByProfile' | 'autoHuntByProfile' | 'valorFarmByProfile'>(
+  const setAccountChoice = <K extends 'goalByProfile' | 'mapTipsByProfile' | 'autoHuntByProfile' | 'valorFarmByProfile' | 'valorAltOffByProfile'>(
     gameId: unknown,
     profileId: unknown,
     key: K,
@@ -999,6 +1043,10 @@ export function registerIpc(
     requireValid(!enabled || target.goalByProfile?.[pid] !== 'shiny', L`Conta de Shiny não troca de mapa sozinha.`);
     setAccountChoice(gameId, profileId, 'autoHuntByProfile', enabled ? true : undefined);
     pokeIdle.autoHuntToggled(pid, enabled);
+  });
+  state(IPC_CHANNELS.setValorAltDonor, (profileId, gives) => {
+    requireValid(typeof gives === 'boolean', L`Valor inválido`);
+    setAccountChoice(VALOR_GAME_ID, valorProfile(profileId), 'valorAltOffByProfile', gives ? undefined : true);
   });
   state(IPC_CHANNELS.setValorFarm, (profileId, enabled) => {
     requireValid(typeof enabled === 'boolean', L`Valor inválido`);

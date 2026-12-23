@@ -21,6 +21,11 @@ export interface ValorAction {
     | 'fgFuse'
     | 'fgFuseAll'
     | 'fgAllSkip'
+    | 'fgPetPick'
+    | 'fgPetFuse'
+    | 'fgPetFuseAll'
+    /** Not a button: the animation of a pet, that waits for a touch to leave the screen. */
+    | 'petStage'
     | 'xferDo';
   /** A switch instead of a button. */
   chg?: 'auto' | 'fps60';
@@ -76,6 +81,32 @@ export function setupOfSave(saveText: string): ValorSetup | null {
   const save = parse(saveText);
   const heroes = heroesOf(save);
   return heroes.size > 0 ? { party: ids(save.party), heroes: Object.fromEntries([...heroes].map(([id, hero]) => [id, { ab: hero.ab, eq: hero.eq, pt: hero.pt }])) } : null;
+}
+
+/** The save as it would be with this setup on, to analyze again from there. Null when it is not a whole save. */
+export function saveWithSetup(saveText: string, setup: ValorSetup): string | null {
+  const save = parse(saveText);
+  const heroes = new Map((Array.isArray(save.heroes) ? save.heroes : []).map((hero) => [Number(dict(hero).id), dict(hero)]));
+  const items = new Map((Array.isArray(save.items) ? save.items : []).map((item) => [Number(dict(item).id), dict(item)]));
+  if (heroes.size === 0) return null;
+  const wanted = Object.entries(setup.heroes).filter(([id]) => heroes.has(Number(id)));
+  const pieces = new Set(wanted.flatMap(([, hero]) => Object.values(hero.eq ?? {}).filter((id) => items.has(id))));
+  const pets = new Set(wanted.flatMap(([, hero]) => (hero.pt ? [hero.pt] : [])));
+  // First everything that moves leaves its owner, then each one takes its own.
+  for (const hero of heroes.values()) {
+    hero.eq = Object.fromEntries(Object.entries(wornOf(hero.eq)).filter(([, id]) => !pieces.has(id)));
+    if (typeof hero.pt === 'string' && pets.has(hero.pt)) hero.pt = '';
+  }
+  for (const [id, { ab, eq, pt }] of wanted) {
+    const hero = heroes.get(Number(id))!;
+    if (ab?.length === 2) hero.ab = ab.slice();
+    if (pt !== undefined) hero.pt = pt;
+    hero.eq = { ...wornOf(hero.eq), ...Object.fromEntries(Object.entries(eq ?? {}).filter(([, item]) => items.has(item))) };
+  }
+  for (const item of items.values()) item.eq = 0;
+  for (const [id, hero] of heroes) for (const item of Object.values(wornOf(hero.eq))) if (items.has(item)) items.get(item)!.eq = id;
+  save.party = setup.party.slice();
+  return JSON.stringify(save);
 }
 
 /**
@@ -182,6 +213,10 @@ export function pressValorAction(doc: Document, action: Record<string, string | 
     doc.body.appendChild(toggle);
     toggle.dispatchEvent(new Event('change', { bubbles: true }));
     toggle.remove();
+    return;
+  }
+  if (action.act === 'petStage') {
+    for (const stage of Array.from(doc.querySelectorAll<HTMLElement>('.fu-stage.ph'))) stage.click();
     return;
   }
   const button = doc.createElement('button');

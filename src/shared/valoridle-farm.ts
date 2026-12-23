@@ -178,6 +178,54 @@ export interface FarmMemory {
 
 export const newFarmMemory = (now: number): FarmMemory => ({ phase: null, stage: null, since: now, command: null, pause: null, block: null, base: null, chest: null, measures: {}, hard: {}, dry: {} });
 
+/** Past this, where the team was is no longer trusted after a restart: the person may have moved it meanwhile. */
+export const FARM_KEPT_PHASE_MS = 10 * MIN;
+
+/** What goes to the disk: a pause or a change still waiting belongs to the hub that wrote it, never to the next one. */
+export const farmMemoryToKeep = (memory: FarmMemory, now: number): { at: number; memory: FarmMemory } => ({ at: now, memory: { ...memory, pause: null, command: null } });
+
+const isNum = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
+const numbers = <K extends string>(value: unknown, keys: readonly K[]): Record<K, number> | null => {
+  const row = dict(value);
+  return keys.every((key) => isNum(row[key])) ? (Object.fromEntries(keys.map((key) => [key, row[key]])) as Record<K, number>) : null;
+};
+const byStage = <T>(value: unknown, pick: (row: unknown) => T | null): Record<number, T> => {
+  const out: Record<number, T> = {};
+  for (const [key, row] of Object.entries(dict(value))) {
+    const picked = pick(row);
+    if (Number.isSafeInteger(Number(key)) && picked !== null) out[Number(key)] = picked;
+  }
+  return out;
+};
+
+/**
+ * The memory a past run of the hub kept, as `farmMemoryToKeep` wrote it; null when it is not one. Measures,
+ * hard and dry bosses and the block come back (each still judged by the Power of today). Where the team
+ * was comes back only if it was written in the last minutes.
+ */
+export function restoreFarmMemory(raw: unknown, now: number): FarmMemory | null {
+  const kept = dict(raw);
+  const saved = dict(kept.memory);
+  if (!isNum(kept.at) || !('measures' in saved)) return null;
+  const blockRow = dict(saved.block);
+  const blockNums = numbers(saved.block, ['stage', 'level', 'power', 'tries', 'at'] as const);
+  const memory: FarmMemory = {
+    ...newFarmMemory(now),
+    phase: saved.phase === 'push' || saved.phase === 'farm' ? saved.phase : null,
+    stage: isNum(saved.stage) ? saved.stage : null,
+    since: isNum(saved.since) ? saved.since : now,
+    block: blockNums && typeof blockRow.setup === 'string' ? { ...blockNums, setup: blockRow.setup } : null,
+    base: numbers(saved.base, ['stage', 't', 'w', 'l'] as const),
+    chest: numbers(saved.chest, ['mark', 'play', 'wins'] as const),
+    measures: byStage(saved.measures, (row) => numbers(row, ['seconds', 'wins', 'power'] as const)),
+    hard: byStage(saved.hard, (row) => (isNum(row) ? row : null)),
+    dry: byStage(saved.dry, (row) => (row === true ? (true as const) : null)),
+  };
+  if (memory.phase === 'farm' && memory.stage === null) memory.phase = null;
+  if (now - kept.at > FARM_KEPT_PHASE_MS || now < kept.at) Object.assign(memory, { phase: null, stage: null, base: null, chest: null, since: now });
+  return memory;
+}
+
 export interface FarmDecision {
   /** What to press: nothing, "go to stage X and stay", or "go to the frontier and advance alone". */
   action: { kind: 'stay' } | { kind: 'stage'; stage: number } | { kind: 'advance' };

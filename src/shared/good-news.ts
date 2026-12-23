@@ -38,9 +38,11 @@ export const goodNewsOn = (config: GoodNewsConfig | undefined, kind: GoodNewsKin
 function analysisName(kind: ValorAnalysisKind): string {
   switch (kind) {
     case 'new':
-      return L`A análise de itens e heróis terminou`;
-    case 'all':
-      return L`A análise dos melhores itens PvE terminou`;
+      return L`A análise da conta terminou`;
+    case 'heroes':
+      return L`A análise dos heróis terminou`;
+    case 'items':
+      return L`A análise dos itens terminou`;
     case 'pets':
       return L`A análise dos pets terminou`;
     case 'stages':

@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { finished } from 'node:stream/promises';
 import { app, BaseWindow, dialog, shell } from 'electron';
 import {
   buildLinuxAppImageLaunchPlan,
@@ -28,11 +29,12 @@ interface GithubReleaseResponse {
 export class AppUpdater {
   private state: UpdateSnapshot;
   private matchedAsset: GithubReleaseAsset | null = null;
-  private downloadedFilePath: string | null = null;
   private periodicTimer: NodeJS.Timeout | null = null;
   private startupTimer: NodeJS.Timeout | null = null;
   private lastCheckedAt = 0;
   private disposed = false;
+  /** The question is on the screen: a second click must not download twice. */
+  private asking = false;
 
   constructor(
     private readonly window: BaseWindow,
@@ -131,7 +133,6 @@ export class AppUpdater {
 
       if (latestVersion && compareSemver(latestVersion, this.state.currentVersion) > 0) {
         this.matchedAsset = asset;
-        this.downloadedFilePath = null;
         this.setState({
           latestVersion,
           status: 'available',
@@ -154,8 +155,9 @@ export class AppUpdater {
         });
       }
     } catch (error) {
+      // Without internet for a moment, the new version already found is still there.
       this.setState({
-        status: manual ? 'error' : 'idle',
+        status: manual ? 'error' : this.matchedAsset ? 'available' : 'idle',
         error: manual
           ? error instanceof Error
             ? error.message
@@ -175,8 +177,16 @@ export class AppUpdater {
   }
 
   async installUpdate(): Promise<UpdateSnapshot> {
-    if (this.state.status === 'downloading') return this.snapshot;
+    if (this.asking || this.state.status === 'downloading') return this.snapshot;
+    this.asking = true;
+    try {
+      return await this.askAndInstall();
+    } finally {
+      this.asking = false;
+    }
+  }
 
+  private async askAndInstall(): Promise<UpdateSnapshot> {
     if (this.state.status !== 'available' && this.state.status !== 'ready') {
       const checked = await this.checkForUpdates(true);
       if (checked.status !== 'available') return checked;
@@ -249,6 +259,9 @@ export class AppUpdater {
       const totalBytes = Number(response.headers.get('content-length') || asset.size || 0);
       fs.mkdirSync(targetDir, { recursive: true });
       const writer = fs.createWriteStream(tempPath);
+      // Listened to from the start: a full disk in the middle of the download must not take the hub down.
+      const written = finished(writer);
+      written.catch(() => {});
       const reader = response.body.getReader();
       const hash = createHash('sha256');
       let downloaded = 0;
@@ -257,7 +270,7 @@ export class AppUpdater {
       try {
         while (true) {
           const { done, value } = await reader.read();
-          if (done) break;
+          if (done || writer.errored) break;
           if (value) {
             writer.write(Buffer.from(value));
             hash.update(value);
@@ -272,18 +285,14 @@ export class AppUpdater {
           }
         }
       } finally {
-        await new Promise<void>((resolve, reject) => {
-          writer.on('finish', resolve);
-          writer.on('error', reject);
-          writer.end();
-        });
+        writer.end();
+        await written;
       }
 
       if (!matchesDigest(asset.digest, hash.digest('hex'))) {
         throw new Error(L`O arquivo baixado não é igual ao publicado.`);
       }
       fs.renameSync(tempPath, destinationPath);
-      this.downloadedFilePath = destinationPath;
       this.setState({ status: 'ready', downloadPercent: 100 });
 
       await this.launchDownloadedArtifact(destinationPath, isPortable, isAppImage);
@@ -368,43 +377,39 @@ export class AppUpdater {
       }
 
       // The new version starts before this one is gone, so let it become the only hub.
-      app.releaseSingleInstanceLock();
-      const child = spawn(targetToLaunch, plan.args, {
-        detached: true,
-        stdio: 'ignore',
-        env,
-      });
-      child.unref();
-      app.quit();
+      await this.handOver(targetToLaunch, plan.args, env);
       return;
     }
 
     if (process.platform === 'win32' && /\.exe$/i.test(filePath)) {
       if (isPortable) {
-        app.releaseSingleInstanceLock();
-        const child = spawn(filePath, [], { detached: true, stdio: 'ignore' });
-        child.unref();
-        app.quit();
+        await this.handOver(filePath, []);
         return;
       }
 
       // Installs over this version without questions and opens the hub again.
-      app.releaseSingleInstanceLock();
-      const child = spawn(filePath, ['--updated', '/S', '--force-run'], { detached: true, stdio: 'ignore' });
-      const started = await new Promise<boolean>((resolve) => {
-        child.once('spawn', () => resolve(true));
-        child.once('error', () => resolve(false));
-      });
-      if (!started) {
-        shell.showItemInFolder(filePath);
-        return;
-      }
-      child.unref();
-      app.quit();
+      await this.handOver(filePath, ['--updated', '/S', '--force-run']);
       return;
     }
 
     shell.showItemInFolder(filePath);
+  }
+
+  /** Opens the new file and closes this hub; when it does not open, this one stays the only hub and shows the file. */
+  private async handOver(file: string, args: string[], env: NodeJS.ProcessEnv = process.env): Promise<void> {
+    app.releaseSingleInstanceLock();
+    const child = spawn(file, args, { detached: true, stdio: 'ignore', env });
+    const started = await new Promise<boolean>((resolve) => {
+      child.once('spawn', () => resolve(true));
+      child.once('error', () => resolve(false));
+    });
+    if (!started) {
+      app.requestSingleInstanceLock();
+      shell.showItemInFolder(file);
+      return;
+    }
+    child.unref();
+    app.quit();
   }
 
   private inspectLinuxAppImageLaunch() {

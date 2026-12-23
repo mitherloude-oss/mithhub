@@ -132,10 +132,6 @@ function supplyName(kind: PokeIdleSupplyKind): string {
   return kind === 'ball' ? L`Bolas` : kind === 'potion' ? L`Poções` : L`Revives`;
 }
 
-function shinyCount(n: number): string {
-  return n === 1 ? L`1 shiny` : L`${num(n)} shinies`;
-}
-
 function profileName(state: ViewerStateSnapshot, profileId: ProfileId): string {
   return state.config.profiles.find((p) => p.id === profileId)?.label ?? profileId;
 }
@@ -224,66 +220,42 @@ interface MapLine {
   note?: string;
 }
 
-/** The account's ring: one value from 0 to 100 around the main number. Never rebuilt, only updated. */
-interface Ring {
+/** The account's main number over a bar from 0 to 100. Never rebuilt, only updated. */
+interface Lead {
   el: HTMLElement;
-  arc: SVGCircleElement;
+  fill: HTMLElement;
   value: HTMLElement;
   label: HTMLElement;
-  entered: boolean;
 }
 
-interface RingData {
-  /** 0 to 100, or null when there is nothing to show yet: the track stays empty. */
+interface LeadData {
+  /** 0 to 100, or null when there is nothing to show yet: no bar is drawn. */
   percent: number | null;
   value: string;
   label: string;
-  /** The same in words, for who cannot see the arc. */
-  spoken: string;
   words?: boolean;
 }
 
-const SVG_NS = 'http://www.w3.org/2000/svg';
-/** A little over --motion-fill. */
-const RING_ENTRANCE_MS = 900;
-
-function buildRing(): Ring {
-  const svg = document.createElementNS(SVG_NS, 'svg');
-  svg.setAttribute('viewBox', '0 0 100 100');
-  const circle = (className: string): SVGCircleElement => {
-    const el = document.createElementNS(SVG_NS, 'circle');
-    el.setAttribute('class', className);
-    el.setAttribute('cx', '50');
-    el.setAttribute('cy', '50');
-    el.setAttribute('r', '46');
-    el.setAttribute('pathLength', '100');
-    return el;
-  };
-  const arc = circle('sv-ring-arc');
-  arc.setAttribute('stroke-dasharray', '0 100');
-  svg.append(circle('sv-ring-track'), arc);
-  const value = span('sv-ring-value');
-  const label = span('sv-ring-label');
-  const el = h('div', 'sv-ring', svg as unknown as HTMLElement, h('div', 'sv-ring-text', value, label));
-  el.setAttribute('role', 'img');
-  return { el, arc, value, label, entered: false };
+function buildLead(): Lead {
+  const value = span('sv-lead-value');
+  const label = span('sv-lead-label');
+  const fill = h('i', '');
+  return { el: h('div', 'sv-lead', h('div', 'sv-lead-text', value, ' ', label), h('div', 'sv-bar-track', fill)), fill, value, label };
 }
 
-function setRing(ring: Ring, data: RingData): void {
-  const percent = data.percent === null ? 0 : Math.max(0, Math.min(100, data.percent));
-  const dash = `${percent.toFixed(1)} 100`;
-  if (ring.arc.getAttribute('stroke-dasharray') !== dash) ring.arc.setAttribute('stroke-dasharray', dash);
-  if (!ring.entered && percent > 0) {
-    ring.entered = true;
-    // Once per card: without the class, coming back to this screen does not play it again.
-    ring.arc.classList.add('is-entering');
-    window.setTimeout(() => ring.arc.classList.remove('is-entering'), RING_ENTRANCE_MS);
-  }
-  setText(ring.value, data.value);
-  setText(ring.label, data.label);
-  ring.value.classList.toggle('is-words', data.words === true);
-  ring.value.classList.toggle('is-long', data.words !== true && data.value.length > 7);
-  if (ring.el.getAttribute('aria-label') !== data.spoken) ring.el.setAttribute('aria-label', data.spoken);
+function setFill(fill: HTMLElement, percent: number | null): void {
+  const scale = (Math.max(0, Math.min(100, percent ?? 0)) / 100).toFixed(3);
+  if (fill.dataset.scale === scale) return;
+  fill.dataset.scale = scale;
+  fill.style.transform = `scaleX(${scale})`;
+}
+
+function setLead(lead: Lead, data: LeadData): void {
+  setFill(lead.fill, data.percent);
+  lead.el.classList.toggle('is-unknown', data.percent === null);
+  setText(lead.value, data.value);
+  setText(lead.label, data.label);
+  lead.value.classList.toggle('is-words', data.words === true);
 }
 
 /**
@@ -321,11 +293,7 @@ function setBar(bar: Bar, data: BarData): void {
   setText(bar.left, data.left);
   if (bar.el.dataset.tone !== data.tone) bar.el.dataset.tone = data.tone;
   bar.el.classList.toggle('is-unknown', data.percent === null);
-  const width = `${Math.max(0, Math.min(100, data.percent ?? 0)).toFixed(1)}%`;
-  if (bar.fill.dataset.width !== width) {
-    bar.fill.dataset.width = width;
-    bar.fill.style.width = width;
-  }
+  setFill(bar.fill, data.percent);
 }
 
 interface Fact {
@@ -368,16 +336,11 @@ function buildWeek(): Week {
   const columns = Array.from({ length: WEEK_DAYS }, () => ({ value: h('b', ''), bar: h('i', ''), day: span('') }));
   const days = h('div', 'sv-week', ...columns.map((c) => h('div', 'sv-week-day', h('div', 'sv-week-plot', c.value, c.bar), c.day)));
   columns[WEEK_DAYS - 1].bar.className = 'is-today';
-  return { el: h('section', 'sv-row sv-sec sv-extra-week', h('div', 'sv-row-head', title, note), days), title, note, columns };
+  return { el: h('section', 'sv-row sv-sec sv-sec--week', h('div', 'sv-row-head', title, note), days), title, note, columns };
 }
 
-/** What a card adds when the screen has room, from the fullest; the first that fits is used. */
-const EXTRAS = ['week a b', 'week a', 'week', 'a b', 'a', ''];
-/** Bars shorter than this say nothing; taller than this only look big. */
-const WEEK_BARS_MIN = 30;
-const WEEK_BARS_MAX = 120;
-
 interface SideItem {
+  /** The lead item sits under the bar; the others follow it in one line. */
   value: string;
   label: string;
   lead?: boolean;
@@ -390,7 +353,7 @@ interface Card {
   nameBtn: HTMLButtonElement;
   goal: HTMLSelectElement | null;
   status: HTMLElement;
-  ring: Ring;
+  lead: Lead;
   side: HTMLElement;
   tips: HTMLInputElement | null;
   tipsBox: HTMLElement | null;
@@ -408,6 +371,11 @@ interface Card {
 /** Results of every account of a game, without drawing the game. Stays mounted between updates. */
 export class SimpleView {
   readonly root = h('div', 'panel-cell sv-cell');
+  /** The game's name, totals, Jogos/Eco/Ultra Eco and tools: on top of the cards, or in the column of the Palco look. */
+  readonly head = h('div', 'sv-head');
+  /** Filled by the app with the buttons that live elsewhere on the other screens. */
+  readonly levelSlot = h('div', 'sv-level');
+  readonly toolSlot = h('div', 'sv-tools');
   private readonly body = h('div', 'eco-body sv-body');
   private readonly top = h('div', 'sv-top');
   private readonly alerts = h('div', 'sv-alerts');
@@ -422,12 +390,12 @@ export class SimpleView {
   private fullList: { profileId: ProfileId; report: BestHuntReport | null; loading: boolean } | null = null;
   private readonly fullListEl = h('div', 'sv-full-list');
   private detailsKey = '';
-  private fitKey = '';
   private parts: DetailParts | null = null;
 
   constructor(private readonly host: SimpleViewHost) {
     this.root.append(this.body);
-    this.body.append(this.top, this.alerts, this.grid, this.details);
+    this.head.append(this.top, this.levelSlot, this.toolSlot);
+    this.body.append(this.head, this.alerts, this.grid, this.details);
     this.details.hidden = true;
   }
 
@@ -459,23 +427,12 @@ export class SimpleView {
       else this.updatePokeCard(card, state, game, profileId);
     }
     this.renderDetails(state, game);
-    this.fitExtras(JSON.stringify([key, area.width, area.height, this.alerts.offsetHeight]));
   }
 
-  /** Fills the space left under the cards with more information, and takes it back when it would scroll. */
-  private fitExtras(key: string): void {
-    if (this.root.offsetHeight === 0) return;
-    const limit = this.body.clientHeight - parseFloat(getComputedStyle(this.body).paddingBottom);
-    const left = (): number => limit - (this.grid.offsetTop + this.grid.offsetHeight);
-    if (key === this.fitKey && (!this.grid.dataset.extra || left() >= 0)) return;
-    this.fitKey = key;
-    this.grid.style.setProperty('--sv-week-bars', `${WEEK_BARS_MIN}px`);
-    for (const extra of EXTRAS) {
-      this.grid.dataset.extra = extra;
-      if (left() >= 0) break;
-    }
-    const bars = Math.min(WEEK_BARS_MAX, WEEK_BARS_MIN + Math.max(0, left() - 6));
-    this.grid.style.setProperty('--sv-week-bars', `${Math.floor(bars)}px`);
+  /** Puts the head in the column of the Palco look, or back over the cards. */
+  placeHead(column: HTMLElement | null): void {
+    const parent = column ?? this.body;
+    if (this.head.parentElement !== parent) parent.prepend(this.head);
   }
 
   /** Starts renaming an account from outside (F2 on the sidebar uses its own field). */
@@ -496,7 +453,7 @@ export class SimpleView {
     );
   }
 
-  /** The frame of a card is made once; updates only change the texts, the ring and the bars in it. */
+  /** The frame of a card is made once; updates only change the texts and the bars in it. */
   private buildCard(game: GameConfig, profileId: ProfileId): Card {
     const poke = game.id === 'pokeidle';
     const nameBtn = document.createElement('button');
@@ -536,38 +493,36 @@ export class SimpleView {
     moreBtn.className = 'btn btn-ghost btn-sm sv-more';
     moreBtn.addEventListener('click', () => this.toggleDetails(profileId));
 
-    const ring = buildRing();
-    const status = h('div', 'sv-row sv-row--status');
+    const lead = buildLead();
+    const status = h('div', 'sv-row--status');
     const side = h('div', 'sv-side');
     const mapNote = span('sv-dim');
     const maps = h('div', 'sv-maps');
     const bars = Array.from({ length: poke ? 3 : 2 }, buildBar);
     const facts = Array.from({ length: poke ? 15 : 12 }, buildFact);
-    if (poke) facts.slice(9).forEach((fact, i) => fact.el.classList.add(i < 3 ? 'sv-extra-a' : 'sv-extra-b'));
     const week = buildWeek();
     const chips = h('div', 'sv-chips');
     const wallet = h('div', 'sv-wallet');
     const title = (text: string): HTMLElement => h('h3', '', text);
-    const section = (...children: Child[]): HTMLElement => h('section', 'sv-row sv-sec', ...children);
-    const barNote = poke ? span('sv-dim sv-note', L`barra cheia: 24 h ou mais`) : null;
-    if (barNote) barNote.title = L`Quanto tempo de caça o estoque ainda dá, no ritmo desta sessão.`;
+    const section = (area: string, ...children: Child[]): HTMLElement => h('section', `sv-row sv-sec sv-sec--${area}`, ...children);
+    const barTitle = title(poke ? L`Suprimentos` : L`Espaço`);
+    if (poke) barTitle.title = `${L`Quanto tempo de caça o estoque ainda dá, no ritmo desta sessão.`} (${L`barra cheia: 24 h ou mais`})`;
 
     const el = h(
       'article',
       'sv-card',
-      h('div', 'sv-row sv-row--name', nameBtn, goal ? span('sv-goal-box', goal) : null),
-      status,
-      h('div', 'sv-row sv-row--ring', h('div', 'sv-hero', ring.el, side)),
-      section(h('div', 'sv-row-head', span('sv-head-title', title(poke ? L`Mapa` : L`Progresso`), ' ', mapNote), tipsBox), maps),
-      section(h('div', 'sv-row-head', title(poke ? L`Suprimentos` : L`Espaço`), barNote), ...bars.map((bar) => bar.el)),
-      section(title(poke ? L`Sessão` : L`Conta`), h('div', 'sv-stats', ...facts.map((fact) => fact.el))),
+      h('div', 'sv-row sv-row--name', nameBtn, status, goal ? span('sv-goal-box', goal) : null),
+      h('div', 'sv-row sv-row--lead', lead.el, side),
+      section('map', h('div', 'sv-row-head', span('sv-head-title', title(poke ? L`Mapa` : L`Progresso`), ' ', mapNote), tipsBox), maps),
+      section('bars', barTitle, h('div', 'sv-bars', ...bars.map((bar) => bar.el))),
+      section('facts', title(poke ? L`Sessão` : L`Conta`), h('div', 'sv-stats', ...facts.map((fact) => fact.el))),
       h('section', 'sv-row sv-sec sv-drops', title(poke ? L`Drops raros` : L`Baús`), chips),
       week.el,
       h('div', 'sv-row sv-foot', wallet, openBtn, moreBtn),
     );
     el.dataset.profile = profileId;
 
-    const card: Card = { el, nameBtn, goal, status, ring, side, tips, tipsBox, mapNote, maps, bars, facts, week, chips, wallet, openBtn, moreBtn };
+    const card: Card = { el, nameBtn, goal, status, lead, side, tips, tipsBox, mapNote, maps, bars, facts, week, chips, wallet, openBtn, moreBtn };
     return card;
   }
 
@@ -617,36 +572,35 @@ export class SimpleView {
   private renderTop(state: ViewerStateSnapshot, game: GameConfig): void {
     const lives = state.lives.openChannelIds.length;
     const ram = lives > 0 ? this.host.livesRamBytes() : null;
-    const facts: string[] = [];
-    if (game.profileIds.length > 1 && game.id === 'pokeidle') {
-      const views = game.profileIds.map((id) => ({ id, data: state.pokeIdleSummary.profiles[id] }));
-      const hunting = views.filter((v) => v.data?.status === 'hunting' && v.data.session);
-      facts.push(L`${hunting.length} de ${game.profileIds.length} caçando`);
-      const xp = hunting.reduce((sum, v) => sum + (v.data?.session?.trainerXpPerHour ?? 0), 0);
-      if (xp > 0) facts.push(`${short(xp)} XP/h`);
-      const shinyAccounts = views.filter((v) => goalOf(game, v.id) === 'shiny');
-      if (shinyAccounts.length > 0) {
-        facts.push(shinyCount(shinyAccounts.reduce((sum, v) => sum + (v.data?.session?.shiniesCaught ?? 0), 0)));
-      }
-      if (hunting.length > 0) {
-        const allProfit = hunting.every((v) => v.data?.session?.profitPerHour !== null);
-        const total = hunting.reduce((sum, v) => sum + ((allProfit ? v.data?.session?.profitPerHour : v.data?.session?.goldPerHour) ?? 0), 0);
-        facts.push(`${allProfit ? L`Lucro/h` : L`Ouro bruto/h`} ${short(total)}`);
-      }
+    const totals: Array<[value: string, label: string]> = [];
+    const open = lives > 0 ? L`Lives: ${lives} · ${ram === null ? '—' : `${(ram / 1024 ** 3).toLocaleString(lang(), { maximumFractionDigits: 1, minimumFractionDigits: 1 })} GB`}` : '';
+    if (game.id === 'pokeidle') {
+      const views = game.profileIds.map((id) => state.pokeIdleSummary.profiles[id]);
+      const hunting = views.flatMap((data) => (data?.status === 'hunting' && data.session ? [data.session] : []));
+      const allProfit = hunting.every((s) => s.profitPerHour !== null);
+      totals.push(
+        [`${hunting.length}/${game.profileIds.length}`, L`Caçando`],
+        [short(hunting.reduce((sum, s) => sum + s.trainerXpPerHour, 0)), L`XP/h`],
+        [short(hunting.reduce((sum, s) => sum + ((allProfit ? s.profitPerHour : s.goldPerHour) ?? 0), 0)), allProfit ? L`Lucro/h` : L`Ouro bruto/h`],
+        [num(views.reduce((sum, data) => sum + (data?.session?.shiniesCaught ?? 0), 0)), L`Shinies pegos`],
+      );
+    } else {
+      const read = game.profileIds.flatMap((id) => (state.panels[`${game.id}:${id}`]?.isCrashed ? [] : (state.valorIdle.profiles[id] ?? [])));
+      totals.push(
+        [`${read.length}/${game.profileIds.length}`, L`Jogando`],
+        [short(read.reduce((sum, save) => sum + save.xpPerMinute, 0)), L`XP por minuto`],
+        [short(read.reduce((sum, save) => sum + save.goldPerMinute, 0)), L`ouro por minuto`],
+        [num(read.reduce((sum, save) => sum + save.newItems, 0)), L`Itens novos`],
+      );
     }
-    patch(this.top, [game.name, facts, lives, ram === null ? null : Math.round(ram / 1e8)], () => {
-      const livesBtn =
-        lives > 0
-          ? (() => {
-              const btn = h('button', 'btn btn-ghost btn-sm sv-lives') as HTMLButtonElement;
-              btn.type = 'button';
-              btn.textContent = L`Lives: ${lives} · ${ram === null ? '—' : `${(ram / 1024 ** 3).toLocaleString(lang(), { maximumFractionDigits: 1, minimumFractionDigits: 1 })} GB`}`;
-              btn.title = L`Abre a janela Consumo`;
-              btn.addEventListener('click', () => this.host.openUsage());
-              return btn;
-            })()
-          : null;
-      return [h('h2', 'sv-title', game.name), facts.length > 0 ? span('sv-top-facts', facts.join(' · ')) : null, livesBtn];
+    patch(this.top, [game.name, totals, open], () => {
+      const livesBtn = open ? (h('button', 'btn btn-ghost btn-sm sv-lives', open) as HTMLButtonElement) : null;
+      if (livesBtn) {
+        livesBtn.type = 'button';
+        livesBtn.title = L`Abre a janela Consumo`;
+        livesBtn.addEventListener('click', () => this.host.openUsage());
+      }
+      return [h('h2', 'sv-title', game.name), h('div', 'sv-totals', ...totals.map(([value, label]) => h('div', 'sv-total', h('b', '', value), ' ', span('', label)))), livesBtn];
     });
   }
 
@@ -697,28 +651,25 @@ export class SimpleView {
   }
 
   private updateStatus(card: Card, kind: Kind, word: string, time: string, right: string): void {
-    patch(card.status, [kind, word, time, right], () => [
-      span(`sv-dot sv-dot--${KIND_TONE[kind]}`),
+    const tone = card.el.dataset.tone ?? KIND_TONE[kind];
+    patch(card.status, [tone, word, time, right], () => [
+      span(`sv-dot sv-dot--${tone}`),
       span('sv-status', word),
       time ? span('sv-dim', time) : null,
       right ? span('sv-dim sv-nick', right) : null,
     ]);
   }
 
-  /** What sits beside the ring: a few facts, each with its name under it, or one sentence. */
+  /** Under the bar: what it measures and when it ends; then the other facts, or one sentence. */
   private updateSide(card: Card, content: readonly SideItem[] | string): void {
-    patch(card.side, [content, this.state?.config.language], () =>
-      typeof content === 'string'
-        ? [h('p', 'sv-message', content)]
-        : content.map((item) =>
-            h(
-              'div',
-              `sv-side-item${item.lead ? ' sv-side-item--lead' : ''}`,
-              h('div', '', item.copy ? copyName(item.value) : h('b', '', item.value), item.after ? span('sv-dim', ` ${item.after}`) : null),
-              span('sv-dim', item.label),
-            ),
-          ),
-    );
+    patch(card.side, [content, this.state?.config.language], () => {
+      if (typeof content === 'string') return [h('p', 'sv-message', content)];
+      const item = (one: SideItem): HTMLElement =>
+        span('sv-side-item', one.copy ? copyName(one.value) : h('b', '', one.value), one.after ? h('b', '', ` · ${one.after}`) : null, ' ', span('sv-dim', one.label));
+      const lead = content.filter((one) => one.lead);
+      const rest = content.filter((one) => !one.lead);
+      return [...lead.map((one) => h('div', 'sv-side-lead', item(one))), h('div', 'sv-side-rest', ...rest.map(item))];
+    });
   }
 
   private updatePokeCard(card: Card, state: ViewerStateSnapshot, game: GameConfig, profileId: ProfileId): void {
@@ -747,12 +698,7 @@ export class SimpleView {
     const eta = hunting && data?.xpToNext && s && s.trainerXpPerHour > 0 ? spanText((data.xpToNext / s.trainerXpPerHour) * 3_600_000) : null;
     const levelText = level !== null ? L`Nv ${num(level)}` : '—';
     const percentText = percent !== null ? `${Math.floor(percent)}%` : '';
-    const ring = this.ringText(kind, goal, s, crashed);
-    setRing(card.ring, {
-      ...ring,
-      percent,
-      spoken: `${ring.value} ${ring.label}${level !== null && percentText ? `. ${L`${levelText}, ${percentText} do caminho para o próximo`}` : ''}`,
-    });
+    setLead(card.lead, { ...this.leadText(kind, goal, s, crashed), percent });
 
     if (kind === 'signin') this.updateSide(card, L`Entre na conta para começar`);
     else if (kind === 'broken') this.updateSide(card, error);
@@ -763,7 +709,9 @@ export class SimpleView {
       const active = data?.activePokemon ?? null;
       this.updateSide(card, [
         { value: levelText, after: percentText, label: eta ? L`próximo em ${eta}` : L`nível do treinador`, lead: true },
-        ...(trainer !== pokemon ? [{ value: trainer, label: L`XP treinador/h` }, { value: pokemon, label: L`XP Pokémon/h` }] : [{ value: trainer, label: L`XP/h` }]),
+        // For XP accounts the trainer's pace is already the main number.
+        ...(goal === 'xp' ? [] : [{ value: trainer, label: trainer !== pokemon ? L`XP treinador/h` : L`XP/h` }]),
+        ...(trainer !== pokemon ? [{ value: pokemon, label: L`XP Pokémon/h` }] : []),
         active
           ? { value: active.name, copy: true, label: active.level !== null ? L`ativo, Nv ${num(active.level)}` : L`Pokémon ativo` }
           : { value: '—', label: L`Pokémon ativo` },
@@ -845,7 +793,7 @@ export class SimpleView {
       const value = series.totals[i];
       // Three digits are enough here, and they fit the narrow column: "283 M", "1,2 B".
       setText(column.value, value > 0 ? short(Number(value.toPrecision(3))).replace(/[.,]0(?=\s|$)/, '') : series.recorded[i] ? '0' : '—');
-      const height = value > 0 ? `max(3px, calc(var(--sv-week-bars) * ${(value / max).toFixed(3)}))` : '0px';
+      const height = value > 0 ? `max(3px, calc(26px * ${(value / max).toFixed(3)}))` : '0px';
       if (column.bar.dataset.height !== height) {
         column.bar.dataset.height = height;
         column.bar.style.height = height;
@@ -854,9 +802,9 @@ export class SimpleView {
     });
   }
 
-  /** The number in the middle of the ring and its caption, or the state when there is no pace. */
-  private ringText(kind: Kind, goal: AccountGoal, s: PokeIdleSessionTotals | null, crashed: boolean): Pick<RingData, 'value' | 'label' | 'words'> {
-    const word = (value: string, label = ''): Pick<RingData, 'value' | 'label' | 'words'> => ({ value, label, words: true });
+  /** The main number and its caption, or the state when there is no pace. */
+  private leadText(kind: Kind, goal: AccountGoal, s: PokeIdleSessionTotals | null, crashed: boolean): Pick<LeadData, 'value' | 'label' | 'words'> {
+    const word = (value: string, label = ''): Pick<LeadData, 'value' | 'label' | 'words'> => ({ value, label, words: true });
     if (kind === 'human') return word(L`Pede verificação`);
     if (kind === 'stopped') return word(L`Parado`, L`sem caçar`);
     if (kind === 'city') return word(L`Fora da caça`);
@@ -961,18 +909,19 @@ export class SimpleView {
     const bagTone = read ? toneOf(read.items, read.itemCap) : 'neutral';
     this.setLook(card, kind, read ? (bagTone === 'neutral' ? 'ok' : bagTone) : KIND_TONE[kind], 'xp');
     const vipLeft = read?.vipEnd ? read.vipEnd - Date.now() : 0;
-    this.updateStatus(card, kind, read ? L`Jogando` : statusWord(kind), '', read ? (vipLeft > 0 ? L`VIP por ${spanText(vipLeft)}` : L`Sem VIP`) : '');
+    const bagText = bagTone === 'danger' ? L`mochila cheia` : L`mochila quase cheia`;
+    this.updateStatus(card, kind, !read ? statusWord(kind) : bagTone === 'neutral' ? L`Jogando` : bagText.charAt(0).toLocaleUpperCase() + bagText.slice(1), '', read ? (vipLeft > 0 ? L`VIP por ${spanText(vipLeft)}` : L`Sem VIP`) : '');
 
-    const ring: Pick<RingData, 'value' | 'label' | 'words'> = read
-      ? { value: `${num(read.items)}/${num(read.itemCap)}`, label: bagTone === 'danger' ? L`mochila cheia` : bagTone === 'warn' ? L`mochila quase cheia` : L`itens na mochila` }
+    const lead: Pick<LeadData, 'value' | 'label' | 'words'> = read
+      ? { value: short(read.xpPerMinute), label: L`XP por minuto` }
       : { value: kind === 'broken' ? (panel?.isCrashed ? L`Travou` : L`Não abriu`) : L`Lendo`, label: '', words: true };
-    setRing(card.ring, { ...ring, percent: read && read.itemCap > 0 ? (read.items / read.itemCap) * 100 : null, spoken: `${ring.value} ${ring.label}`.trim() });
+    setLead(card.lead, { ...lead, percent: read && read.itemCap > 0 ? (read.items / read.itemCap) * 100 : null });
 
     if (kind === 'broken') this.updateSide(card, panel?.isCrashed ? L`A conta travou.` : L`A conta não carregou.`);
     else if (!read) this.updateSide(card, L`Entre na conta do ValorIdle aqui no hub. A primeira leitura leva até 1 minuto.`);
     else {
       this.updateSide(card, [
-        { value: short(read.xpPerMinute), label: L`XP por minuto`, lead: true },
+        { value: `${num(read.items)}/${num(read.itemCap)}`, label: bagTone === 'danger' ? L`mochila cheia` : bagTone === 'warn' ? L`mochila quase cheia` : L`itens na mochila`, lead: true },
         { value: short(read.goldPerMinute), label: L`ouro por minuto` },
         { value: num(read.partyLevel), label: L`nível do time` },
       ]);
@@ -1198,7 +1147,7 @@ export class SimpleView {
       const fact = (label: string, value: string): HTMLElement => h('div', 'sv-fact', span('', label), span(''), span('sv-num', value));
       return [
         busy
-          ? h('p', 'sv-dim', L`Simulando as lutas. Costuma levar de 1 a 4 minutos; em PC com poucos núcleos, até 20.`)
+          ? h('p', 'sv-dim', analysis?.kind === 'new' ? L`Simulando as lutas. Costuma levar de 5 a 15 minutos; em PC com poucos núcleos, mais.` : L`Simulando as lutas. Costuma levar de 1 a 4 minutos; em PC com poucos núcleos, até 20.`)
           : analysis?.error
             ? h('p', 'sv-note sv-text--warn', analysis.error)
             : !result

@@ -10,14 +10,16 @@ import {
   refineRows,
   transferPlans,
   valorPlan,
+  ownedOf,
   type ValorFuseKind,
+  type ValorOwnedId,
   valorRefineStep,
   type ValorPlan,
   type ValorPlanRequest,
   type ValorRefineTarget,
 } from '../shared/valoridle-actions';
 import { farmStageOf, readFarm } from '../shared/valoridle-farm';
-import { valorHeroName, valorItemName, valorRarityName } from '../shared/valoridle-export';
+import { valorRarityName } from '../shared/valoridle-export';
 import { assertValorReady, freshValorSave } from './valor-apply';
 import type { ValorJobKind, ValorJobState, ValorPageState } from '../shared/valoridle-jobs';
 import type { ValorAction } from '../shared/valoridle-swaps';
@@ -45,6 +47,8 @@ export interface ValorGameDeps {
   onChange: () => void;
   now?: () => number;
   wait?: (ms: number) => Promise<void>;
+  /** A hidden page may sleep and keep an old drawing: woken before its screen is read or pressed. */
+  wake?: (profileId: string) => Promise<void>;
 }
 
 interface Deps extends ValorGameDeps {
@@ -52,6 +56,8 @@ interface Deps extends ValorGameDeps {
   keep: (profileId: string) => number[];
   /** Heroes the last analysis wants in the team. */
   keepHeroes: (profileId: string) => number[];
+  /** Pets the last analyses chose. */
+  keepPets: (profileId: string) => string[];
 }
 
 type Save = NonNullable<ReturnType<typeof parseValorSave>>;
@@ -72,14 +78,23 @@ const GROUPS_PER_CALL = 25;
 /** From Lendário up the game takes ten groups per click. */
 const GROUPS_TOP = 10;
 const TOP_RARITY = 4;
+/** Opening the pets of the Forge asks the server for them, and it takes no other order meanwhile. */
+const PETS_LOAD_MS = 6_000;
+/** The buttons of the Forge for each kind. */
+const FORGE = { item: { pick: 'fgPick', one: 'fgFuse', all: 'fgFuseAll' }, hero: { pick: 'fgPick', one: 'fgFuse', all: 'fgFuseAll' }, pet: { pick: 'fgPetPick', one: 'fgPetFuse', all: 'fgPetFuseAll' } } as const;
 const MAX_STEPS = 600;
 
 class Stop extends Error {}
 
-const ownedOf = (save: Save, kind: ValorFuseKind): Item[] => (kind === 'hero' ? save.heroes : save.items) as Item[];
 const itemOf = (save: Save, id: number): Item | undefined => (save.items as Item[]).find((item) => item.id === id);
 /** What the Forge wrote of the last 80 combinations: the only sure way to tell its items from a drop. */
 const forgeLog = (save: Save, kind: ValorFuseKind): Item[] => (Array.isArray(save.fgLog) ? (save.fgLog as Item[]).filter((row) => row?.k === 'fu' && row.kind === kind) : []);
+/** The Forge writes no log for pets: what is new, unless an egg hatched meanwhile and it is not clear which is which. */
+function madePets(before: Save, after: Save, rarity: number, done: number): Array<{ id: ValorOwnedId; up: boolean }> {
+  const had = new Set(ownedOf(before, 'pet').map((one) => one.id));
+  const made = ownedOf(after, 'pet').filter((one) => !had.has(one.id) && (one.rarity === rarity || one.rarity === rarity + 1));
+  return made.length === done ? made.map((one) => ({ id: one.id, up: one.rarity > rarity })) : [];
+}
 const num = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
 
 /** Forge and EXP transfer, pressed in the game after the person confirmed them, one job per account. */
@@ -104,7 +119,7 @@ export class ValorActions {
 
   async plan(profileId: string, request: ValorPlanRequest): Promise<ValorPlan> {
     const save = await this.deps.read(profileId);
-    const plan = save ? valorPlan(save, request, new Set(this.deps.keep(profileId)), new Set(this.deps.keepHeroes(profileId)), farmStageOf(save)) : null;
+    const plan = save ? valorPlan(save, request, new Set(this.deps.keep(profileId)), new Set(this.deps.keepHeroes(profileId)), farmStageOf(save), new Set(this.deps.keepPets(profileId))) : null;
     if (!plan) throw new Error(L`Não achei o save: abra o ValorIdle no hub e entre na conta.`);
     return plan;
   }
@@ -146,7 +161,7 @@ export class ValorActions {
           let after: Item | null = null;
           for (let press = 0; press < TRIES && !after; press += 1) {
             this.check(profileId);
-            await assertValorReady(this.deps, profileId);
+            await this.ready(profileId);
             await this.deps.press(profileId, { act: 'fgGo', id: row.itemId });
             await this.deps.press(profileId, { act: 'fgRefine' });
             after = await this.until(profileId, ANSWER_MS, (now) => {
@@ -175,11 +190,13 @@ export class ValorActions {
    * With VIP the game's own "Combinar todos" does a whole rarity at once, whenever it would take nothing
    * that has to stay.
    */
-  fuse(profileId: string, to: number, confirmed: readonly number[], heroes: readonly number[] = []): Promise<void> {
+  fuse(profileId: string, to: number, confirmed: readonly number[], heroes: readonly number[] = [], pets: readonly string[] = []): Promise<void> {
     return this.job(profileId, 'fuse', async (job) => {
+      const part = (kind: ValorFuseKind, keep: ValorOwnedId[], allowed: readonly ValorOwnedId[]) => ({ kind, keep: new Set(keep), allowed: new Set(allowed) });
       const parts = [
-        { kind: 'item' as const, keep: new Set(this.deps.keep(profileId)), allowed: new Set(confirmed) },
-        { kind: 'hero' as const, keep: new Set(this.deps.keepHeroes(profileId)), allowed: new Set(heroes) },
+        part('item', this.deps.keep(profileId), confirmed),
+        part('hero', this.deps.keepHeroes(profileId), heroes),
+        part('pet', this.deps.keepPets(profileId), pets),
       ].filter(({ allowed }) => allowed.size > 0);
       const first = await this.save(profileId);
       job.total = parts.reduce((sum, { kind, keep, allowed }) => sum + fusePlan(first, to, keep, allowed, kind).fusions, 0);
@@ -187,8 +204,9 @@ export class ValorActions {
       await this.deps.press(profileId, { act: 'tab', tab: 'forja' });
       await this.deps.press(profileId, { act: 'fgTab', v: 'combinar' });
       for (const { kind, keep, allowed } of parts) {
-        const poolOf = (save: Save, rarity: number): number[] => fusePool(save, rarity, keep, kind).flatMap(({ id }) => (allowed.has(id) ? [id] : []));
+        const poolOf = (save: Save, rarity: number): ValorOwnedId[] => fusePool(save, rarity, keep, kind).flatMap(({ id }) => (allowed.has(id) ? [id] : []));
         await this.deps.press(profileId, { act: 'fgKind', v: kind });
+        if (kind === 'pet') await this.wait(PETS_LOAD_MS);
         for (let rarity = 0; rarity < to; rarity += 1) {
           for (let guard = 0; guard < MAX_STEPS; guard += 1) {
             this.check(profileId);
@@ -203,16 +221,17 @@ export class ValorActions {
             if (four.length < 4) break;
             // Chosen again each time: it also clears picks left over from a try that failed.
             await this.deps.press(profileId, { act: 'fgR', v: rarity });
-            for (const id of four) await this.deps.press(profileId, { act: 'fgPick', id });
-            await this.deps.press(profileId, { act: 'fgFuse' });
-            const had = new Set(ownedOf(save, kind).map((item) => num(item.id)));
-            const after = await this.until(profileId, ANSWER_MS, (now) => (four.every((id) => !ownedOf(now, kind).some((one) => num(one.id) === id)) ? now : null));
+            for (const id of four) await this.deps.press(profileId, { act: FORGE[kind].pick, id });
+            await this.deps.press(profileId, { act: FORGE[kind].one });
+            const had = new Set(ownedOf(save, kind).map((one) => one.id));
+            const after = await this.until(profileId, ANSWER_MS, (now) => (four.every((id) => !ownedOf(now, kind).some((one) => one.id === id)) ? now : null));
             if (!after) throw new Stop(L`O jogo não confirmou a combinação. Confira na Forja antes de tentar de novo.`);
             // Nothing else of the Forge's two possible rarities is new in these seconds.
-            const made = ownedOf(after, kind).filter((item) => !had.has(num(item.id)) && (num(item.r) === rarity || num(item.r) === rarity + 1));
-            if (made.length === 1) allowed.add(num(made[0].id));
+            const made = ownedOf(after, kind).filter((one) => !had.has(one.id) && (one.rarity === rarity || one.rarity === rarity + 1));
+            if (made.length === 1) allowed.add(made[0].id);
+            if (kind === 'pet') await this.closePetStage(profileId);
             job.done = Math.min(job.total, job.done + 1);
-            for (const item of made.filter((one) => num(one.r) > rarity)) this.line(job, L`Subiu: ${kind === 'hero' ? valorHeroName(item.a) : valorItemName(item.nm)} (${valorRarityName(item.r)})`);
+            for (const one of made.filter((each) => each.rarity > rarity)) this.line(job, L`Subiu: ${one.name} (${valorRarityName(one.rarity)})`);
             this.deps.onChange();
           }
         }
@@ -222,13 +241,13 @@ export class ValorActions {
   }
 
   /** One click of the game's "Combinar todos": returns what came out of it. */
-  private async fuseAll(profileId: string, job: ValorJobState, save: Save, rarity: number, pool: readonly number[], kind: ValorFuseKind): Promise<number[]> {
-    const groups = Math.min(Math.floor(pool.length / 4), rarity >= TOP_RARITY ? GROUPS_TOP : Number.POSITIVE_INFINITY);
+  private async fuseAll(profileId: string, job: ValorJobState, save: Save, rarity: number, pool: readonly ValorOwnedId[], kind: ValorFuseKind): Promise<ValorOwnedId[]> {
+    const groups = Math.min(Math.floor(pool.length / 4), rarity >= TOP_RARITY ? GROUPS_TOP : kind === 'pet' ? GROUPS_PER_CALL : Number.POSITIVE_INFINITY);
     const logged = new Set(forgeLog(save, kind).map((row) => num(row.id)));
     await this.deps.press(profileId, { act: 'fgR', v: rarity });
-    await this.deps.press(profileId, { act: 'fgFuseAll' });
+    await this.deps.press(profileId, { act: FORGE[kind].all });
     const gone = (now: Save): number => {
-      const left = new Set(ownedOf(now, kind).map((item) => num(item.id)));
+      const left = new Set(ownedOf(now, kind).map((one) => one.id));
       return pool.filter((id) => !left.has(id)).length;
     };
     // The game may take only part of them: the next round goes on from there.
@@ -237,12 +256,19 @@ export class ValorActions {
     const done = Math.floor(gone(after) / 4);
     if (done === 0) throw new Stop(L`O jogo não confirmou a combinação. Confira na Forja antes de tentar de novo.`);
     await this.deps.press(profileId, { act: 'fgAllSkip' });
-    const made = forgeLog(after, kind).filter((row) => num(row.r) === rarity && !logged.has(num(row.id)));
+    const made = kind === 'pet' ? madePets(save, after, rarity, done) : forgeLog(after, kind).filter((row) => num(row.r) === rarity && !logged.has(num(row.id))).map((row) => ({ id: num(row.id), up: Boolean(row.up) }));
     const up = made.filter((row) => row.up).length;
     job.done = Math.min(job.total, job.done + done);
     this.line(job, L`${valorRarityName(rarity)}: combinou ${done} de uma vez · viraram ${valorRarityName(rarity + 1)}: ${up}`);
     this.deps.onChange();
-    return made.map((row) => num(row.id));
+    return made.map((row) => row.id);
+  }
+
+  /** The animation of a pet stays on the screen until two touches: one shows the pet, the other leaves. */
+  private async closePetStage(profileId: string): Promise<void> {
+    await this.deps.press(profileId, { act: 'petStage' });
+    await this.wait(1_000);
+    await this.deps.press(profileId, { act: 'petStage' });
   }
 
   /** Consumes exactly the hero whose name the person confirmed. */
@@ -275,7 +301,7 @@ export class ValorActions {
     const turn = this.deps.runExclusive(profileId, async () => {
       let tab = '';
       try {
-        tab = (await assertValorReady(this.deps, profileId)).tab;
+        tab = (await this.ready(profileId)).tab;
         job.status = 'running';
         this.deps.onChange();
         await work(job);
@@ -302,8 +328,14 @@ export class ValorActions {
   }
 
 
+  /** Awake, and nobody asked for by the game. */
+  private async ready(profileId: string): Promise<ValorPageState> {
+    await this.deps.wake?.(profileId).catch(() => undefined);
+    return assertValorReady(this.deps, profileId);
+  }
+
   private async save(profileId: string): Promise<Save> {
-    await assertValorReady(this.deps, profileId);
+    await this.ready(profileId);
     const save = parseValorSave(await freshValorSave(this.deps, profileId));
     if (!save) throw new Stop(L`Não achei o save: abra o ValorIdle no hub e entre na conta.`);
     return save;
@@ -314,7 +346,7 @@ export class ValorActions {
       await this.wait(LOOK_MS);
       this.check(profileId);
       // Nothing is pressed, not even for a fresh save, while the game asks for a person.
-      await assertValorReady(this.deps, profileId);
+      await this.ready(profileId);
       const save = parseValorSave(await freshValorSave(this.deps, profileId));
       const found = save && look(save);
       if (found) return found;

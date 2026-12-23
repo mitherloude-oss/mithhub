@@ -231,6 +231,9 @@ export function valorContext(saveText: string, market: readonly ValorMarketRow[]
 export const valorRarityName = (r: unknown): string => rarity(r);
 export const valorHeroRole = (a: unknown): string => agent(a).role;
 export const valorHeroName = (a: unknown): string => agent(a).name;
+export const valorAbilityNames = (a: unknown, chosen: readonly number[]): string[] => chosen.flatMap((i) => D.agents[num(a)]?.abilities[i]?.[0] ?? []);
+export const valorPetName = (species: unknown): string => D.petNames[String(species)] ?? String(species);
+
 /** Name, rarity and bonus of a pet of the save; empty when there is none. */
 export function valorPetText(value: unknown): string {
   const pet = dict(value);

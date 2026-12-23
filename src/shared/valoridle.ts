@@ -1,3 +1,6 @@
+import type { ValorOrgReports } from './valor-org';
+import type { ValorTradeRun } from './valor-trade';
+import { altStock, type ValorAltGives, type ValorAltReport } from './valor-alt';
 import type { ValorWorth } from './valor-worth';
 import { bestChestStage, chestPowerLimit, chestStillDrops, isValorBoss } from './valor-stages';
 import { valorStageName, valorHeroName, valorPetText } from './valoridle-export';
@@ -6,6 +9,8 @@ import { valorStageName, valorHeroName, valorPetText } from './valoridle-export'
 export interface ValorIdleSummary {
   /** When the game last saved; stops moving when the game is stuck or logged out. */
   savedAt: number | null;
+  /** Things of Epic or better the game lets out in a trade: all of them, and only the idle ones. */
+  tradable: Record<ValorAltGives, number>;
   frontier: number;
   /** The game's "Avançar sozinho": each win moves the team to the next stage. */
   advancing: boolean;
@@ -123,6 +128,8 @@ export interface ValorAnalysisResult {
   carries?: string[];
   /** Market buys that would help but cost more than the account has left (up to 3). */
   overBudget?: string[];
+  /** False when the search ended before running out of changes: asking again may find more. */
+  settled?: boolean;
   /** Balance in diamonds and gold, and what the suggested buys cost in each. */
   balance?: string;
   /** The best use of each rare piece that is still free and what it would lose or gain there, as the tool writes it. */
@@ -172,8 +179,8 @@ export interface ValorDuel {
   winsFrom: number | null;
 }
 
-/** What the analysis looks at: the new things, the whole bag, the Market on the screen or the stages. */
-export const VALOR_ANALYSES = ['new', 'all', 'pets', 'market', 'worth', 'stages'] as const;
+/** What the analysis looks at: the whole account ('new'), only its heroes, items or pets, the Market or the stages. */
+export const VALOR_ANALYSES = ['new', 'heroes', 'items', 'pets', 'market', 'worth', 'stages', 'alt', 'org', 'orgItems'] as const;
 export type ValorAnalysisKind = (typeof VALOR_ANALYSES)[number];
 
 export const VALOR_PET_GOALS = ['xp', 'boss'] as const;
@@ -248,6 +255,14 @@ export interface ValorAnalysisState {
   worth: ValorWorth | null;
   /** Best pets for each goal; `applied` is the goal whose pets were last asked for. */
   pets: (Record<ValorPetGoal, ValorPetPlan> & { applied: ValorPetGoal | null }) | null;
+  /** What the other accounts would give to this one, and what it costs them. */
+  alt: ValorAltReport | null;
+  /** Accounts that are no longer as that analysis saw them. */
+  altChanged: string[];
+  /** Every account organized in one go; only the main account has it. */
+  org: ValorOrgReports;
+  /** Things of those answers that already left their account, by `orgKey`. */
+  orgGone: string[];
   /** Simulated chance of the team of today against the boss of the frontier. */
   boss: { stage: number; wins: number } | null;
   swaps: ValorSwapState;
@@ -261,6 +276,8 @@ export interface ValorIdleSnapshot {
   analyses: Record<string, ValorAnalysisState>;
   /** The account whose Market the hub is reading for all, and how many listings it has so far. */
   readingMarket: { profileId: string; read: number } | null;
+  /** The trades the hub is putting together, or how the last round ended. */
+  trading: ValorTradeRun | null;
 }
 
 export function emptyValorAnalysis(): ValorAnalysisState {
@@ -276,6 +293,10 @@ export function emptyValorAnalysis(): ValorAnalysisState {
     stages: null,
     worth: null,
     pets: null,
+    alt: null,
+    altChanged: [],
+    org: { items: null, heroes: null },
+    orgGone: [],
     boss: null,
     swaps: { status: 'idle', left: 0, total: 0, canUndo: false, error: null },
     moving: null,
@@ -381,6 +402,7 @@ export function summarizeValorSave(text: string): ValorIdleSummary | null {
     stages: stages.filter(({ stage, chestPower }) => (power === null ? chestPower !== null : chestStillDrops(power, stage))).slice(0, 8),
     power,
     chestStage: power === null ? null : bestChestStage({ power, frontier, stages }),
+    tradable: altStock(text),
     stuck: trying && losses >= STUCK_LOSSES ? { stage: frontier, losses } : null,
   };
 }
@@ -521,6 +543,7 @@ export function parseValorAnalysis(text: string, finishedAt: number, seconds: nu
     stayedOut: lines(raw.explica),
     carries: lines(raw.carrega),
     overBudget: lines(raw.caros),
+    settled: raw.convergiu !== false,
     balance: typeof raw.saldo === 'string' && raw.saldo ? raw.saldo : undefined,
     spareItems: lines(raw.paradas),
     skipped: { items: num(dict(raw.cortes).itens), heroes: num(dict(raw.cortes).herois), copies: num(dict(raw.cortes).copias) },

@@ -24,15 +24,20 @@ export interface HubAlertInput {
   abandoned?: string[];
   /** PokeIdle accounts that keep losing the whole team in the same hunt. */
   keepFalling?: string[];
-  /** PokeIdle accounts whose page passed HEAVY_PAGE_MB. */
+  /** PokeIdle accounts whose page passed HEAVY_PAGE_MB (only told with the automatic reload off). */
   heavy?: string[];
+  /** The same for ValorIdle. */
+  valorHeavy?: string[];
   /** PokeIdle accounts seen hunting since the hub opened: only those can have left a hunt. */
   huntedSinceStart?: string[];
 }
 
 /** Supplies about to run out: under 2 hours left, still above zero (zero has its own alert). */
 const LOW_SUPPLY_HOURS = 2;
-/** A fresh page takes about 300 MB; one open for five hours was measured at 4 GB. */
+/**
+ * A fresh PokeIdle page takes about 300 MB, and one open for five hours was measured at 4 GB; a fresh
+ * ValorIdle page takes 400-700 MB, and three reached 4-7 GB in one night.
+ */
 export const HEAVY_PAGE_MB = 2_048;
 const LEFT_HUNT_MS = 10 * 60_000;
 
@@ -91,8 +96,10 @@ export function currentHubAlerts(input: HubAlertInput, now: number): HubAlert[] 
       message: L`O Auto XP foi desligado: o jogo não aceitou a troca de mapa 3 vezes.`,
     });
   }
-  for (const profileId of input.heavy ?? []) {
-    alerts.push({ key: `pokeidle:${profileId}:memory`, gameId: 'pokeidle', profileId, message: L`A página passou de 2 GB de memória e deixa o PC lento. Recarregue a conta para liberar.` });
+  for (const [gameId, heavy] of [['pokeidle', input.heavy], ['valoridle', input.valorHeavy]] as const) {
+    for (const profileId of heavy ?? []) {
+      alerts.push({ key: `${gameId}:${profileId}:memory`, gameId, profileId, message: L`A página passou de 2 GB de memória e deixa o PC lento. Recarregue a conta para liberar.` });
+    }
   }
   for (const [profileId, save] of Object.entries(input.valoridle)) {
     const add = (kind: string, message: string): void => {

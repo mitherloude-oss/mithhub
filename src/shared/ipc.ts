@@ -13,11 +13,13 @@ import type {
 import type { LiveBonus } from './live-redeem';
 import type { LiveCheckMinutes } from './live-rotation';
 import type { SystemMetricsSnapshot } from './metrics';
+import type { AppLook } from './look';
 import type { AppPalette } from './palette';
 import type { GameLinkInfo } from './game-link';
 import type { AutoHuntEntry } from './pokeidle-autohunt';
 import type { BestHuntReport } from './pokeidle-hunts';
 import type { UpdateSnapshot } from './updater';
+import type { ValorTradeStep } from './valor-trade';
 import type { ValorPetGoal } from './valoridle';
 import type { ValorMarketFilters } from './valor-market';
 import type { ValorAnalysisKind } from './valoridle';
@@ -68,9 +70,12 @@ export const IPC_CHANNELS = {
   setHubAlerts: 'idle-viewer:set-hub-alerts',
   setGoodNews: 'idle-viewer:set-good-news',
   setReloadHeavy: 'idle-viewer:set-reload-heavy',
+  setEcoLevel: 'idle-viewer:set-eco-level',
   restartToNewVersion: 'idle-viewer:restart-to-new-version',
   valorAnalyze: 'idle-viewer:valor-analyze',
   valorStop: 'idle-viewer:valor-stop',
+  valorTrade: 'idle-viewer:valor-trade',
+  valorTradeStop: 'idle-viewer:valor-trade-stop',
   valorCopy: 'idle-viewer:valor-copy',
   valorApply: 'idle-viewer:valor-apply',
   valorStage: 'idle-viewer:valor-stage',
@@ -81,6 +86,7 @@ export const IPC_CHANNELS = {
   valorEverything: 'idle-viewer:valor-everything',
   valorStopJob: 'idle-viewer:valor-stop-job',
   setValorFarm: 'idle-viewer:set-valor-farm',
+  setValorAltDonor: 'idle-viewer:set-valor-alt-donor',
   valorFarmNow: 'idle-viewer:valor-farm-now',
   valorPets: 'idle-viewer:valor-pets',
   setValorMarket: 'idle-viewer:set-valor-market',
@@ -88,10 +94,13 @@ export const IPC_CHANNELS = {
   hideToTray: 'idle-viewer:hide-to-tray',
   setTheme: 'idle-viewer:set-theme',
   setPalette: 'idle-viewer:set-palette',
+  setLook: 'idle-viewer:set-look',
   setLanguage: 'idle-viewer:set-language',
   openPanelDevTools: 'idle-viewer:open-panel-devtools',
   focusPanelPopup: 'idle-viewer:focus-panel-popup',
   recoverPanel: 'idle-viewer:recover-panel',
+  panelPicture: 'idle-viewer:panel-picture',
+  showPanelLive: 'idle-viewer:show-panel-live',
   saveConfig: 'idle-viewer:save-config',
   addGame: 'idle-viewer:add-game',
   updateGame: 'idle-viewer:update-game',
@@ -208,11 +217,17 @@ export interface IdleViewerApi {
   setHubAlerts(enabled: boolean): Promise<ViewerStateSnapshot>;
   setGoodNews(kind: string, enabled: boolean): Promise<ViewerStateSnapshot>;
   setReloadHeavy(enabled: boolean): Promise<ViewerStateSnapshot>;
+  /** Night mode: games and streams keep running, everything draws and reads less, and on turning it on the hub goes to the tray. */
+  /** off: the games on screen; eco: the game on screen shows only its numbers; ultra: all of them, at the slowest pace. */
+  setEcoLevel(level: 'off' | 'eco' | 'ultra'): Promise<ViewerStateSnapshot>;
   restartToNewVersion(): Promise<void>;
   /** Puts the accounts in line to be analyzed, one at a time; the results arrive in the state. */
   valorAnalyze(profileIds: readonly ProfileId[], kind?: ValorAnalysisKind, allRarities?: boolean): Promise<ViewerStateSnapshot>;
   /** Stops the running analysis and empties the line. */
   valorStop(): Promise<ViewerStateSnapshot>;
+  /** Puts together the trades of the kept "Organizar todas" answer; the person confirms each one in the game. */
+  valorTrade(profileId: ProfileId, heroes: boolean, step: ValorTradeStep): Promise<ViewerStateSnapshot>;
+  valorTradeStop(): Promise<ViewerStateSnapshot>;
   valorCopy(profileId: ProfileId): Promise<ValorCopyReport>;
   /** Plays this ValorIdle stage; null goes back to the frontier. */
   valorStage(profileId: ProfileId, stage: number | null): Promise<ViewerStateSnapshot>;
@@ -223,10 +238,12 @@ export interface IdleViewerApi {
   /** These start the work and return: the progress of each account comes in the snapshot. */
   valorRefine(profileId: ProfileId, targets: ValorRefineTarget[], limit: { fragments: number; gold: number }): Promise<ViewerStateSnapshot>;
   valorTransfer(profileId: ProfileId, pair: { fromHeroId: number; toHeroId: number; fromLabel: string }): Promise<ViewerStateSnapshot>;
-  valorFuse(profileId: ProfileId, to: number, itemIds: number[], heroIds: number[]): Promise<ViewerStateSnapshot>;
+  valorFuse(profileId: ProfileId, to: number, itemIds: number[], heroIds: number[], petIds: string[]): Promise<ViewerStateSnapshot>;
   valorEverything(profileId: ProfileId, targets: ValorRefineTarget[], limit: { fragments: number; gold: number }): Promise<ViewerStateSnapshot>;
   valorStopJob(profileId: ProfileId): Promise<ViewerStateSnapshot>;
   setValorFarm(profileId: ProfileId, enabled: boolean): Promise<ViewerStateSnapshot>;
+  /** Whether this account gives things in the ALT analysis of the others. */
+  setValorAltDonor(profileId: ProfileId, gives: boolean): Promise<ViewerStateSnapshot>;
   valorFarmNow(profileId: ProfileId): Promise<ViewerStateSnapshot>;
   valorPets(profileId: ProfileId, goal: ValorPetGoal): Promise<ViewerStateSnapshot>;
   setValorMarket(filters: ValorMarketFilters): Promise<ViewerStateSnapshot>;
@@ -235,10 +252,14 @@ export interface IdleViewerApi {
   hideToTray(): Promise<void>;
   setTheme(theme: AppTheme): Promise<ViewerStateSnapshot>;
   setPalette(palette: AppPalette): Promise<ViewerStateSnapshot>;
+  setLook(look: AppLook): Promise<ViewerStateSnapshot>;
   setLanguage(language: AppLanguage): Promise<ViewerStateSnapshot>;
   openPanelDevTools(gameId: string, profileId: ProfileId): Promise<void>;
   focusPanelPopup(gameId: string, profileId: ProfileId): Promise<void>;
   recoverPanel(gameId: string, profileId: ProfileId): Promise<void>;
+  /** Data URL of the picture shown in place of the page, or null. */
+  panelPicture(gameId: string, profileId: ProfileId): Promise<string | null>;
+  showPanelLive(gameId: string, profileId: ProfileId): Promise<void>;
   saveConfig(config: AppConfig): Promise<ViewerStateSnapshot>;
   addGame(game: GameConfig): Promise<ViewerStateSnapshot>;
   updateGame(game: GameConfig): Promise<ViewerStateSnapshot>;

@@ -2,9 +2,7 @@ import type { HunteraAnalyzerItem, HunteraEcoProfileSnapshot } from '../shared/h
 import type { IdleViewerApi } from '../shared/ipc.js';
 import type { MisterFcEcoProfileSnapshot } from '../shared/misterfc.js';
 import type { PokeIdleProfileView } from '../shared/pokeidle.js';
-import type { HuntForecast, HuntSummary } from '../shared/pokeidle-hunts.js';
 import type { GameConfig, ProfileId, ViewerStateSnapshot } from '../shared/types.js';
-import type { ValorChest } from '../shared/valoridle.js';
 import type { EcoTranslations } from './eco-i18n.js';
 import type { RendererTranslations } from './i18n.js';
 import { compactNumber } from './format.js';

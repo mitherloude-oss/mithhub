@@ -1,4 +1,4 @@
-import { valorHeroName, valorItemName, valorRarityName, valorSlotName } from './valoridle-export';
+import { valorHeroName, valorItemName, valorPetName, valorRarityName, valorSlotName } from './valoridle-export';
 import { VALOR_RULES as R } from './valoridle-rules-data';
 import type { ValorSetup } from './valoridle-swaps';
 
@@ -74,13 +74,15 @@ export interface ValorTransferPlan {
   blocked: null | 'gone' | 'locked' | 'in-use' | 'equipped' | 'wanted' | 'no-item' | 'same' | 'divine';
 }
 
-export type ValorFuseKind = 'item' | 'hero';
+export type ValorFuseKind = 'item' | 'hero' | 'pet';
+/** Items and heroes have a number; pets, the key of the save. */
+export type ValorOwnedId = number | string;
 
 export interface ValorFusePlan {
   to: number;
   rows: Array<{ rarity: number; name: string; have: number; chance: number }>;
   /** Items of the account that go in, by name: what the confirmation shows and the only ones used. */
-  items: Array<{ id: number; name: string; rarity: number }>;
+  items: Array<{ id: ValorOwnedId; name: string; rarity: number }>;
   fusions: number;
   /** Average of what is left or created, by rarity, from the ones that can be used. */
   results: Array<{ rarity: number; name: string; count: number }>;
@@ -103,6 +105,7 @@ export interface ValorPlan {
   consumables: Record<string, number>;
   fuse: ValorFusePlan;
   fuseHeroes: ValorFusePlan;
+  fusePets: ValorFusePlan;
   /** Boss to farm with the team of now; null when none gives a chest. */
   farmStage: number | null;
 }
@@ -347,7 +350,8 @@ function wornElsewhere(save: Dict): Set<number> {
  * Items of one rarity that may be combined: the game's own rule (free, unlocked, not refined, not of a
  * special set), minus the pinned ones, the ones of other teams and the ones the analysis wants.
  */
-export function fusePool(save: Dict, rarity: number, keep: ReadonlySet<number>, kind: ValorFuseKind = 'item'): Array<{ id: number; fresh: boolean }> {
+export function fusePool(save: Dict, rarity: number, keep: ReadonlySet<ValorOwnedId>, kind: ValorFuseKind = 'item'): Array<{ id: ValorOwnedId; fresh: boolean }> {
+  if (kind === 'pet') return petPool(save, rarity, keep);
   if (kind === 'hero') return heroPool(save, rarity, keep);
   const worn = wornElsewhere(save);
   const value = (item: Dict): number => Object.values(dict(item.st)).reduce<number>((sum, stat) => sum + num(stat), 0);
@@ -358,7 +362,7 @@ export function fusePool(save: Dict, rarity: number, keep: ReadonlySet<number>, 
 }
 
 /** Heroes that may be combined: never one that was trained, wears something, is in a saved team or is wanted. */
-function heroPool(save: Dict, rarity: number, keep: ReadonlySet<number>): Array<{ id: number; fresh: boolean }> {
+function heroPool(save: Dict, rarity: number, keep: ReadonlySet<ValorOwnedId>): Array<{ id: number; fresh: boolean }> {
   const saved = new Set((Array.isArray(save.presets) ? save.presets : []).flatMap((preset) => ids(dict(preset).ids)));
   const free = new Set(gamePool(save, rarity, 'hero'));
   const value = (hero: Dict): number => (Array.isArray(hero.b) ? hero.b : []).reduce<number>((sum, stat) => sum + num(stat), 0);
@@ -368,10 +372,26 @@ function heroPool(save: Dict, rarity: number, keep: ReadonlySet<number>): Array<
     .map((hero) => ({ id: num(hero.id), fresh: hero.nw === true }));
 }
 
+/** Pets of the save with their key. */
+const petsOf = (save: Dict): Array<[string, Dict]> => Object.entries(dict(save.pets)).map(([key, pet]) => [key, dict(pet)]);
+
+/** Pets that may be combined: never one that is with a hero, has a skin, is held by a sale or is wanted. */
+function petPool(save: Dict, rarity: number, keep: ReadonlySet<ValorOwnedId>): Array<{ id: string; fresh: boolean }> {
+  const free = new Set(gamePool(save, rarity, 'pet'));
+  return petsOf(save)
+    .filter(([key, pet]) => free.has(key) && !pet.sk && !pet.vs && !keep.has(key))
+    .sort(([a, one], [b, two]) => String(one.sp).localeCompare(String(two.sp)) || a.localeCompare(b))
+    .map(([id]) => ({ id, fresh: false }));
+}
+
 const gameFuses = (item: Dict): boolean => !item.lk && !item.eq && refineLevel(item) === 0 && !R.exclusiveItems.includes(String(item.nm));
 
 /** Everything the game itself would take in "Combinar todos" of a rarity, wanted or not. */
-export function gamePool(save: Dict, rarity: number, kind: ValorFuseKind = 'item'): number[] {
+export function gamePool(save: Dict, rarity: number, kind: ValorFuseKind = 'item'): ValorOwnedId[] {
+  if (kind === 'pet') {
+    const worn = new Set(list(save.heroes).map((hero) => hero.pt));
+    return petsOf(save).flatMap(([key, pet]) => (pet.r === rarity && !worn.has(key) ? [key] : []));
+  }
   const used = kind === 'hero' ? heroesInUse(save) : null;
   return list(used ? save.heroes : save.items)
     .filter((one) => num(one.r) === rarity && (used ? !one.lk && !used.has(num(one.id)) : gameFuses(one)))
@@ -381,8 +401,16 @@ export function gamePool(save: Dict, rarity: number, kind: ValorFuseKind = 'item
 /** Below this rarity, what drops while combining goes in too: the confirmation says so. */
 export const FUSE_OPEN_BELOW = 3;
 
+/** What the account has of a kind, by id. */
+export function ownedOf(save: Dict, kind: ValorFuseKind): Array<{ id: ValorOwnedId; rarity: number; name: string }> {
+  if (kind === 'pet') return petsOf(save).map(([id, pet]) => ({ id, rarity: num(pet.r), name: valorPetName(pet.sp) }));
+  return kind === 'hero'
+    ? list(save.heroes).map((hero) => ({ id: num(hero.id), rarity: num(hero.r), name: valorHeroName(hero.a) }))
+    : list(save.items).map((item) => ({ id: num(item.id), rarity: num(item.r), name: valorItemName(item.nm) }));
+}
+
 /** `only` leaves out everything else: what was not in the confirmation. */
-export function fusePlan(save: Dict, to: number, keep: ReadonlySet<number>, only: ReadonlySet<number> | null = null, kind: ValorFuseKind = 'item'): ValorFusePlan {
+export function fusePlan(save: Dict, to: number, keep: ReadonlySet<ValorOwnedId>, only: ReadonlySet<ValorOwnedId> | null = null, kind: ValorFuseKind = 'item'): ValorFusePlan {
   const goal = Math.max(1, Math.min(6, Math.floor(to)));
   const pools = Array.from({ length: goal }, (_, rarity) => fusePool(save, rarity, keep, kind).filter(({ id }) => only?.has(id) ?? true));
   const size = R.fuse.size;
@@ -414,8 +442,8 @@ export function fusePlan(save: Dict, to: number, keep: ReadonlySet<number>, only
     incoming = takes;
     return takes ? pool : [];
   });
-  const everything = new Set<number>();
-  const names = new Map(kind === 'hero' ? list(save.heroes).map((hero) => [num(hero.id), valorHeroName(hero.a)]) : list(save.items).map((item) => [num(item.id), valorItemName(item.nm)]));
+  const everything = new Set<ValorOwnedId>();
+  const names = new Map(ownedOf(save, kind).map((one) => [one.id, one.name]));
   return {
     to: goal,
     rows: pools.map((pool, rarity) => ({ rarity, name: valorRarityName(rarity), have: pool.length, chance: R.fuse.chance[rarity] })),
@@ -427,7 +455,7 @@ export function fusePlan(save: Dict, to: number, keep: ReadonlySet<number>, only
   };
 }
 
-export function valorPlan(saveText: string, request: ValorPlanRequest, keep: ReadonlySet<number>, keepHeroes: ReadonlySet<number>, farmStage: number | null): ValorPlan | null {
+export function valorPlan(saveText: string, request: ValorPlanRequest, keep: ReadonlySet<number>, keepHeroes: ReadonlySet<number>, farmStage: number | null, keepPets: ReadonlySet<string> = new Set()): ValorPlan | null {
   const save = parseValorSave(saveText);
   if (!save) return null;
   const refine = refineRows(save, request.refine ?? []);
@@ -442,6 +470,7 @@ export function valorPlan(saveText: string, request: ValorPlanRequest, keep: Rea
     consumables: Object.fromEntries(Object.keys(R.transfer).map((kind) => [kind, num(dict(save.cons)[kind])])),
     fuse: fusePlan(save, request.fuseTo ?? 3, keep),
     fuseHeroes: fusePlan(save, request.fuseTo ?? 3, keepHeroes, null, 'hero'),
+    fusePets: fusePlan(save, request.fuseTo ?? 3, keepPets, null, 'pet'),
     farmStage,
   };
 }

@@ -1,0 +1,911 @@
+/* ==========================================================================
+   The two looks. Thin menu (76 px) beside the games in both; over the numbers and the hub's own
+   screens, Palco widens it into a column with the art of the game, and Vitrine puts the art on top.
+   ========================================================================== */
+
+:root {
+  --font-display: 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif;
+  --stage-width: 330px;
+}
+
+body {
+  /* The color of the game on screen: bars, highlights and the tint of the column. */
+  --game: var(--game-own, var(--accent));
+  --card-look: color-mix(in srgb, var(--surface) 92%, var(--text) 3%);
+  --stage-bg: color-mix(in srgb, var(--game) 13%, var(--sidebar-bg));
+}
+
+body[data-game='pokeidle'] {
+  --game: #ff7e62;
+  /* Where the drawing is in the cover, away from its texts. */
+  --art-column: -538px -100px / 896px auto;
+  --art-top: right -48px top -190px / 1520px auto;
+}
+
+body[data-game='valoridle'] {
+  /* Its numbers are more and longer: the right side of the wide card needs the room. */
+  --card-left: 5fr;
+  --game: #62b6ff;
+  --art-column: 100% 0 / auto 100%;
+}
+
+:root[data-theme='light'] body[data-game='pokeidle'] {
+  --game: #d9482b;
+}
+
+:root[data-theme='light'] body[data-game='valoridle'] {
+  --game: #1f7fd1;
+}
+
+:root[data-theme='light'] body {
+  --card-look: var(--surface);
+}
+
+body.is-eco {
+  --side-panel-width: 560px;
+}
+
+body.stage {
+  --sidebar-width: var(--stage-width);
+}
+
+/* --- Thin menu --- */
+#top-bar {
+  position: fixed;
+  top: 0;
+  bottom: var(--bottom-bar-height);
+  left: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: var(--sidebar-width);
+  padding: 8px 6px;
+  overflow: hidden;
+  background-color: var(--sidebar-bg);
+  color: var(--text);
+}
+
+body:not(.stage) :is(#stage-art, #stage-head) {
+  display: none;
+}
+
+.nav-strip,
+.nav-games {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+
+.nav-main,
+.nav-end {
+  display: grid;
+  flex: 0 0 auto;
+  gap: 2px;
+}
+
+.nav-end {
+  margin-top: auto;
+}
+
+#game-tabs {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 48px;
+  overflow: hidden auto;
+  scrollbar-width: none;
+}
+
+.game-tab {
+  position: relative;
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  width: 100%;
+  min-height: 46px;
+  padding: 5px 2px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.2;
+  text-align: center;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-fast),
+    color var(--motion-fast);
+}
+
+.game-tab:hover {
+  background-color: var(--surface-hover);
+  color: var(--text);
+}
+
+.game-tab.active {
+  background-color: var(--side-active);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.nav-icon {
+  display: grid;
+  place-items: center;
+  transition: transform var(--motion-fast) var(--ease-out);
+}
+
+.nav-icon .btn-svg {
+  width: 19px;
+  height: 19px;
+}
+
+.game-tab:active :is(.nav-icon, .game-tab-logo) {
+  transform: scale(0.9);
+}
+
+.game-tab.has-attention .nav-icon {
+  color: var(--warn);
+}
+
+.game-tab-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.game-tab-end {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  display: grid;
+  width: 20px;
+  height: 20px;
+  place-items: center;
+}
+
+.game-tab-badge {
+  min-width: 17px;
+  padding: 0 4px;
+  border-radius: 99px;
+  background-color: var(--surface-elevated);
+  color: var(--text);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The number of accounts is in the tooltip; the rows below already show them. */
+#game-tabs .game-tab-badge {
+  display: none;
+}
+
+.game-tab-close {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background-color: var(--surface-elevated);
+  color: var(--text-muted);
+  opacity: 0;
+}
+
+.game-tab-close .btn-svg,
+.account-tab-edit .btn-svg {
+  width: 13px;
+  height: 13px;
+}
+
+:is(.game-tab:hover, .game-tab:focus-within:has(:focus-visible)) .game-tab-close {
+  opacity: 1;
+}
+
+.game-tab-close:hover {
+  background-color: var(--danger-bg);
+  color: var(--danger);
+}
+
+.game-tab:focus-visible,
+.game-tab-close:focus-visible,
+.account-tab-open:focus-visible,
+.account-tab-edit:focus-visible {
+  outline-offset: -2px;
+}
+
+.game-tab.is-dragging {
+  opacity: 0.45;
+}
+
+.game-tab.is-drop-target {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.game-tab-logo {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border-radius: 9px;
+  background-color: var(--accent-soft);
+  color: var(--accent);
+  font-size: 15px;
+  font-weight: 700;
+  transition: transform var(--motion-fast) var(--ease-out);
+}
+
+.game-tab-logo.has-image {
+  background: none;
+}
+
+.game-tab-logo img {
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+}
+
+/* Accounts of the game on screen: a dot with how each one is doing, and its name. */
+.account-tab {
+  position: relative;
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  min-height: 24px;
+  border-radius: 7px;
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+body:not(.stage) .account-tab:not(.of-active) {
+  display: none;
+}
+
+.account-tab:hover {
+  background-color: var(--surface-hover);
+  color: var(--text);
+}
+
+.account-tab.active {
+  background-color: var(--side-active);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.account-tab-open {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  min-height: 24px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: inherit;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.account-tab-open::before {
+  flex: 0 0 6px;
+  height: 6px;
+  border-radius: 50%;
+  background-color: var(--text-dim);
+  content: '';
+}
+
+.account-tab[data-tone='ok'] .account-tab-open::before {
+  background-color: var(--ok);
+}
+
+.account-tab[data-tone='warn'] .account-tab-open::before {
+  background-color: var(--warn);
+}
+
+.account-tab[data-tone='danger'] .account-tab-open::before {
+  background-color: var(--danger);
+}
+
+.account-tab-name {
+  flex: 1 1 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-tab-rate {
+  flex: 0 0 auto;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.account-tab[data-tone='danger'] .account-tab-rate {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.account-tab[data-tone='warn'] .account-tab-rate {
+  color: var(--warn);
+}
+
+body:not(.stage) :is(.account-tab-rate, .account-tab-edit) {
+  display: none;
+}
+
+.account-tab-edit {
+  position: absolute;
+  right: 4px;
+  display: grid;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background-color: var(--surface-hover);
+  color: var(--text);
+  opacity: 0;
+}
+
+.account-tab:hover .account-tab-edit,
+.account-tab-edit:focus-visible {
+  opacity: 1;
+}
+
+.account-tab:has(.rename-box) {
+  padding: 4px;
+}
+
+.account-tab:has(.rename-box) .account-tab-edit,
+body:not(.stage) .account-tab .rename-note {
+  display: none;
+}
+
+.account-tab .rename-input {
+  flex-basis: 40px;
+  font-size: 13px;
+}
+
+/* Tools of the game: icons in the thin menu, buttons with their names everywhere else. */
+#rail-tools {
+  flex: 0 0 auto;
+}
+
+#rail-tools #game-tools {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 2px;
+}
+
+#rail-tools :is(.game-tools-title, .game-tool-name),
+.game-tools-title {
+  display: none;
+}
+
+#rail-tools .game-tab {
+  min-height: 32px;
+  padding: 0;
+}
+
+.game-tool-icon {
+  display: grid;
+  place-items: center;
+}
+
+.game-tool-icon .btn-svg {
+  width: 17px;
+  height: 17px;
+}
+
+#rail-tools .game-tab.active {
+  background-color: var(--game);
+  color: var(--on-goal);
+}
+
+.nav-updates {
+  display: grid;
+  gap: 6px;
+}
+
+.nav-updates .btn {
+  height: auto;
+  padding: 6px 4px;
+  font-size: 11px;
+  line-height: 1.25;
+  white-space: normal;
+}
+
+.nav-updates:not(:has(:not(.hidden))) {
+  display: none;
+}
+
+@media (max-height: 760px) {
+  body:not(.stage) .game-tab {
+    min-height: 38px;
+  }
+
+  body:not(.stage) .nav-main .game-tab-name {
+    display: none;
+  }
+}
+
+/* --- Head: name of the game, totals, level and tools --- */
+.sv-head {
+  position: relative;
+  min-width: 0;
+}
+
+.sv-totals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 26px;
+}
+
+.sv-level .view-seg {
+  gap: 0;
+  padding: 3px;
+  border-radius: 10px;
+  background-color: var(--chip-look);
+}
+
+.sv-level .view-seg-btn {
+  height: 34px;
+  padding: 0 15px;
+  border: 0;
+  border-radius: 8px;
+  color: var(--text);
+  font-weight: 600;
+  transition:
+    background-color var(--motion-base),
+    color var(--motion-base);
+}
+
+.sv-level .view-seg-btn[aria-pressed='true'] {
+  background-color: var(--text);
+  color: var(--bg);
+}
+
+body {
+  --chip-look: color-mix(in srgb, var(--surface-elevated) 88%, transparent);
+}
+
+.sv-tools #game-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sv-tools #game-tools.hidden,
+#rail-tools #game-tools.hidden {
+  display: none;
+}
+
+.sv-tools .game-tab {
+  flex-direction: row;
+  gap: 7px;
+  width: auto;
+  min-height: 34px;
+  padding: 0 12px 0 10px;
+  border-radius: 9px;
+  background-color: var(--chip-look);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.sv-tools .game-tab:hover {
+  background-color: var(--surface-hover);
+}
+
+.sv-tools .game-tab.active {
+  background-color: var(--game);
+  color: var(--on-goal);
+}
+
+.sv-tools .game-tab .game-tool-icon {
+  opacity: 0.8;
+}
+
+/* Over the cards (Vitrine, and Palco in a small window): the art fades into the background. */
+.sv-body > .sv-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  min-height: 176px;
+  padding: 14px 10px;
+  margin: -14px -18px 0;
+  padding-inline: 28px;
+  isolation: isolate;
+}
+
+.sv-body > .sv-head::before {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: min(620px, 45%);
+  z-index: -1;
+  background: var(--game-art) var(--art-top, center 28% / cover) no-repeat;
+  content: '';
+  mask-image: linear-gradient(to right, transparent, #000 45%);
+}
+
+.sv-body > .sv-head > .sv-top {
+  flex: 1 1 100%;
+}
+
+.sv-body > .sv-head .sv-totals {
+  /* Never over the bright part of the art. */
+  max-width: 62%;
+  margin-top: 8px;
+}
+
+.sv-body > .sv-head .sv-lives {
+  margin-top: 6px;
+  margin-left: -10px;
+}
+
+@media (max-height: 760px) {
+  .sv-body > .sv-head {
+    min-height: 0;
+  }
+
+  .sv-body > .sv-head .sv-title {
+    font-size: 28px;
+  }
+}
+
+/* --- Palco: the wide column --- */
+body.stage #top-bar {
+  padding: 14px 14px 12px;
+  background-color: var(--stage-bg);
+}
+
+#stage-art {
+  position: absolute;
+  inset: 0 0 auto;
+  height: clamp(190px, 41vh, 390px);
+  background: var(--game-art) var(--art-column, center 20% / cover) no-repeat;
+  mask-image: linear-gradient(to bottom, #000 55%, transparent);
+}
+
+/* A low window: less art, so the tools fit. */
+@media (max-height: 840px) {
+  body[data-game='valoridle'] {
+    --art-column: 100% 30% / auto 340px;
+  }
+
+  #stage-art {
+    height: 24vh;
+  }
+
+  #stage-head#stage-head {
+    padding-top: calc(24vh - 60px);
+  }
+}
+
+body.stage .nav-strip {
+  position: relative;
+  gap: 12px;
+}
+
+body.stage .nav-main {
+  display: flex;
+  gap: 6px;
+}
+
+body.stage .nav-main .game-tab {
+  width: 44px;
+  min-height: 44px;
+  background-color: color-mix(in srgb, var(--bg) 82%, transparent);
+  color: var(--text);
+}
+
+body.stage .nav-main .game-tab:hover {
+  background-color: var(--surface-hover);
+}
+
+body.stage .nav-main .game-tab.active {
+  background-color: var(--text);
+  color: var(--bg);
+}
+
+body.stage :is(.nav-main, .nav-end) .game-tab-name {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+#stage-head {
+  flex: 0 1 auto;
+  min-height: 0;
+  padding: clamp(60px, calc(41vh - 118px), 270px) 8px 0;
+  overflow: hidden auto;
+  scrollbar-width: none;
+}
+
+.brand {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 40px;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+}
+
+.is-eco .brand {
+  display: none;
+}
+
+#stage-head .sv-totals {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+  margin-top: 12px;
+}
+
+#stage-head .sv-total {
+  display: grid;
+  line-height: 1.25;
+}
+
+#stage-head .sv-lives {
+  margin: 8px 0 0 -10px;
+}
+
+#stage-head .sv-level {
+  margin-top: 14px;
+}
+
+#stage-head .sv-tools {
+  margin-top: 12px;
+}
+
+#stage-head .sv-tools #game-tools {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+#stage-head .sv-tools #game-tools.hidden {
+  display: none;
+}
+
+#stage-head .sv-tools .game-tab {
+  justify-content: flex-start;
+  min-height: 38px;
+  padding: 4px 8px;
+  font-size: 12.5px;
+  line-height: 1.2;
+  text-align: left;
+}
+
+.sv-body > .sv-head .sv-total {
+  white-space: nowrap;
+}
+
+body.stage .nav-games {
+  flex: 1 0 auto;
+}
+
+body.stage #game-tabs .game-tab {
+  flex-direction: row;
+  justify-content: flex-start;
+  gap: 9px;
+  min-height: 42px;
+  padding: 0 30px 0 8px;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+body.stage .game-tab-logo {
+  width: 28px;
+  height: 28px;
+}
+
+body.stage #game-tabs .game-tab-end {
+  top: 50%;
+  right: 6px;
+  transform: translateY(-50%);
+}
+
+body.stage .account-tab {
+  min-height: 28px;
+  margin-left: 34px;
+  font-size: 13px;
+}
+
+body.stage .nav-end {
+  display: flex;
+  gap: 4px;
+}
+
+body.stage .nav-end .game-tab {
+  width: 42px;
+  min-height: 42px;
+}
+
+/* With the numbers on screen the accounts are the cards: only the games stay, in one line at the bottom. */
+body.stage.is-eco .nav-games {
+  flex-direction: row;
+  align-items: flex-end;
+  justify-content: space-between;
+}
+
+body.stage.is-eco #game-tabs {
+  flex: 0 1 auto;
+  flex-flow: row wrap;
+  overflow: visible;
+}
+
+body.stage.is-eco #game-tabs .game-tab {
+  width: auto;
+  padding-right: 12px;
+}
+
+body.stage.is-eco #game-tabs .game-tab-end {
+  top: 0;
+  right: 0;
+  transform: none;
+}
+
+body.stage.is-eco .account-tab {
+  display: none;
+}
+
+body.stage .nav-updates .btn {
+  min-height: 34px;
+  font-size: 13px;
+}
+
+/* --- Look picker in Configurar --- */
+.app-looks {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.app-look {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  cursor: pointer;
+  transition: border-color var(--motion-fast);
+}
+
+.app-look:hover {
+  border-color: var(--border-strong);
+}
+
+.app-look:has(:checked) {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.app-look:has(:focus-visible) {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.app-look input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.app-look-text {
+  display: grid;
+  gap: 2px;
+}
+
+.app-look-text small {
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
+
+.app-look-sample {
+  display: grid;
+  flex: 0 0 92px;
+  height: 58px;
+  gap: 3px;
+  padding: 4px;
+  border-radius: 6px;
+  background-color: var(--bg);
+}
+
+.app-look-sample :is(i, b) {
+  border-radius: 3px;
+  background-color: var(--surface-hover);
+}
+
+.app-look-sample i {
+  background-color: var(--accent);
+}
+
+.app-look-sample--palco {
+  grid-template: 1fr 1fr / 22px 1fr 1fr;
+}
+
+.app-look-sample--palco i {
+  grid-row: span 2;
+}
+
+.app-look-sample--vitrine {
+  grid-template: 16px 1fr / repeat(4, 1fr);
+}
+
+.app-look-sample--vitrine i {
+  grid-column: span 4;
+}
+
+/* --- Light movement: one short entrance when something opens, and buttons that give way to the touch.
+   Nothing repeats by itself, so a still screen costs nothing. --- */
+.btn:active:not(:disabled),
+.ctrl-btn:active:not(:disabled),
+.pn-seg button:active,
+.view-seg-btn:active,
+.modal-tab:active {
+  transform: scale(0.97);
+}
+
+html[data-motion='on'] body:not(.ultra-eco) :is(.bm-side:not(.hidden), .modal-dialog) {
+  animation: look-in var(--motion-base) var(--ease-out);
+}
+
+html[data-motion='on'] body:not(.ultra-eco) .pn-more[open] > :not(summary) {
+  animation: look-fade var(--motion-base) var(--ease-out);
+}
+
+@keyframes look-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+@keyframes look-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+/* The name of the tool under the pointer, or of the open one, below the icons: a window over the game could not be seen. */
+#rail-tools #game-tools {
+  position: relative;
+  padding-bottom: 32px;
+}
+
+#rail-tools #game-tools .game-tab {
+  position: static;
+}
+
+#rail-tools #game-tools .game-tab.active .game-tool-name,
+#rail-tools #game-tools .game-tab:is(:hover, :focus-visible) .game-tool-name {
+  position: absolute;
+  inset: auto 0 0;
+  display: grid;
+  place-items: center;
+  height: 30px;
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  text-align: center;
+  white-space: normal;
+}
+
+#rail-tools #game-tools:has(.game-tab:is(:hover, :focus-visible)) .game-tab.active:not(:hover, :focus-visible) .game-tool-name {
+  display: none;
+}

@@ -402,7 +402,7 @@ function inspectDocument(query: PageQuery, zoomFactor: number) {
     }
   }
 
-  return { kind: 'snapshot' as const, snapshot: { url: location.href, title: document.title, zoomFactor, viewport, text, elements } };
+  return { kind: 'snapshot' as const, snapshot: { url: location.origin + location.pathname, title: document.title, zoomFactor, viewport, text, elements } };
 }
 
 async function queryPage(contents: WebContents, query: PageQuery): Promise<ReturnType<typeof inspectDocument>> {

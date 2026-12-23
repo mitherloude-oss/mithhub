@@ -1,11 +1,34 @@
 /** Scripts that run inside the Twitch and Kick pages. They only read, except for the two free rewards. */
 
+/**
+ * Answers [status, time, width, height, decoded frames, page width in CSS pixels, page hidden, quality Kick keeps];
+ * src/shared/lives.ts readPlayerLook reads it.
+ */
 export const READ_PLAYER_JS = `(() => {
   const videos = [...document.querySelectorAll('video')];
-  const active = videos.find(v => v.readyState >= 2 && v.videoWidth > 0) || videos[0];
-  if (!active) return ['unknown', null];
+  // Kick's page has other videos besides the stream: reading one of them showed 1080p for a stream in 160p.
+  const own = videos.find(v => v.id === 'video-player');
+  const active = own || videos.find(v => v.readyState >= 2 && v.videoWidth > 0) || videos[0];
+  let kept = null;
+  try { if (/(^|\.)kick\.com$/.test(location.hostname)) kept = sessionStorage.getItem('stream_quality') ?? ''; } catch {}
+  const others = own ? videos.filter(v => v !== own && !v.paused && v.videoWidth > 0).length : 0;
+  const page = [window.innerWidth, document.hidden, kept, others];
+  if (!active) return ['unknown', null, null, null, null, ...page];
   const status = active.paused ? 'paused' : active.muted || active.volume === 0 ? 'player-muted' : 'playing';
-  return [status, active.currentTime];
+  const quality = typeof active.getVideoPlaybackQuality === 'function' ? active.getVideoPlaybackQuality() : null;
+  return [status, active.currentTime, active.videoWidth, active.videoHeight, quality ? quality.totalVideoFrames : null, ...page];
+})()`;
+
+/**
+ * Kick's page plays other videos around the stream, silent ones that nobody sees while it is hidden. They
+ * stop only while the stream itself plays: an ad that takes its place is left alone.
+ */
+export const PAUSE_KICK_EXTRAS_JS = `(() => {
+  const own = document.getElementById('video-player');
+  if (!own || own.paused || own.readyState < 2 || !(own.videoWidth > 0)) return 0;
+  const extras = [...document.querySelectorAll('video')].filter(v => v !== own && !v.paused && (v.muted || v.loop));
+  for (const video of extras) video.pause();
+  return extras.length;
 })()`;
 
 /**

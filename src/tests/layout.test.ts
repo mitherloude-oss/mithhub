@@ -65,7 +65,7 @@ describe('sidebar and compact accounts', () => {
 
   it('keeps every panel to the right of the sidebar and inside the window', () => {
     const rects = computePanelRects({ ...base, focusedProfileId: null });
-    assert.deepEqual([...new Set(rects.map((r) => r.x))], [SIDEBAR_WIDTH, SIDEBAR_WIDTH + 847]);
+    assert.deepEqual([...new Set(rects.map((r) => r.x))], [SIDEBAR_WIDTH, SIDEBAR_WIDTH + 913]);
     assert.ok(rects.every((r) => r.x + r.width <= 1900));
     const [full] = computePanelRects({ ...base, focusedProfileId: 'profile-2' });
     assert.deepEqual([full.x, full.width], [SIDEBAR_WIDTH, 1900 - SIDEBAR_WIDTH]);

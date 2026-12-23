@@ -41,6 +41,8 @@ export class EconomyPanel {
   private readonly now = h('p', 'econ-now');
   private readonly input = document.createElement('input');
   private readonly switchNote = h('small', '');
+  private readonly ultra = document.createElement('input');
+  private readonly ultraNote = h('small', '');
   private readonly limit = document.createElement('select');
   private readonly offer = h('div', 'econ-offer');
   private readonly weight = h('span', 'econ-note');
@@ -57,7 +59,7 @@ export class EconomyPanel {
     this.input.className = 'switch';
     this.input.setAttribute('role', 'switch');
     this.input.addEventListener('change', () => this.toggle(this.input.checked));
-    const sw = h('label', 'set-row', h('span', 'set-text', h('strong', '', L`Modo econômico`), this.switchNote), this.input);
+    const sw = h('label', 'set-row', h('span', 'set-text', h('strong', '', L`Eco`), this.switchNote), this.input);
 
     this.limit.className = 'input econ-limit';
     for (const value of LIMITS) {
@@ -74,12 +76,19 @@ export class EconomyPanel {
     });
     const limitLabel = h('label', 'set-row', h('span', 'set-text', h('strong', '', L`Lives abertas ao carregar`)), this.limit);
 
+    this.ultra.type = 'checkbox';
+    this.ultra.className = 'switch';
+    this.ultra.setAttribute('role', 'switch');
+    this.ultra.addEventListener('change', () => this.run(this.api.setEcoLevel(this.ultra.checked ? 'ultra' : 'off')));
+    const ultraLabel = h('label', 'set-row', h('span', 'set-text', h('strong', '', L`Ultra Eco`), this.ultraNote), this.ultra);
+
     this.root = h(
       'section',
       'econ-panel',
       h('h3', 'econ-title', L`Gasto de agora`),
       this.now,
       sw,
+      ultraLabel,
       limitLabel,
       this.offer,
       this.result,
@@ -111,10 +120,16 @@ export class EconomyPanel {
     this.input.checked = !none && status.on === status.gameIds.length;
     this.input.indeterminate = status.on > 0 && status.on < status.gameIds.length;
     this.switchNote.textContent = none
-      ? L`Nenhum jogo aberto no hub tem modo simples (PokeIdle ou ValorIdle).`
+      ? L`Nenhum jogo aberto no hub tem o Eco (PokeIdle ou ValorIdle).`
       : status.on > 0 && status.on < status.gameIds.length
         ? L`Ligado em ${status.on} de ${status.gameIds.length} jogos.`
-        : L`Mostra só os resultados no PokeIdle e no ValorIdle e para de desenhar esses jogos. Eles continuam rodando. A RAM quase não muda.`;
+        : L`Mostra só os resultados no PokeIdle e no ValorIdle e para de desenhar esses jogos. Eles continuam rodando. O PokeIdle também liga a ULTRA Economia dele, que usa bem menos memória, recarregando uma conta por vez.`;
+
+    this.ultra.checked = state.config.ultraEco === true;
+    this.ultraNote.textContent =
+      state.config.valorLight === false
+        ? L`O nível mais leve: só os números em todos os jogos, e tudo desenha e lê menos. O PokeIdle liga a ULTRA Economia dele, recarregando uma conta por vez. Ao sair, volta como estava.`
+        : L`O nível mais leve: só os números em todos os jogos, e tudo desenha e lê menos. O PokeIdle liga a ULTRA Economia dele, recarregando uma conta por vez, e o ValorIdle liga o "Reduzir movimento". Ao sair, volta como estava.`;
 
     const lives = state.lives;
     if (document.activeElement !== this.limit) this.limit.value = String(LIMITS.includes(lives.maxOpenStreams) ? lives.maxOpenStreams : 2);

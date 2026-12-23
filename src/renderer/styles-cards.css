@@ -9,27 +9,24 @@
   font-size: 14px;
 }
 
-.sv-top {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 4px 18px;
-  min-height: 30px;
-}
-
 .sv-title {
   margin: 0;
-  font-size: 22px;
-  line-height: 1.3;
+  font-family: var(--font-display);
+  font-size: 40px;
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
 }
 
-.sv-top-facts {
-  color: var(--text-muted);
+.sv-total b {
+  font-family: var(--font-display);
+  font-size: 22px;
   font-variant-numeric: tabular-nums;
 }
 
-.sv-lives {
-  margin-left: auto;
+.sv-total span {
+  color: var(--text-muted);
+  font-size: 13px;
 }
 
 .sv-alerts {
@@ -54,11 +51,11 @@
   min-width: 0;
 }
 
-/* The goal color of an account: ring, label and bars. A problem takes the ring over. */
+/* The color of an account, from its game or its goal: bars and labels. A problem takes the main bar over. */
 .sv-card,
 .bm-side {
-  --goal: var(--goal-xp);
-  --ring: var(--goal);
+  --goal: var(--game);
+  --lead: var(--goal);
 }
 
 .sv-card[data-goal='shiny'],
@@ -72,56 +69,37 @@
 }
 
 .sv-card[data-tone='warn'] {
-  --ring: var(--warn);
+  --lead: var(--warn);
 }
 
 .sv-card[data-tone='danger'] {
-  --ring: var(--danger);
+  --lead: var(--danger);
 }
 
 .sv-grid {
   display: grid;
-  grid-template-columns: repeat(var(--sv-columns, 1), minmax(0, 640px));
-  gap: 12px;
+  grid-template-columns: repeat(var(--sv-columns, 1), minmax(0, 1fr));
+  gap: 14px;
   align-items: start;
-}
-
-@container (min-width: 660px) {
-  .sv-grid {
-    --sv-columns: 2;
-  }
-}
-
-@container (min-width: 1080px) {
-  .sv-grid[data-count='3'] {
-    --sv-columns: 3;
-  }
-}
-
-/* Under this width four cards would cut names and numbers: two columns and a clean scroll instead. */
-@container (min-width: 1400px) {
-  .sv-grid[data-count='4'],
-  .sv-grid[data-count='5'] {
-    --sv-columns: 4;
-  }
 }
 
 .sv-card {
   display: grid;
-  grid-row: span 9;
+  grid-row: span 8;
   grid-template-rows: subgrid;
   /* Without an explicit column, long map names would widen the card past its grid cell. */
   grid-template-columns: minmax(0, 1fr);
   row-gap: 0;
   min-width: 0;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  background-color: var(--surface);
+  padding: 2px 2px 0;
+  border: 1px solid transparent;
+  border-radius: 14px;
+  background-color: var(--card-look);
   font-variant-numeric: tabular-nums;
 }
 
 .sv-card[data-tone='danger'] {
-  border-color: var(--danger);
+  border-color: var(--danger-border);
 }
 
 .sv-card.is-open {
@@ -136,40 +114,42 @@
 .sv-sec {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding-block: 8px;
-  border-top: 1px solid var(--border);
+  gap: 3px;
+  padding-block: 6px;
 }
 
 .sv-card h3 {
+  flex: none;
   margin: 0;
-  font-size: 15px;
+  font-size: 14px;
   line-height: 1.4;
 }
 
 .sv-row--name {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
-  padding-top: 11px;
+  gap: 0 10px;
+  padding-top: 8px;
 }
 
 .sv-row--status {
   display: flex;
+  flex: 1 1 100%;
   flex-wrap: wrap;
+  order: 3;
   align-items: center;
   gap: 0 8px;
-  padding-top: 4px;
+  min-width: 0;
   font-size: 13px;
 }
 
-.sv-row--ring {
-  padding-block: 10px;
-  container-type: inline-size;
+.sv-row--lead {
+  padding-block: 6px 8px;
 }
 
 .sv-name {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-width: 0;
   padding: 2px 6px;
   margin-left: -6px;
@@ -178,8 +158,9 @@
   background: none;
   color: var(--text);
   font: inherit;
-  font-size: 18px;
-  font-weight: 700;
+  font-family: var(--font-display);
+  font-size: 19px;
+  font-weight: 650;
   line-height: 1.3;
   text-align: left;
   overflow-wrap: anywhere;
@@ -208,7 +189,7 @@
   right: 11px;
   width: 6px;
   height: 6px;
-  border: solid var(--on-goal);
+  border: solid var(--text-muted);
   border-width: 0 2px 2px 0;
   content: '';
   pointer-events: none;
@@ -220,8 +201,8 @@
   padding: 2px 25px 2px 12px;
   border: 0;
   border-radius: 99px;
-  background-color: var(--goal);
-  color: var(--on-goal);
+  background-color: var(--surface-elevated);
+  color: var(--text);
   font: inherit;
   font-size: 13px;
   font-weight: 600;
@@ -289,7 +270,16 @@
 }
 
 .sv-status {
+  color: var(--ok);
   font-weight: 600;
+}
+
+.sv-card[data-tone='warn'] .sv-status {
+  color: var(--warn);
+}
+
+.sv-card[data-tone='neutral'] .sv-status {
+  color: var(--text-muted);
 }
 
 .sv-card[data-tone='danger'] .sv-status {
@@ -316,118 +306,71 @@
   color: var(--danger);
 }
 
-/* The ring: one arc over a track, drawn once and only re-measured by the updates. */
-.sv-hero {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 16px;
-  align-items: center;
-}
-
-.sv-ring {
-  position: relative;
-  width: clamp(148px, 49cqw, 190px);
-  aspect-ratio: 1;
-}
-
-.sv-ring svg {
-  display: block;
-  width: 100%;
-  height: 100%;
-  transform: rotate(-90deg);
-}
-
-.sv-ring circle {
-  fill: none;
-  stroke: var(--surface-elevated);
-  stroke-width: 7.5;
-}
-
-.sv-ring .sv-ring-arc {
-  stroke: var(--ring);
-}
-
-.sv-ring-arc.is-entering {
-  animation: sv-ring-in var(--motion-fill) var(--ease-out);
-}
-
-@keyframes sv-ring-in {
-  from {
-    stroke-dasharray: 0 100;
-  }
-}
-
-.sv-ring-text {
-  position: absolute;
-  inset: 12%;
+/* The main number, and a bar under it with what it leads to. */
+.sv-lead-text {
   display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
+  align-items: baseline;
+  gap: 6px;
+  margin-bottom: 7px;
 }
 
-.sv-ring-value {
-  font-size: 29px;
+.sv-lead-value {
+  font-family: var(--font-display);
+  font-size: 34px;
   font-weight: 700;
-  line-height: 1.15;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
   white-space: nowrap;
 }
 
-.sv-ring-value.is-long {
-  font-size: 24px;
+.sv-lead-value.is-words {
+  font-size: 27px;
 }
 
-.sv-ring-value.is-words {
-  font-size: 21px;
-  white-space: normal;
+.sv-lead-label {
+  color: var(--text-muted);
 }
 
-.sv-card[data-kind='stopped'] .sv-ring-value,
-.sv-card[data-kind='human'] .sv-ring-value,
-.sv-card[data-kind='broken'] .sv-ring-value {
+.sv-lead .sv-bar-track i {
+  background-color: var(--lead);
+}
+
+.sv-lead.is-unknown .sv-bar-track {
+  visibility: hidden;
+}
+
+.sv-card:is([data-kind='stopped'], [data-kind='human'], [data-kind='broken']) .sv-lead-value {
   color: var(--danger);
 }
 
-.sv-card[data-kind='city'] .sv-ring-value {
+.sv-card[data-kind='city'] .sv-lead-value {
   color: var(--warn);
 }
 
-.sv-card[data-kind='loading'] .sv-ring-value,
-.sv-card[data-kind='signin'] .sv-ring-value {
+.sv-card:is([data-kind='loading'], [data-kind='signin']) .sv-lead-value {
   color: var(--text-muted);
-}
-
-.sv-ring-label {
-  max-width: 112px;
-  color: var(--text-muted);
-  font-size: 13px;
-  line-height: 1.25;
 }
 
 .sv-side {
-  display: grid;
-  gap: 7px;
+  margin-top: 6px;
   font-size: 13px;
-  line-height: 1.35;
 }
 
-.sv-side-item > * {
-  display: block;
+.sv-side-lead .sv-side-item {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 5px;
 }
 
-.sv-side-item b,
-.sv-side-item .copy-name {
-  font-size: 15px;
+.sv-side-lead .sv-dim {
+  margin-left: auto;
 }
 
-.sv-side-item--lead b {
-  font-size: 20px;
-  white-space: nowrap;
-}
-
-.sv-side-item--lead .sv-dim {
-  font-size: 13px;
+.sv-side-rest {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  margin-top: 4px;
 }
 
 .sv-message {
@@ -452,7 +395,6 @@
 
 .sv-maps {
   display: flex;
-  min-height: 68px;
   flex-direction: column;
   gap: 3px;
 }
@@ -519,6 +461,11 @@
   text-align: right;
 }
 
+.sv-bars {
+  display: grid;
+  gap: 5px;
+}
+
 .sv-bar-track {
   height: 6px;
   overflow: hidden;
@@ -531,6 +478,9 @@
   height: 100%;
   border-radius: 3px;
   background-color: var(--goal);
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform var(--motion-base) var(--ease-out);
 }
 
 /* The pace is unknown: no bar, because an empty one would read as "ran out". */
@@ -558,24 +508,37 @@
 
 .sv-stats {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 5px 10px;
-}
-
-.sv-stat {
-  display: grid;
-  align-content: start;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px 16px;
+  font-size: 13px;
   line-height: 1.35;
 }
 
 .sv-stat-label {
-  color: var(--text-muted);
-  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .sv-stat-value {
-  font-size: 15px;
-  font-weight: 700;
+  white-space: nowrap;
+}
+
+.sv-stat {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.sv-stat-label {
+  color: var(--text-muted);
+}
+
+.sv-stat-value {
+  font-weight: 650;
+  text-align: right;
+  white-space: nowrap;
 }
 
 .sv-drops {
@@ -599,6 +562,7 @@
 
 .sv-chip {
   padding: 1px 10px;
+  white-space: nowrap;
   border: 0;
   border-radius: 99px;
   background-color: var(--surface-elevated);
@@ -608,13 +572,6 @@
 
 .sv-chip--more:hover {
   background-color: var(--surface-hover);
-}
-
-/* Shown only where the screen has room left: fitExtras in simple-view.ts picks the level. */
-.sv-grid:not([data-extra~='week']) .sv-extra-week,
-.sv-grid:not([data-extra~='a']) .sv-extra-a,
-.sv-grid:not([data-extra~='b']) .sv-extra-b {
-  display: none;
 }
 
 .sv-week {
@@ -628,7 +585,7 @@
 
 .sv-week-plot {
   display: flex;
-  height: calc(var(--sv-week-bars, 34px) + 18px);
+  height: 46px;
   flex-direction: column;
   justify-content: flex-end;
   gap: 2px;
@@ -638,11 +595,11 @@
   white-space: nowrap;
 }
 
-/* Days already over: the goal color, quieter than today. */
+/* Days already over are quieter than today. */
 .sv-week-plot i {
   display: block;
   border-radius: 4px 4px 0 0;
-  background-color: color-mix(in srgb, var(--goal) 55%, var(--surface));
+  background-color: color-mix(in srgb, var(--text-muted) 42%, var(--card-look));
 }
 
 .sv-week-plot i.is-today {
@@ -651,7 +608,7 @@
 
 .sv-week-day > span {
   display: block;
-  border-top: 1px solid var(--border-strong);
+  padding-top: 3px;
   color: var(--text-muted);
 }
 
@@ -659,13 +616,14 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  padding-block: 8px 10px;
-  border-top: 1px solid var(--border);
+  padding-block: 4px 10px;
 }
 
 .sv-wallet {
-  display: grid;
+  display: flex;
   flex: 1 1 auto;
+  flex-wrap: wrap;
+  gap: 0 14px;
   color: var(--text-muted);
   font-size: 13px;
   line-height: 1.35;
@@ -684,48 +642,94 @@
   margin-right: -8px;
 }
 
-/* One account has room to spread: the ring side on the left, the rest on the right. */
-@container (min-width: 900px) {
+/* Both looks: two columns of narrow cards when the space is short. */
+@container (min-width: 660px) {
+  .sv-grid {
+    --sv-columns: 2;
+  }
+
   .sv-grid[data-count='1'] {
     --sv-columns: 1;
-    grid-template-columns: minmax(0, 1120px);
   }
+}
 
+/* Vitrine: one column per account as soon as four of them fit. */
+@container (min-width: 1000px) {
+  :root[data-look='vitrine'] .sv-grid[data-count='3'] {
+    --sv-columns: 3;
+  }
+}
+
+@container (min-width: 1320px) {
+  :root[data-look='vitrine'] .sv-grid:is([data-count='4'], [data-count='5']) {
+    --sv-columns: 4;
+  }
+}
+
+/* Palco, and one account alone in any look: a wide card with two columns inside. */
+@container (min-width: 1080px) {
+  :root[data-look='palco'] .sv-card,
   .sv-grid[data-count='1'] .sv-card {
     grid-row: auto;
-    grid-template-rows: auto auto 1fr auto auto auto auto;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: repeat(6, auto);
+    grid-template-columns: minmax(0, var(--card-left, 6fr)) minmax(0, 7fr);
+    grid-template-areas:
+      'name name'
+      'lead map'
+      'bars facts'
+      'drops facts'
+      'week facts'
+      'week foot';
+    align-self: stretch;
   }
 
-  .sv-grid[data-count='1'] .sv-row--name,
-  .sv-grid[data-count='1'] .sv-row--status,
-  .sv-grid[data-count='1'] .sv-foot {
-    grid-column: 1 / -1;
+  :root[data-look='palco'] .sv-row--name,
+  .sv-grid[data-count='1'] .sv-row--name {
+    grid-area: name;
+    flex-wrap: nowrap;
   }
 
-  .sv-grid[data-count='1'] .sv-row--ring {
-    grid-area: 3 / 1;
+  :is(:root[data-look='palco'] .sv-grid, .sv-grid[data-count='1']) :is(.sv-name, .sv-row--status) {
+    flex: 0 1 auto;
+    order: 0;
   }
 
-  .sv-grid[data-count='1'] .sv-row--ring + .sv-sec {
-    grid-area: 4 / 1 / 6 / 2;
+  :is(:root[data-look='palco'] .sv-grid, .sv-grid[data-count='1']) .sv-row--status {
+    flex: 1 1 0;
   }
 
-  .sv-grid[data-count='1'] .sv-row--ring + .sv-sec + .sv-sec {
-    grid-area: 3 / 2;
-    border-top: 0;
+  :is(:root[data-look='palco'] .sv-grid, .sv-grid[data-count='1']) .sv-row--lead {
+    grid-area: lead;
   }
 
-  .sv-grid[data-count='1'] .sv-row--ring + .sv-sec + .sv-sec + .sv-sec {
-    grid-area: 4 / 2;
+  :is(:root[data-look='palco'] .sv-grid, .sv-grid[data-count='1']) .sv-sec--map {
+    grid-area: map;
   }
 
-  .sv-grid[data-count='1'] .sv-drops {
-    grid-area: 5 / 2;
+  :is(:root[data-look='palco'] .sv-grid, .sv-grid[data-count='1']) .sv-sec--bars {
+    grid-area: bars;
   }
 
-  .sv-grid[data-count='1'] .sv-drops + .sv-sec {
-    grid-area: 6 / 1 / 7 / 3;
+  :is(:root[data-look='palco'] .sv-grid, .sv-grid[data-count='1']) .sv-sec--facts {
+    grid-area: facts;
+  }
+
+  :is(:root[data-look='palco'] .sv-grid, .sv-grid[data-count='1']) .sv-drops {
+    grid-area: drops;
+  }
+
+  :is(:root[data-look='palco'] .sv-grid, .sv-grid[data-count='1']) .sv-sec--week {
+    grid-area: week;
+    align-self: end;
+  }
+
+  :is(:root[data-look='palco'] .sv-grid, .sv-grid[data-count='1']) .sv-foot {
+    grid-area: foot;
+    align-self: end;
+  }
+
+  :root[data-look='palco'] .sv-grid .sv-card > .sv-row {
+    margin-inline: 14px;
   }
 }
 
@@ -842,7 +846,7 @@
   margin-top: 6px;
 }
 
-/* "Melhor mapa" beside the games: same width as SIDE_PANEL_WIDTH in layout.ts. */
+/* "Melhor mapa" beside the games: as wide as --side-panel-width. */
 .bm-side {
   position: fixed;
   top: 0;
@@ -851,7 +855,7 @@
   z-index: 15;
   display: flex;
   flex-direction: column;
-  width: 400px;
+  width: var(--side-panel-width);
   border-left: 1px solid var(--border);
   background: var(--surface);
   font-size: 14px;
@@ -1027,31 +1031,6 @@
   font-size: 14px;
 }
 
-.vt-row {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.vt-row > :last-child {
-  flex-shrink: 0;
-  font-weight: 600;
-}
-
-.vt-row--go {
-  align-items: center;
-}
-
-.vt-row--go > :first-child {
-  flex: 1 1 0;
-}
-
-.vt-row--go > .sv-num {
-  flex-shrink: 0;
-  font-weight: 600;
-  text-align: right;
-}
-
 .vt-strong {
   font-weight: 600;
 }
@@ -1074,30 +1053,9 @@
   width: 190px;
 }
 
-.vt-buy {
-  margin-bottom: 10px;
-}
-
-.vt-buy > * {
-  display: block;
-}
-
-.vt-buy > .vt-buttons {
-  display: flex;
-  align-items: center;
-  margin-top: 6px;
-}
-
 .vt-more summary {
   cursor: pointer;
   color: var(--text-muted);
-}
-
-/* Tools of the game on screen, in the sidebar. */
-.game-tools-title {
-  padding: 0 6px 6px;
-  color: var(--text-muted);
-  font-size: 12.5px;
 }
 
 .vt-heading {
@@ -1114,4 +1072,20 @@
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Ultra Eco: who the account is, how it is doing and the way back to the game. */
+:root[data-look] body.ultra-eco .sv-grid .sv-card {
+  grid-row: auto;
+  grid-template-areas: none;
+  grid-template-rows: none;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+:root[data-look] body.ultra-eco .sv-grid .sv-card > .sv-row {
+  grid-area: auto;
+}
+
+:root[data-look] body.ultra-eco .sv-grid .sv-card > .sv-sec {
+  display: none;
 }

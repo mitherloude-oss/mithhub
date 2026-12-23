@@ -8,6 +8,7 @@ import { lastDays } from './home-math.js';
 import { icon, type IconName } from './icons.js';
 import { bonusName, LiveActivityPanel, num, platformName, redemptionPlace, redemptionTime, setText } from './live-activity.js';
 import { L } from './messages.js';
+import { howItWorks } from './panel-parts.js';
 
 /** Same values as LIVE_CHECK_CHOICES and LIVE_STREAM_LIMIT_CHOICES in shared (the renderer imports only types from there). */
 const CHECK_CHOICES = [0, 10, 15] as const;
@@ -218,7 +219,8 @@ class ChannelGroup {
   readonly title = h('h3', 'lv-group-title');
   readonly root: HTMLElement;
 
-  constructor(...actions: HTMLElement[]) {
+  constructor(cards: boolean, ...actions: HTMLElement[]) {
+    this.list.classList.toggle('lv-list--cards', cards);
     this.root = h('div', 'lv-group', h('div', 'lv-group-head', this.title, h('div', 'lv-group-actions', ...actions)), this.list);
   }
 
@@ -248,10 +250,6 @@ function segments(name: string, ...buttons: HTMLButtonElement[]): HTMLElement {
   return el;
 }
 
-function field(name: string, control: HTMLElement, ...notes: HTMLElement[]): HTMLElement {
-  return h('div', 'lv-field', h('span', 'lv-field-name', name), control, ...notes);
-}
-
 function switchInput(change: (input: HTMLInputElement) => void): HTMLInputElement {
   const input = document.createElement('input');
   input.type = 'checkbox';
@@ -274,7 +272,9 @@ class AccountRow {
   private readonly logins: Record<LivePlatform, HTMLButtonElement>;
   private readonly bonuses: Record<LivePlatform, HTMLButtonElement[]>;
   private readonly bonusNotes: Record<LivePlatform, HTMLElement> = { twitch: h('span', 'lv-note'), kick: h('span', 'lv-note') };
-  private readonly last = h('span', 'lv-note lv-account-bonus');
+  private readonly last = h('span', 'lv-note');
+  private readonly bonusBox = h('div', 'lv-account-bonus');
+  private readonly offNote = h('p', 'lv-note');
   private redeem: LiveRedeemChoice = { twitch: [], kick: [] };
   private main = false;
 
@@ -311,12 +311,12 @@ class AccountRow {
       line.setAttribute('aria-label', L`Resgatar na ${platformName(platform)}`);
       return line;
     });
+    this.bonusBox.append(...lines, this.last);
+    this.offNote.textContent = L`Escolha quantas lives esta conta mantém abertas para ligar os resgates.`;
     this.root.append(
-      h('div', 'lv-account-who', this.name, this.games),
-      this.count,
-      h('div', 'lv-inline', this.logins.twitch, this.logins.kick),
-      this.open,
-      h('div', 'lv-account-bonus', ...lines, this.last),
+      h('div', 'lv-account-head', h('div', 'lv-account-who', this.name, this.games), h('label', 'lv-inline', h('span', 'lv-note', L`Manter abertas`), this.count), h('div', 'lv-inline', this.logins.twitch, this.logins.kick), this.open),
+      this.bonusBox,
+      this.offNote,
     );
   }
 
@@ -338,6 +338,8 @@ class AccountRow {
     }
     this.redeem = account.redeem;
     const off = account.max === 0;
+    this.bonusBox.hidden = off;
+    this.offNote.hidden = !off;
     for (const platform of PLATFORMS) {
       this.bonuses[platform].forEach((el, i) => {
         el.setAttribute('aria-pressed', String(account.redeem[platform].includes(BONUS_COSTS[platform][i][0])));
@@ -378,7 +380,11 @@ class LivesPage {
   private readonly games = h('div', 'lv-games');
   private readonly accounts = h('div', 'lv-accounts');
   private readonly accountsNote = h('p', 'lv-note');
-  private readonly accountsBox = document.createElement('details');
+  private readonly accountTabs = h('div', 'pn-seg');
+  private accountTabsSignature = '';
+  private account: string | null = null;
+  private readonly autoBox = h('details', 'lv-card lv-auto') as HTMLDetailsElement;
+  private readonly autoState = h('span', 'lv-note');
   private readonly accountRows = new Map<string, AccountRow>();
   private readonly openAs = document.createElement('select');
   private openAsSignature = '';
@@ -388,7 +394,7 @@ class LivesPage {
   private readonly refreshedAt = h('span', 'lv-note');
   private readonly resume: HTMLButtonElement;
   private readonly open: ChannelGroup;
-  private readonly live = new ChannelGroup();
+  private readonly live = new ChannelGroup(false);
   private readonly off: ChannelGroup;
   private readonly offToggle: HTMLButtonElement;
   private offShown = false;
@@ -445,6 +451,7 @@ class LivesPage {
     this.refresh = button(L`Atualizar lista`, 'btn btn-secondary btn-sm', () => run(api.livesDiscover(true), L`Erro ao atualizar lista de lives.`));
     this.resume = button('', 'btn btn-secondary', () => run(api.livesRestoreHibernated()));
     this.open = new ChannelGroup(
+      true,
       button(L`Silenciar todas`, 'btn btn-secondary btn-sm', () => run(api.livesMuteAll())),
       button(
         L`Pausar todas`,
@@ -458,7 +465,7 @@ class LivesPage {
       this.offShown = !this.offShown;
       this.renderChannels(this.state, this.refresh.disabled);
     });
-    this.off = new ChannelGroup(this.offToggle);
+    this.off = new ChannelGroup(false, this.offToggle);
     this.off.list.id = 'lives-off-list';
     this.offToggle.setAttribute('aria-controls', this.off.list.id);
     for (const line of [this.waiting, this.lastSwitch]) line.setAttribute('role', 'status');
@@ -473,20 +480,26 @@ class LivesPage {
         this.addForm(),
         h('div', 'lv-mode', h('span', 'lv-note', L`Vídeo na tela`), segments(L`Vídeo na tela`, this.modes.hidden, this.modes.mini, this.modes.grid)),
       ),
-      this.automation(),
-      this.accountsCard(),
+      this.waiting,
+      this.lastSwitch,
       h(
         'div',
         'lv-cols',
         h(
-          'section',
-          'lv-card lv-channels',
-          h('div', 'lv-card-head', h('h2', 'lv-title', L`Canais`), h('div', 'lv-inline', this.refreshedAt, this.refresh)),
-          this.resume,
-          this.open.root,
-          this.live.root,
-          this.off.root,
-          this.empty,
+          'div',
+          'lv-main',
+          h(
+            'section',
+            'lv-card lv-channels',
+            h('div', 'lv-card-head', h('h2', 'lv-title', L`Canais`), h('div', 'lv-inline', this.refreshedAt, this.refresh)),
+            this.resume,
+            this.open.root,
+            this.live.root,
+            this.off.root,
+            this.empty,
+          ),
+          this.accountsCard(),
+          this.automation(),
         ),
         this.activity.root,
       ),
@@ -495,69 +508,75 @@ class LivesPage {
 
   private automation(): HTMLElement {
     const check = L`Conferir e trocar a live que acabar`;
-    return h(
-      'section',
-      'lv-card lv-auto',
-      h('h2', 'lv-title', L`Automático`),
+    const group = (title: string, ...rows: Array<HTMLElement | null>): HTMLElement => h('div', 'lv-option', h('h3', 'lv-group-title', title), ...rows);
+    this.autoBox.append(
+      h('summary', '', h('span', 'lv-title', L`Automático e opções`), this.autoState),
       h(
         'div',
-        'lv-auto-grid',
-        field(check, segments(check, ...this.checks), h('span', 'lv-inline', this.checkedAt, this.checkNow)),
+        'lv-options',
+        group(L`O que o hub faz sozinho`, switchRow(this.claim, L`Pegar o baú da Twitch e a recompensa diária da Kick`), switchRow(this.onStart, L`Abrir as lives ao iniciar o app`)),
+        group(check, segments(check, ...this.checks), h('span', 'lv-inline', this.checkedAt, this.checkNow)),
+        group(L`Economia`, switchRow(this.eco, L`Modo Eco: sem chat nem emotes enquanto a live não está aberta na tela`), switchRow(this.lowQuality, L`Vídeo na menor qualidade (160p), para gastar menos`)),
+        group(L`Limite`, h('label', 'lv-inline', L`Lives ao mesmo tempo`, this.limit), this.limitNote),
+        group(L`Conta usada nas lives`, this.session, h('span', 'lv-note', L`As lives usam o login da Twitch e da Kick guardado nesta conta.`)),
         h(
           'div',
-          'lv-field lv-switches',
-          switchRow(this.claim, L`Pegar o baú da Twitch e a recompensa diária da Kick`),
-          switchRow(this.onStart, L`Abrir as lives ao iniciar o app`),
-        ),
-        field(L`Lives ao mesmo tempo`, this.limit, this.limitNote),
-      ),
-      this.waiting,
-      this.lastSwitch,
-      h('p', 'lv-note', L`Na Kick os pontos caem sozinhos e não existe baú. Não precisa seguir o canal: basta assistir com a conta conectada.`),
-      h(
-        'details',
-        'lv-more',
-        h('summary', '', L`Mais opções`),
-        h(
-          'div',
-          'lv-more-grid',
+          'lv-option lv-games-field',
           h(
             'div',
-            'lv-field lv-switches',
-            h('span', 'lv-field-name', L`Economia`),
-            switchRow(this.eco, L`Modo Eco: sem chat nem emotes enquanto a live não está aberta na tela`),
-            switchRow(this.lowQuality, L`Vídeo na menor qualidade (160p), para gastar menos`),
+            'lv-inline',
+            h('h3', 'lv-group-title', L`De quais jogos carregar lives`),
+            button(L`Todos`, 'lv-link', () => this.setGames((enabled) => this.state.lives.supportedGameIds.forEach((id) => enabled.add(id)))),
+            button(L`Nenhum`, 'lv-link', () => this.setGames((enabled) => enabled.clear())),
           ),
-          field(L`Conta usada nas lives`, this.session, h('span', 'lv-note', L`As lives usam o login da Twitch e da Kick guardado nesta conta.`)),
-          h(
-            'div',
-            'lv-field lv-games-field',
-            h(
-              'div',
-              'lv-inline',
-              h('span', 'lv-field-name', L`De quais jogos carregar lives`),
-              button(L`Todos`, 'lv-link', () => this.setGames((enabled) => this.state.lives.supportedGameIds.forEach((id) => enabled.add(id)))),
-              button(L`Nenhum`, 'lv-link', () => this.setGames((enabled) => enabled.clear())),
-            ),
-            this.games,
-          ),
+          this.games,
         ),
       ),
     );
+    return this.autoBox;
   }
 
   private accountsCard(): HTMLElement {
-    this.accountsBox.className = 'lv-card lv-auto';
-    this.accountsBox.open = true;
-    this.accountsBox.append(
-      h('summary', 'lv-title', L`Lives e resgates por conta`),
-      h('p', 'lv-note', L`Cada conta usa o próprio login da Twitch e da Kick, e um canal nunca abre em duas contas ao mesmo tempo. Escolha quantas lives cada uma mantém abertas.`),
+    this.accountTabs.setAttribute('role', 'group');
+    this.accountTabs.setAttribute('aria-label', L`Conta`);
+    return h(
+      'section',
+      'lv-card',
+      h('div', 'lv-card-head', h('h2', 'lv-title', L`Lives e resgates por conta`), this.accountsNote),
+      this.accountTabs,
       this.accounts,
-      this.accountsNote,
-      h('p', 'lv-note', L`Resgatar troca os pontos do canal por 1 hora de bônus no PokeIdle, e as horas somam. Com mais de um marcado na mesma plataforma, eles se revezam em cada canal. A Twitch ou a Kick precisa estar vinculada na sua ficha do jogo. O hub nunca usa Bits nem dinheiro.`),
-      h('p', 'lv-note', L`A Twitch pune audiência falsa. Usar mais de uma conta sua é por sua conta e risco.`),
+      howItWorks(
+        L`Cada conta usa o próprio login da Twitch e da Kick, e um canal nunca abre em duas contas ao mesmo tempo. Escolha quantas lives cada uma mantém abertas.`,
+        L`Resgatar troca os pontos do canal por 1 hora de bônus no PokeIdle, e as horas somam. Com mais de um marcado na mesma plataforma, eles se revezam em cada canal. A Twitch ou a Kick precisa estar vinculada na sua ficha do jogo. O hub nunca usa Bits nem dinheiro.`,
+        L`Na Kick os pontos caem sozinhos e não existe baú. Não precisa seguir o canal: basta assistir com a conta conectada.`,
+      ),
+      h('p', 'lv-note is-warn', L`A Twitch pune audiência falsa. Usar mais de uma conta sua é por sua conta e risco.`),
     );
-    return this.accountsBox;
+  }
+
+  /** One account at a time; the others stay one touch away, with how many streams each one has. */
+  private showAccount(state: ViewerStateSnapshot): void {
+    const { accounts } = state.lives;
+    if (!accounts.some(({ id }) => id === this.account)) this.account = (accounts.find(({ main }) => main) ?? accounts[0])?.id ?? null;
+    const tabs = accounts.map(({ id, open, max }) => [id, accountName(state, id), max === 0 ? '' : `${open}/${max}`]);
+    const signature = JSON.stringify([tabs, this.account]);
+    for (const [id, row] of this.accountRows) row.root.hidden = id !== this.account;
+    if (signature === this.accountTabsSignature) return;
+    this.accountTabsSignature = signature;
+    const focused = this.accountTabs.contains(document.activeElement);
+    this.accountTabs.hidden = accounts.length < 2;
+    this.accountTabs.replaceChildren(
+      ...tabs.map(([id, name, count]) => {
+        const tab = button(name, '', () => {
+          this.account = id;
+          this.showAccount(this.state);
+        });
+        if (count) tab.append(h('span', 'lv-tab-count', count));
+        tab.setAttribute('aria-pressed', String(id === this.account));
+        return tab;
+      }),
+    );
+    if (focused) this.accountTabs.querySelector<HTMLElement>('[aria-pressed="true"]')?.focus({ preventScroll: true });
   }
 
   private renderAccounts(state: ViewerStateSnapshot): void {
@@ -578,6 +597,7 @@ class LivesPage {
       const games = state.config.games.filter((game) => game.profileIds.includes(account.id)).map((game) => game.name);
       row.update(account, accountName(state, account.id), games.join(', '), lives.maxOpenStreams);
     }
+    this.showAccount(state);
     const on = lives.accounts.filter(({ max }) => max > 0);
     const total = on.reduce((sum, { max }) => sum + max, 0);
     const memory = Math.min(total, LIVES_AT_ONCE) * GB_PER_LIVE;
@@ -679,6 +699,10 @@ class LivesPage {
     this.onStart.checked = lives.openOnStart;
     const limit = String(LIMIT_CHOICES.find((n) => n >= lives.maxOpenStreams) ?? 12);
     if (this.limit.value !== limit) this.limit.value = limit;
+    setText(
+      this.autoState,
+      [checkMinutes > 0 ? L`confere a cada ${checkMinutes} min` : L`não troca sozinho`, lives.autoClaimChests ? L`pega os baús` : L`não pega os baús`, lives.openOnStart ? L`abre com o app` : ''].filter(Boolean).join(' · '),
+    );
     this.limitNote.hidden = lives.openChannelIds.filter((id) => id.startsWith('twitch:')).length <= TWITCH_AT_ONCE;
 
     const names = check.waiting.map((id) => lives.panels[id]?.name ?? id).join(', ');

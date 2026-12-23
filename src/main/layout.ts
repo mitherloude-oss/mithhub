@@ -3,7 +3,7 @@ import type { LayoutMode, PanelRect } from '../shared/types';
 /** Navigation lives in the sidebar, so nothing sits above the panels. */
 export const TOP_BAR_HEIGHT = 0;
 /** Same value as --sidebar-width in styles.css. */
-export const SIDEBAR_WIDTH = 208;
+export const SIDEBAR_WIDTH = 76;
 /** "Melhor mapa" beside the games; the same width is in styles.css (.bm-side). */
 export const SIDE_PANEL_WIDTH = 400;
 /** PokeIdle switches to its compact screen at 720 px or less. */

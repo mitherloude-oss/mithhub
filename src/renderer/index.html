@@ -8,11 +8,14 @@
     <link rel="stylesheet" href="./styles-cards.css" />
     <link rel="stylesheet" href="./styles-home.css" />
     <link rel="stylesheet" href="./styles-lives.css" />
+    <link rel="stylesheet" href="./styles-panels.css" />
+    <link rel="stylesheet" href="./styles-look.css" />
   </head>
   <body>
     <header id="top-bar">
-      <h1 class="brand">MithHub</h1>
+      <div id="stage-art" aria-hidden="true"></div>
       <nav class="nav-strip" aria-label="Telas do hub">
+        <div class="nav-main">
         <div id="btn-home-tab" class="game-tab game-tab--home" role="button" tabindex="0" title="Todas as contas, avisos e progresso por dia">
           <span class="game-tab-name">Início</span>
         </div>
@@ -42,23 +45,29 @@
           </span>
         </div>
 
-        <span id="divider-optional-tabs" class="nav-divider" aria-hidden="true"></span>
+        </div>
 
+        <div id="stage-head"><h1 class="brand">MithHub</h1></div>
+
+        <div class="nav-games">
         <div id="game-tabs" role="group" aria-label="Jogos"></div>
 
+        <div id="rail-tools">
         <div id="game-tools" class="hidden" role="group" aria-labelledby="game-tools-title">
           <div id="game-tools-title" class="game-tools-title"></div>
         </div>
+        </div>
 
-        <span class="nav-divider" aria-hidden="true"></span>
-
-        <button id="btn-add-by-link" type="button" class="game-tab">Adicionar jogo</button>
+        <div class="nav-end">
+        <button id="btn-add-by-link" type="button" class="game-tab" title="Adicionar jogo"><span class="game-tab-name">Adicionar jogo</span></button>
         <button
           id="btn-settings"
           type="button"
           class="game-tab"
           title="Configurar — gerenciar Jogos, Perfis, Extensões, Idioma e Bandeja"
-        ><span id="settings-btn-label">Configurar</span></button>
+        ><span id="settings-btn-label" class="game-tab-name">Configurar</span></button>
+        </div>
+        </div>
       </nav>
 
       <div class="nav-updates">
@@ -139,6 +148,7 @@
       </div>
     </section>
 
+    <div id="panel-stills-layer"></div>
     <main id="panel-headers-layer" aria-label="Cabeçalhos dos painéis"></main>
 
     <footer id="bottom-bar" aria-label="Controles do jogo e utilidades">
@@ -385,7 +395,10 @@
         <div class="modal-header">
           <h2 id="modal-title">Configurações</h2>
           <div class="modal-tabs" role="tablist" aria-label="Seções de configuração">
-              <button type="button" id="modal-tab-general" class="modal-tab active" role="tab" aria-selected="true" aria-controls="tab-general">Geral</button>
+              <button type="button" id="modal-tab-look" class="modal-tab active" role="tab" aria-selected="true" aria-controls="tab-look">Aparência</button>
+              <button type="button" id="modal-tab-auto" class="modal-tab" role="tab" aria-selected="false" aria-controls="tab-auto">Automático</button>
+              <button type="button" id="modal-tab-alerts" class="modal-tab" role="tab" aria-selected="false" aria-controls="tab-alerts">Avisos</button>
+              <button type="button" id="modal-tab-system" class="modal-tab" role="tab" aria-selected="false" aria-controls="tab-system">Sistema</button>
               <button type="button" id="modal-tab-games" class="modal-tab" role="tab" aria-selected="false" aria-controls="tab-games">Jogos</button>
               <button type="button" id="modal-tab-profiles" class="modal-tab" role="tab" aria-selected="false" aria-controls="tab-profiles">Contas</button>
               <button type="button" id="modal-tab-extensions" class="modal-tab" role="tab" aria-selected="false" aria-controls="tab-extensions">Extensões</button>
@@ -394,10 +407,25 @@
         </div>
 
         <div class="modal-body">
-          <section id="tab-general" class="tab-panel" role="tabpanel" aria-labelledby="modal-tab-general">
+          <section id="tab-look" class="tab-panel" role="tabpanel" aria-labelledby="modal-tab-look">
             <div class="set-groups">
-              <section class="set-group set-group--wide" aria-labelledby="set-look">
+              <section class="set-group" aria-labelledby="set-look">
                 <h3 id="set-look">Aparência</h3>
+                <div class="set-row set-row--stack">
+                  <span id="set-app-look" class="set-text"><strong>Visual</strong></span>
+                  <div id="app-looks" class="app-looks" role="radiogroup" aria-labelledby="set-app-look">
+                    <label class="app-look">
+                      <input type="radio" name="app-look" value="palco" />
+                      <span class="app-look-sample app-look-sample--palco" aria-hidden="true"><i></i><b></b><b></b><b></b><b></b></span>
+                      <span class="app-look-text"><strong>Palco</strong><small>Arte do jogo na lateral e contas lado a lado, duas por linha</small></span>
+                    </label>
+                    <label class="app-look">
+                      <input type="radio" name="app-look" value="vitrine" />
+                      <span class="app-look-sample app-look-sample--vitrine" aria-hidden="true"><i></i><b></b><b></b><b></b><b></b></span>
+                      <span class="app-look-text"><strong>Vitrine</strong><small>Arte do jogo no topo e uma coluna para cada conta</small></span>
+                    </label>
+                  </div>
+                </div>
                 <div class="set-row set-row--stack">
                   <span id="set-color" class="set-text"><strong>Cor do app</strong></span>
                   <div id="app-colors" class="app-colors" role="radiogroup" aria-labelledby="set-color">
@@ -447,8 +475,24 @@
                 </div>
               </section>
 
-              <section class="set-group set-group--wide" aria-labelledby="set-auto">
-                <h3 id="set-auto">O que o hub faz sozinho</h3>
+              <section class="set-group" aria-labelledby="set-show">
+                <h3 id="set-show">Menu</h3>
+                <label class="set-row">
+                  <span class="set-text"><strong>Mostrar o Catálogo</strong><small>Esconder não tira os jogos que você já adicionou.</small></span>
+                  <input id="toggle-show-catalog" class="switch" type="checkbox" role="switch" />
+                </label>
+                <label class="set-row">
+                  <span class="set-text"><strong>Mostrar as Lives</strong><small>Ao esconder, as lives abertas fecham. Logins e canais fixados continuam salvos.</small></span>
+                  <input id="toggle-show-lives" class="switch" type="checkbox" role="switch" />
+                </label>
+              </section>
+            </div>
+          </section>
+
+          <section id="tab-auto" class="tab-panel hidden" role="tabpanel" aria-labelledby="modal-tab-auto">
+            <div class="set-groups">
+              <section class="set-group" aria-labelledby="set-auto">
+                <h3 id="set-auto">Contas dos jogos</h3>
                 <label class="set-row">
                   <span class="set-text"><strong>Voltar para a caça no PokeIdle</strong><small>Se a equipe cair e a conta parar na cidade, cura e volta para o mesmo mapa. Para depois de 3 quedas em 2 horas.</small></span>
                   <input id="toggle-return-hunt" class="switch" type="checkbox" role="switch" />
@@ -458,15 +502,49 @@
                   <input id="toggle-reload-stopped" class="switch" type="checkbox" role="switch" />
                 </label>
                 <label class="set-row">
-                  <span class="set-text"><strong>Ir para o modo simples</strong><small>Depois de 10 min sem usar o hub. Os jogos continuam rodando e o PC trabalha menos.</small></span>
+                  <span class="set-text"><strong>Reabrir tela que travar</strong><small>Tenta até 3 vezes, com um intervalo maior a cada vez.</small></span>
+                  <input id="toggle-auto-recover" class="switch" type="checkbox" role="switch" />
+                </label>
+              </section>
+
+              <section class="set-group" aria-labelledby="set-eco">
+                <h3 id="set-eco">Economia do PC</h3>
+                <label class="set-row">
+                  <span class="set-text"><strong>Ir para o Eco</strong><small>Depois de 10 min sem usar o hub. Os jogos continuam rodando e o PC trabalha menos.</small></span>
                   <input id="toggle-auto-simple" class="switch" type="checkbox" role="switch" />
                 </label>
                 <label class="set-row">
                   <span class="set-text"><strong>Luta leve no ValorIdle</strong><small>Com as contas lado a lado, liga o Modo economia e a qualidade baixa do próprio jogo. Em tela cheia, a luta volta. A escolha fica salva na conta do jogo. Os termos dele proíbem automação.</small></span>
                   <input id="toggle-valor-light" class="switch" type="checkbox" role="switch" />
                 </label>
+                <label class="set-row">
+                  <span class="set-text"><strong>Imagem nas contas fora de uso</strong><small>No ValorIdle lado a lado, a última conta em que você clicou segue ao vivo. As outras viram uma imagem, trocada a cada 30 segundos, e continuam rodando. Clique em uma para ver ao vivo.</small></span>
+                  <input id="toggle-valor-still" class="switch" type="checkbox" role="switch" />
+                </label>
+                <label class="set-row">
+                  <span class="set-text"><strong>Recarregar o PokeIdle quando pesar</strong><small>Aberta por horas, a página do jogo passa de 2 GB de memória. O hub recarrega uma conta por vez, no máximo a cada 30 minutos. A caça segue no servidor.</small></span>
+                  <input id="toggle-reload-heavy" class="switch" type="checkbox" role="switch" />
+                </label>
+              </section>
+            </div>
+          </section>
+
+          <section id="tab-alerts" class="tab-panel hidden" role="tabpanel" aria-labelledby="modal-tab-alerts">
+            <div class="set-groups">
+              <section class="set-group" aria-labelledby="set-alerts">
+                <h3 id="set-alerts">Avisos importantes</h3>
+                <label class="set-row">
+                  <span class="set-text"><strong>Avisar quando uma conta precisar de mim</strong><small>Caça parada, suprimento ou espaço acabando, jogo que parou de salvar. Vai também para o Discord, se ele estiver ligado.</small></span>
+                  <input id="toggle-hub-alerts" class="switch" type="checkbox" role="switch" />
+                </label>
               </section>
 
+              <section id="set-good-news" class="set-group"></section>
+            </div>
+          </section>
+
+          <section id="tab-system" class="tab-panel hidden" role="tabpanel" aria-labelledby="modal-tab-system">
+            <div class="set-groups">
               <section class="set-group" aria-labelledby="set-run">
                 <h3 id="set-run">Abrir e fechar</h3>
                 <label class="set-row">
@@ -481,34 +559,9 @@
                   <span class="set-text"><strong>Não deixar o PC dormir</strong><small>Enquanto o MithHub estiver aberto. A tela ainda pode apagar.</small></span>
                   <input id="toggle-keep-awake" class="switch" type="checkbox" role="switch" />
                 </label>
-                <label class="set-row">
-                  <span class="set-text"><strong>Reabrir tela que travar</strong><small>Tenta até 3 vezes, com um intervalo maior a cada vez.</small></span>
-                  <input id="toggle-auto-recover" class="switch" type="checkbox" role="switch" />
-                </label>
               </section>
 
-              <section id="set-good-news" class="set-group"></section>
-              <section class="set-group" aria-labelledby="set-show">
-                <h3 id="set-show">Avisos e barra lateral</h3>
-                <label class="set-row">
-                  <span class="set-text"><strong>Avisar quando uma conta precisar de mim</strong><small>Caça parada, suprimento ou espaço acabando, jogo que parou de salvar. Vai também para o Discord, se ele estiver ligado.</small></span>
-                  <input id="toggle-hub-alerts" class="switch" type="checkbox" role="switch" />
-                </label>
-                <label class="set-row">
-                  <span class="set-text"><strong>Recarregar o PokeIdle quando pesar</strong><small>Aberta por horas, a página do jogo passa de 2 GB de memória. O hub recarrega uma conta por vez, no máximo a cada 30 minutos. A caça segue no servidor.</small></span>
-                  <input id="toggle-reload-heavy" class="switch" type="checkbox" role="switch" />
-                </label>
-                <label class="set-row">
-                  <span class="set-text"><strong>Mostrar o Catálogo</strong><small>Esconder não tira os jogos que você já adicionou.</small></span>
-                  <input id="toggle-show-catalog" class="switch" type="checkbox" role="switch" />
-                </label>
-                <label class="set-row">
-                  <span class="set-text"><strong>Mostrar as Lives</strong><small>Ao esconder, as lives abertas fecham. Logins e canais fixados continuam salvos.</small></span>
-                  <input id="toggle-show-lives" class="switch" type="checkbox" role="switch" />
-                </label>
-              </section>
-
-              <section class="set-group set-group--wide" aria-labelledby="set-more">
+              <section class="set-group" aria-labelledby="set-more">
                 <h3 id="set-more">Avançado</h3>
                 <div class="set-row">
                   <span class="set-text"><strong>Acesso de programas locais</strong><small>Só leitura: outros programas deste PC veem as telas abertas. Controle total: também abrem jogos, clicam e digitam. Automação pode violar as regras do jogo.</small></span>

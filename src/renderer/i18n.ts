@@ -1027,12 +1027,6 @@ export const TRANSLATIONS: Record<AppLanguage, RendererTranslations> = {
   },
 };
 
-const LANG_ORDER: readonly AppLanguage[] = ['pt-BR', 'en', 'es'] as const;
-
-export function getNextLanguage(current: AppLanguage): AppLanguage {
-  const idx = LANG_ORDER.indexOf(current);
-  return LANG_ORDER[(idx + 1) % LANG_ORDER.length];
-}
 
 export function getTranslations(lang: AppLanguage | undefined): RendererTranslations {
   if (lang === 'en' || lang === 'es' || lang === 'pt-BR') {

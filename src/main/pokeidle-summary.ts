@@ -9,6 +9,7 @@ import {
   normalizePaces,
   summarizePokeIdleTracker,
   updateBestHunts,
+  type PokeIdleProfileSummary,
   type PokeIdleSummarySnapshot,
   type PokeIdleTracker,
 } from '../shared/pokeidle';
@@ -16,6 +17,10 @@ import type { BestHuntReport, HuntPace, SpeciesTable } from '../shared/pokeidle-
 import { SPECIES_JSON } from '../shared/pokeidle-species-data';
 
 const POLL_INTERVAL_MS = 5_000;
+/** Night mode: the pages are read less often; the hunt itself is read from the game's messages. */
+const NIGHT_POLL_INTERVAL_MS = 15_000;
+/** A page that does not answer within this is skipped until the next read. */
+const READ_TIMEOUT_MS = 4_000;
 const SAVE_PACES_MS = 60_000;
 const ISOLATED_WORLD_ID = 1002;
 
@@ -46,6 +51,7 @@ export class PokeIdleSummaryManager {
   private timer: NodeJS.Timeout | null = null;
   private polling = false;
   private disposed = false;
+  private night = false;
   private readonly species = JSON.parse(SPECIES_JSON) as SpeciesTable;
   /** Measured kills per hour, by nick and hunt. */
   private readonly paces: Record<string, Record<string, HuntPace>>;
@@ -67,6 +73,23 @@ export class PokeIdleSummaryManager {
       profiles[profileId] = summarizePokeIdleTracker(tracker, now);
     }
     return { profiles };
+  }
+
+  /** One account only: what Auto XP asks for many times a minute. */
+  account(profileId: string): PokeIdleProfileSummary | undefined {
+    const entry = this.entries.get(profileId);
+    return entry ? summarizePokeIdleTracker(entry.tracker, Date.now()) : undefined;
+  }
+
+  /** Night mode reads the pages every 15 s instead of 5 s; Auto XP keeps its own pace. */
+  setNight(on: boolean): void {
+    if (this.night === on) return;
+    this.night = on;
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = null;
+      this.startTimer();
+    }
   }
 
   /** Every hunt the account can enter, or null before the game sent its maps. */
@@ -94,9 +117,12 @@ export class PokeIdleSummaryManager {
       if (this.entries.get(profileId)?.contents === contents) this.entries.delete(profileId);
     });
 
-    if (!this.timer) {
-      this.timer = setInterval(() => void this.poll(), POLL_INTERVAL_MS);
-    }
+    if (!this.timer) this.startTimer();
+  }
+
+  private startTimer(): void {
+    if (this.disposed) return;
+    this.timer = setInterval(() => void this.poll(), this.night ? NIGHT_POLL_INTERVAL_MS : POLL_INTERVAL_MS);
   }
 
   dispose(): void {
@@ -143,7 +169,7 @@ export class PokeIdleSummaryManager {
             contents.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD_ID, [
               { code: `[${READ_SESSIONS_SCRIPT}, Boolean(document.querySelector('#desafio-humano')), Boolean(document.querySelector('#sessao-tomada:not(.hidden)'))]` },
             ]),
-            new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS - 1_000, null)),
+            new Promise((resolve) => setTimeout(resolve, READ_TIMEOUT_MS, null)),
           ]);
           if (Array.isArray(raw)) {
             tracker.humanCheck = raw[1] === true;

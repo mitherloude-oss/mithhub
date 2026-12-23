@@ -1,0 +1,238 @@
+import { hasVip } from '../shared/valor-alt';
+import { L } from '../shared/messages';
+import type { ValorOrgMove, ValorOrgReport } from '../shared/valor-org';
+import { nickOf, numberOf, sameNick, setupToday, thingToGive, tradeBatches, type ValorTradeBatch, type ValorTradePage, type ValorTradeRun, type ValorTradeStep } from '../shared/valor-trade';
+import type { ValorAction } from '../shared/valoridle-swaps';
+import type { ValorGameDeps } from './valor-actions';
+import { applyValorSetup, assertValorReady, freshValorSave } from './valor-apply';
+
+/** The only buttons of the trade the hub presses. Confirming and cancelling belong to the person. */
+export type TradeButton = { act: 'chatOpen' } | { act: 'chatTab'; t: 'f' } | { act: 'chatToggle' } | { act: 'trBack' } | { act: 'trOpenU'; u: string; n: string } | { act: 'trShow'; id: string } | { act: 'trPut'; kind: 'hero' | 'item'; id: number };
+
+interface Deps extends Pick<ValorGameDeps, 'read' | 'press' | 'inspect' | 'wait' | 'runExclusive'> {
+  look: (profileId: string) => Promise<ValorTradePage | null>;
+  tap: (profileId: string, button: TradeButton) => Promise<void>;
+  labelOf: (profileId: string) => string;
+  onChange: (run: ValorTradeRun) => void;
+  now?: () => number;
+}
+
+const LOOK_MS = 1_000;
+/** The game itself gives up on the server long before this. */
+const ANSWER_MS = 30_000;
+/** How long the person has to look and confirm; the trade stays open in the game after that. */
+const PERSON_MS = 15 * 60_000;
+/** The game keeps its list of friends for 20 s before asking again. */
+const LIST_MS = 60_000;
+const LIST_AGAIN_MS = 6_000;
+/** The game saves by itself; from time to time the hub makes sure. */
+const FRESH_EVERY = 10;
+const PUT_GAP_MS = 1_200;
+
+class Stopped extends Error {}
+
+/** Puts the trades of an "Organizar todas" answer together, one at a time, and waits for the person to confirm each. */
+export class ValorTrades {
+  private run: ValorTradeRun | null = null;
+  private stopping = false;
+
+  constructor(private readonly deps: Deps) {}
+
+  get snapshot(): ValorTradeRun | null {
+    return this.run;
+  }
+
+  get busy(): boolean {
+    return this.run !== null && this.run.status !== 'done' && this.run.status !== 'stopped';
+  }
+
+  stop(): void {
+    if (this.busy) this.stopping = true;
+  }
+
+  /** One round. It never throws: what went wrong is in the state, where the person is looking. */
+  async start(report: ValorOrgReport, gone: readonly string[], step: ValorTradeStep): Promise<void> {
+    if (this.busy) return;
+    this.stopping = false;
+    const batches = tradeBatches(report, gone, step);
+    this.run = { step, heroes: report.heroes, status: 'placing', at: 0, total: batches.length, a: '', b: '', error: null };
+    this.tell({});
+    try {
+      for (const [i, batch] of batches.entries()) {
+        this.tell({ status: 'placing', at: i + 1, a: batch.a, b: batch.b });
+        // Always in the order of the profiles: two rounds can never hold each other.
+        await this.deps.runExclusive(batch.a, () => this.deps.runExclusive(batch.b, () => this.trade(batch)));
+      }
+      if (step === 'main' || step === 'team' || step === 'apply') await this.dress(report, step === 'main');
+      this.tell({ status: 'done' });
+    } catch (error) {
+      this.tell({ status: 'stopped', error: error instanceof Stopped ? null : error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  private tell(change: Partial<ValorTradeRun>): void {
+    this.run = { ...this.run!, ...change };
+    this.deps.onChange(this.run);
+  }
+
+  private async rest(ms: number): Promise<void> {
+    await (this.deps.wait ? this.deps.wait(ms) : new Promise((resolve) => setTimeout(resolve, ms)));
+    if (this.stopping) throw new Stopped();
+  }
+
+  /** Looks until the page is as wanted. What the game said meanwhile explains why it never was. */
+  private async until(id: string, ready: (page: ValorTradePage) => boolean, what: string): Promise<ValorTradePage> {
+    let said = '';
+    for (let waited = 0; waited < ANSWER_MS; waited += LOOK_MS) {
+      await this.rest(LOOK_MS);
+      const page = await this.deps.look(id);
+      if (!page) continue;
+      if (ready(page)) return page;
+      if (page.said) said = page.said;
+      if (page.refused) {
+        await this.deps.tap(id, { act: 'trBack' });
+        break;
+      }
+    }
+    throw new Error(`${this.deps.labelOf(id)}: ${what}${said ? ` ${L`O jogo respondeu: "${said}"`}` : ''}`);
+  }
+
+  /** Opens the friends of the account and looks there until `found` answers; the panel is closed again after. */
+  private async inFriends<T>(id: string, found: (page: ValorTradePage) => T | undefined, limit = LIST_MS): Promise<T | undefined> {
+    const { deps } = this;
+    const wasOpen = (await deps.look(id))?.chat === true;
+    if (!wasOpen) await deps.tap(id, { act: 'chatOpen' });
+    try {
+      for (let waited = 0; waited < limit; waited += LOOK_MS) {
+        if (waited % LIST_AGAIN_MS === 0) await deps.tap(id, { act: 'chatTab', t: 'f' });
+        await this.rest(LOOK_MS);
+        const page = await deps.look(id);
+        const answer = page?.listed ? found(page) : undefined;
+        if (answer !== undefined) return answer;
+      }
+      return undefined;
+    } finally {
+      if (!wasOpen && (await deps.look(id))?.chat) await deps.tap(id, { act: 'chatToggle' });
+    }
+  }
+
+  private async trade({ a, b, aGives, bGives }: ValorTradeBatch): Promise<void> {
+    const { deps } = this;
+    const saves = new Map<string, string>();
+    for (const id of [a, b]) {
+      await assertValorReady(deps, id);
+      const save = await freshValorSave(deps, id);
+      if (!hasVip(JSON.parse(save), (deps.now ?? Date.now)())) throw new Error(L`${deps.labelOf(id)} está sem VIP: o jogo só deixa trocar entre contas com VIP.`);
+      if (!nickOf(save)) throw new Error(L`${deps.labelOf(id)} está sem nick no jogo: crie um no Perfil do jogo e continue.`);
+      saves.set(id, save);
+    }
+    const [nickA, nickB] = [nickOf(saves.get(a)!), nickOf(saves.get(b)!)];
+    const plan = (from: string, to: string, moves: readonly ValorOrgMove[]) => ({
+      from,
+      to,
+      gives: moves.flatMap((move) => {
+        const thing = thingToGive(saves.get(from)!, move);
+        return thing ? [{ move, mark: thing.mark, used: thing.used }] : [];
+      }),
+      // With nobody: maybe already inside a trade that was left open.
+      lost: moves.filter((move) => move.mark && !thingToGive(saves.get(from)!, move) && numberOf(saves.get(to)!, move.kind, move.mark) === null),
+    });
+    const sides = [plan(a, b, aGives), plan(b, a, bGives)];
+    for (const { from, gives } of sides) {
+      const used = gives.find((give) => give.used);
+      if (used) throw new Error(L`${used.move.name} está em uso em ${deps.labelOf(from)}: tire da equipe no jogo e continue.`);
+    }
+    const nothing = sides.every(({ gives }) => gives.length === 0);
+    if (nothing && sides.every(({ lost }) => lost.length === 0)) return;
+
+    const friend = await this.inFriends(a, (page) => {
+      const row = page.friends.find(({ n }) => sameNick(n, nickB));
+      return row ? { ...row, open: page.open.some(({ n }) => sameNick(n, nickB)) } : undefined;
+    }, ANSWER_MS);
+    if (!friend) throw new Error(L`Não achei ${nickB} na lista de amigos de ${deps.labelOf(a)}. As duas contas precisam ser amigas no jogo.`);
+    if (nothing && !friend.open) return;
+    await deps.tap(a, { act: 'trOpenU', u: friend.u, n: friend.n });
+    const { trade: inside } = await this.until(a, ({ trade }) => trade !== null && sameNick(trade.n, nickB), L`a troca não abriu.`);
+    // One left open before: what is in there and in the list stays; anything else is for the person to decide.
+    for (const [side, marks] of [[sides[0], inside!.mine], [sides[1], inside!.theirs]] as const) {
+      for (const mark of marks) {
+        const move = side.lost.find((one) => one.mark === mark);
+        if (!move) throw new Error(L`Já há uma troca aberta entre ${deps.labelOf(a)} e ${deps.labelOf(b)}, com coisas dentro. Confirme ou cancele no jogo e continue.`);
+        side.gives.push({ move, mark, used: false });
+      }
+    }
+    if (sides.every(({ gives }) => gives.length === 0)) return;
+    const trade = await this.inFriends(b, (page) => page.open.find(({ id, n }) => id !== '' && sameNick(n, nickA)));
+    if (!trade) throw new Error(L`${deps.labelOf(b)}: a troca não apareceu nesta conta.`);
+    await deps.tap(b, { act: 'trShow', id: trade.id });
+    await this.until(b, (page) => page.trade !== null && sameNick(page.trade.n, nickA), L`a troca não apareceu nesta conta.`);
+
+    const placed = new Set([...inside!.mine, ...inside!.theirs]);
+    for (const { from, gives } of sides) {
+      for (const { move, mark } of gives) {
+        if (placed.has(mark)) continue;
+        await deps.tap(from, { act: 'trPut', kind: move.kind, id: await this.undress(from, move) });
+        await this.until(from, (page) => page.trade?.mine.includes(mark) === true, L`${move.name} não entrou na troca.`);
+        await this.rest(PUT_GAP_MS);
+      }
+    }
+    const marks = (list: string[]): string => list.slice().sort().join();
+    const [mine, theirs] = sides.map(({ gives }) => marks(gives.map(({ mark }) => mark)));
+    // Both windows open, for the person to compare. Undressing closes them, so they are shown again.
+    for (const [id, own, other] of [[a, mine, theirs], [b, theirs, mine]] as const) {
+      await deps.tap(id, { act: 'trShow', id: trade.id });
+      await this.until(id, (page) => page.trade !== null && marks(page.trade.mine) === own && marks(page.trade.theirs) === other, L`a troca não ficou como a lista. Cancele no jogo e tente de novo.`);
+    }
+    this.tell({ status: 'confirm' });
+    await this.confirmed(sides);
+  }
+
+  /** The game only takes what nobody wears. Answers its number now. */
+  private async undress(id: string, move: ValorOrgMove): Promise<number> {
+    for (let tries = 0; tries < 4; tries += 1) {
+      const save = await freshValorSave(this.deps, id);
+      const thing = thingToGive(save, move);
+      if (!thing) break;
+      if (!thing.slot) return numberOf(save, move.kind, thing.mark)!;
+      await this.deps.press(id, { act: 'eqRemove', h: thing.wornBy, slot: thing.slot } as ValorAction);
+      await this.rest(LOOK_MS);
+    }
+    throw new Error(L`${this.deps.labelOf(id)}: não consegui soltar ${move.name}.`);
+  }
+
+  /** The person confirms, or cancels: what tells is where the things are, in the save of each account. */
+  private async confirmed(sides: ReadonlyArray<{ from: string; to: string; gives: ReadonlyArray<{ move: ValorOrgMove; mark: string }> }>): Promise<void> {
+    const all = sides.flatMap(({ from, to, gives }) => gives.map(({ move, mark }) => ({ from, to, kind: move.kind, mark })));
+    const ids = [...new Set(all.flatMap(({ from, to }) => [from, to]))];
+    for (let look = 1; look * 2 * LOOK_MS <= PERSON_MS; look += 1) {
+      await this.rest(2 * LOOK_MS);
+      const saves = new Map<string, string>();
+      for (const id of ids) {
+        const text = look % FRESH_EVERY === 0 ? await freshValorSave(this.deps, id) : await this.deps.read(id);
+        if (text) saves.set(id, text);
+      }
+      if (saves.size < ids.length) continue;
+      if (all.every(({ to, kind, mark }) => numberOf(saves.get(to)!, kind, mark) !== null)) return;
+      if (all.every(({ from, kind, mark }) => numberOf(saves.get(from)!, kind, mark) !== null)) throw new Error(L`A troca foi cancelada: tudo voltou para o dono. Parei aqui.`);
+    }
+    throw new Error(L`Esperei 15 minutos e a troca não foi confirmada. Ela continua aberta no jogo: confirme ou cancele, e depois continue daqui.`);
+  }
+
+  /** The final team of each account, with what is already there. */
+  private async dress(report: ValorOrgReport, onlyMain: boolean): Promise<void> {
+    const wanted = report.accounts.filter(({ setup }) => setup);
+    if (wanted.length === 0) throw new Error(L`Esta análise é de uma versão antiga e não guardou os times: analise de novo para eu montar.`);
+    let missing = 0;
+    for (const [i, { profileId, setup }] of wanted.entries()) {
+      if (this.stopping) throw new Stopped();
+      this.tell({ status: 'dressing', at: i + 1, total: wanted.length, a: profileId, b: '' });
+      await this.deps.runExclusive(profileId, async () => {
+        const today = setupToday(await freshValorSave(this.deps, profileId), setup!);
+        // The others only fill what the trades left empty: their own pieces were not traded this time.
+        if (!onlyMain || i === 0) missing += today.missing;
+        await applyValorSetup(this.deps, profileId, today.setup);
+      });
+    }
+    if (missing > 0) throw new Error(L`Montei os times com o que já chegou. Ainda faltam ${missing} peças ou heróis das trocas.`);
+  }
+}

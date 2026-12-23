@@ -201,7 +201,15 @@ export interface PokeIdleTracker {
   fragmentChance: number;
   bestHunts: BestHuntReport | null;
   /** What the last ranking was made from: the same inputs give back the same ranking object. */
-  rankedFrom: { key: string; details: HuntInfo[]; chart: TypeChart; species: SpeciesTable } | null;
+  rankedFrom: {
+    key: string;
+    details: HuntInfo[];
+    chart: TypeChart;
+    species: SpeciesTable;
+    /** Kills per hour of each pace the ranking used, and when it was made. */
+    rates: Record<string, number>;
+    at: number;
+  } | null;
   /** Where the pace of the current hunt started being measured. */
   paceStart: { key: string; durationMs: number; kills: number } | null;
   catalog: Map<string, { id: number; kind: PokeIdleSupplyKind; name: string; price: number | null }>;
@@ -715,9 +723,23 @@ export function updateBestHunts(tracker: PokeIdleTracker, species: SpeciesTable,
     }
   }
   // Ranking hundreds of hunts is the costly part: redone only when something it uses changed.
-  const key = JSON.stringify([fighter, trainerLevel, dayType, conditions.shielded, bonus.trainer, bonus.pokemon, hunt?.slug ?? null, paces]);
+  // Which hunts have a pace (newest first) and their load are in the key, so a first measure or a
+  // new hunt ranks at once; the pace of the current hunt moves with every kill, so small drifts wait.
+  const measured = Object.entries(paces)
+    .sort(([a, x], [b, y]) => y.at - x.at || (a < b ? -1 : 1))
+    .map(([slug, pace]) => [slug, pace.load]);
+  const key = JSON.stringify([fighter, trainerLevel, dayType, conditions.shielded, bonus.trainer, bonus.pokemon, hunt?.slug ?? null, measured]);
+  const rates = Object.fromEntries(Object.entries(paces).map(([slug, pace]) => [slug, pace.killsPerHour]));
   const cached = tracker.rankedFrom;
-  if (tracker.bestHunts && cached && cached.key === key && cached.details === tracker.huntDetails && cached.chart === tracker.typeChart && cached.species === species) {
+  if (
+    tracker.bestHunts &&
+    cached &&
+    cached.key === key &&
+    cached.details === tracker.huntDetails &&
+    cached.chart === tracker.typeChart &&
+    cached.species === species &&
+    !paceMoved(cached.rates, rates, now - cached.at)
+  ) {
     return changed;
   }
   tracker.bestHunts = rankHunts({
@@ -729,8 +751,26 @@ export function updateBestHunts(tracker: PokeIdleTracker, species: SpeciesTable,
     pokemonBonus: bonus.pokemon,
     paces,
   });
-  tracker.rankedFrom = { key, details: tracker.huntDetails, chart: tracker.typeChart, species };
+  tracker.rankedFrom = { key, details: tracker.huntDetails, chart: tracker.typeChart, species, rates, at: now };
   return changed;
+}
+
+/** A measured pace this close to the ranked one changes no order; it is ranked again only after a while. */
+export const PACE_DRIFT_PERCENT = 1;
+export const PACE_RERANK_MS = 5 * 60_000;
+
+/**
+ * True when the paces moved enough since the last ranking to rank again: any change once
+ * PACE_RERANK_MS passed, otherwise only a drift of PACE_DRIFT_PERCENT or more in one of them.
+ */
+export function paceMoved(ranked: Record<string, number>, rates: Record<string, number>, sinceMs: number): boolean {
+  for (const [slug, rate] of Object.entries(rates)) {
+    const before = ranked[slug];
+    if (before === rate) continue;
+    if (before === undefined || !(before > 0) || sinceMs >= PACE_RERANK_MS) return true;
+    if ((Math.abs(rate / before - 1) * 100) >= PACE_DRIFT_PERCENT) return true;
+  }
+  return Object.keys(ranked).some((slug) => !(slug in rates));
 }
 
 /** Validates the saved paces: unreadable entries are dropped. */

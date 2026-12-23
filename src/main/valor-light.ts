@@ -2,10 +2,16 @@ import type { WebContents } from 'electron';
 import { readDataFile, writeDataFile } from '../config/safe-file';
 import { gameSaveRule } from '../shared/game-saves';
 import { VALOR_GAME_ID } from '../shared/summary';
-import { parseValorScreen, switchValorScreen, type ValorScreen } from '../shared/valoridle-light';
+import {
+  parseValorScreen,
+  rememberValorScreen,
+  switchValorScreen,
+  valorLightWant,
+  type ValorLightMode,
+  type ValorScreen,
+} from '../shared/valoridle-light';
 
 const RETRY_MS = 10_000;
-const ANSWER_MS = 5_000;
 const ISOLATED_WORLD_ID = 1003;
 
 /** One ValorIdle panel; `alone` is null while the panel is hidden, when nothing needs to change. */
@@ -18,15 +24,17 @@ export interface ValorPanel {
 /**
  * Optional: ValorIdle accounts side by side use the game's own economy mode, and the fight is drawn
  * again when one account takes the whole screen. Each change is made once, so a choice the player
- * makes in the game afterwards stays.
+ * makes in the game afterwards stays. Night mode also turns on the game's reduced motion, on every
+ * panel, and gives it back when it ends.
  */
 export class ValorLight {
   private readonly timer: NodeJS.Timeout;
   /** How each account was before, kept on disk: the game saves its settings with the account. */
   private readonly before = new Map<string, ValorScreen>();
-  private readonly done = new WeakMap<WebContents, 'light' | 'full'>();
+  private readonly done = new WeakMap<WebContents, ValorLightMode>();
   private readonly watched = new WeakSet<WebContents>();
   private readonly busy = new Set<string>();
+  private night = false;
 
   constructor(
     private readonly file: string,
@@ -47,19 +55,30 @@ export class ValorLight {
     clearInterval(this.timer);
   }
 
+  /** Night mode; it follows the "light fight" option, so an account where it is off stays untouched. */
+  setNight(on: boolean): void {
+    if (this.night === on) return;
+    this.night = on;
+    this.sync();
+  }
+
   sync(): void {
     const enabled = this.enabled();
     if (!enabled && this.before.size === 0) return;
     for (const panel of this.panels()) {
       if (panel.contents.isDestroyed() || this.busy.has(panel.profileId)) continue;
-      if (enabled && panel.alone === null) continue;
-      const want = enabled && panel.alone === false ? 'light' : 'full';
-      if (this.done.get(panel.contents) === want || (want === 'full' && !this.before.has(panel.profileId))) continue;
-      void this.change(panel, want);
+      const want = valorLightWant({
+        enabled,
+        night: this.night,
+        alone: panel.alone,
+        done: this.done.get(panel.contents),
+        saved: this.before.get(panel.profileId),
+      });
+      if (want) void this.change(panel, want);
     }
   }
 
-  private async change({ profileId, contents }: ValorPanel, want: 'light' | 'full'): Promise<void> {
+  private async change({ profileId, contents }: ValorPanel, want: ValorLightMode): Promise<void> {
     const rule = gameSaveRule(VALOR_GAME_ID, contents.getURL());
     if (!rule || contents.isLoadingMainFrame() || contents.isCrashed()) return;
     if (!this.watched.has(contents)) {
@@ -70,18 +89,26 @@ export class ValorLight {
     }
     this.busy.add(profileId);
     try {
-      const back = want === 'full' ? (this.before.get(profileId) ?? null) : null;
-      const code = `(${switchValorScreen.toString()})(document, localStorage, ${JSON.stringify(rule.keyPattern)}, ${JSON.stringify(back)})`;
-      const was = parseValorScreen(
-        await Promise.race([
-          contents.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD_ID, [{ code }]),
-          new Promise((resolve) => setTimeout(resolve, ANSWER_MS, null)),
-        ]),
-      );
+      const back = this.before.get(profileId) ?? null;
+      const code = `(${switchValorScreen.toString()})(document, localStorage, ${JSON.stringify(rule.keyPattern)}, ${JSON.stringify(back)}, ${JSON.stringify(want)})`;
+      // A slow page changes anyway: its answer is waited for to the end, or the next try would take the
+      // economy for the choice of the player. A page that closes or loads again ends the wait.
+      let gone: () => void = () => {};
+      const lost = new Promise<null>((resolve) => {
+        gone = () => resolve(null);
+        contents.once('destroyed', gone);
+        contents.once('did-start-loading', gone);
+      });
+      const was = parseValorScreen(await Promise.race([contents.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD_ID, [{ code }]), lost]));
+      if (!contents.isDestroyed()) {
+        contents.off('destroyed', gone);
+        contents.off('did-start-loading', gone);
+      }
       if (!was) return;
       this.done.set(contents, want);
-      if (want === 'full') this.before.delete(profileId);
-      else if (!this.before.has(profileId)) this.before.set(profileId, was);
+      const keep = rememberValorScreen(this.before.get(profileId), was, want);
+      if (keep) this.before.set(profileId, keep);
+      else this.before.delete(profileId);
       writeDataFile(this.file, JSON.stringify(Object.fromEntries(this.before)));
     } catch {
       // Only an economy: tried again later.

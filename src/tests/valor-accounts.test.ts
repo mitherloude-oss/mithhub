@@ -100,8 +100,8 @@ describe('valoridle with several accounts', () => {
     const answers: Array<(error: Error) => void> = [];
     mock.method(globalThis, 'fetch', () => new Promise((_resolve, reject) => answers.push(reject)));
     const hub = open({ a: page(), b: page() });
-    await hub.analyze(['a'], 'all');
-    await hub.analyze(['b'], 'all');
+    await hub.analyze(['a'], 'items');
+    await hub.analyze(['b'], 'items');
     await until(() => answers.length === 1);
     assert.deepEqual([stateOf('a').status, stateOf('b').status], ['running', 'queued']);
     await assert.rejects(hub.analyze(['a'], 'new'), /já está rodando/);

@@ -28,6 +28,27 @@ const readText = (file: string): string | null => {
   }
 };
 
+/** Files that are there but could not be read, held by an antivirus for example: never written over without a copy. */
+const locked = new Set<string>();
+
+/** Like `readText`, giving a file held by another program up to a second to be let go. */
+function readPatiently(file: string): string | null {
+  for (let tries = 0; ; tries += 1) {
+    try {
+      const text = fs.readFileSync(file, 'utf8');
+      locked.delete(file);
+      return text;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      if (tries === 9) {
+        locked.add(file);
+        return null;
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    }
+  }
+}
+
 function parse(text: string | null): unknown {
   if (text === null) return undefined;
   try {
@@ -40,11 +61,12 @@ function parse(text: string | null): unknown {
 
 /**
  * Reads a data file of the hub. A damaged one (the PC lost power while writing, for example) is kept
- * aside as `.danificado` and the last daily copy is used instead. Undefined when there is nothing.
+ * aside as `.danificado` and the last daily copy is used instead, as when the file is gone or cannot
+ * be read. Undefined when there is nothing.
  */
 export function readDataFile(file: string): unknown {
-  const text = readText(file);
-  if (text === null) return undefined;
+  const text = readPatiently(file);
+  if (text === null) return parse(readText(`${file}.bak`));
   const value = parse(text);
   if (value !== undefined) return value;
   try {
@@ -64,6 +86,11 @@ export function writeDataFile(file: string, text: string): void {
   const hash = hashOf(text);
   if (!isBackupDue(backup) && isUntouched(file, hash)) return;
   written.delete(file);
+  if (locked.has(file)) {
+    // Throws while it is still held: what is in there was never read, so it is not lost to a new one.
+    if (fs.existsSync(file)) fs.copyFileSync(file, `${file}.danificado`);
+    locked.delete(file);
+  }
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const temporary = `${file}.${process.pid}.tmp`;
   try {

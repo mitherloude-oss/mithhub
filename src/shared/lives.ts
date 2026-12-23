@@ -165,6 +165,12 @@ export interface LivePanelRuntimeState {
   live: boolean | null;
   /** Another channel this page went to by itself (a raid). */
   raidedTo: string | null;
+  /** What the player really plays, as read in the page, for diagnosis; fps once two looks agree. */
+  video?: { width: number; height: number; fps: number | null } | null;
+  /** The page sees itself hidden (document.hidden). */
+  pageHidden?: boolean | null;
+  /** Chromium slows this hidden page down (night mode only). */
+  asleep?: boolean;
 }
 
 export interface ParsedPartnerLiveEntry {
@@ -724,4 +730,176 @@ export function shouldBlockLiveEcoRequest(rawUrl: string, resourceType?: string)
   } catch {
     return false;
   }
+}
+
+/** What READ_PLAYER_JS reads in a stream's page. */
+export interface LivePlayerLook {
+  status: LivePlayerStatus;
+  time: number | null;
+  width: number | null;
+  height: number | null;
+  /** Frames the page decoded so far: their pace is the real frame rate. */
+  frames: number | null;
+  /** Width of the page in CSS pixels. */
+  pageWidth: number | null;
+  hidden: boolean | null;
+  /** The quality Kick's page has written down; null on Twitch. */
+  kept: string | null;
+  /** Other videos playing in Kick's page, besides the stream. */
+  others: number;
+}
+
+const PLAYER_STATUSES: readonly LivePlayerStatus[] = ['playing', 'player-muted', 'paused', 'unknown'];
+
+/** The page's answer, or null when it is not one. */
+export function readPlayerLook(raw: unknown): LivePlayerLook | null {
+  if (!Array.isArray(raw) || !PLAYER_STATUSES.includes(raw[0])) return null;
+  const num = (value: unknown): number | null => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null);
+  return {
+    status: raw[0] as LivePlayerStatus,
+    time: num(raw[1]),
+    width: num(raw[2]),
+    height: num(raw[3]),
+    frames: num(raw[4]),
+    pageWidth: num(raw[5]),
+    hidden: typeof raw[6] === 'boolean' ? raw[6] : null,
+    kept: typeof raw[7] === 'string' ? raw[7].slice(0, 20) : null,
+    others: num(raw[8]) ?? 0,
+  };
+}
+
+/** Frames per second decoded between two looks; null when it cannot be told. */
+export function decodedFps(before: number | null, after: number | null, ms: number): number | null {
+  if (before === null || after === null || after < before || !(ms > 0)) return null;
+  return Math.round(((after - before) * 1000) / ms);
+}
+
+/** The lowest quality of both sites is 160p: taller than this, the player did not keep it. */
+export const LOW_QUALITY_MAX_HEIGHT = 200;
+/** Looks in a row that found it taller before the quality is asked again. */
+export const QUALITY_HIGH_LOOKS = 2;
+/** A stream is loaded again for its quality at most this often. */
+export const QUALITY_FIX_EVERY_MS = 60 * 60_000;
+
+/** Looks in a row a stream played above the lowest quality while it was asked for. */
+export function nextHighLooks(previous: number, height: number | null, low: boolean): number {
+  if (!low || height === null || height === 0) return 0;
+  return height > LOW_QUALITY_MAX_HEIGHT ? previous + 1 : 0;
+}
+
+/** Reloads in a row that did not bring the quality down: the channel has no lower one, and it stops. */
+export const QUALITY_FIX_TRIES = 2;
+
+export function shouldFixQuality(highLooks: number, fixedAt: number, now: number, tries = 0): boolean {
+  return highLooks >= QUALITY_HIGH_LOOKS && tries < QUALITY_FIX_TRIES && now - fixedAt >= QUALITY_FIX_EVERY_MS;
+}
+
+/** Why a stream wants to be loaded again when that costs nothing. */
+export type LiveReloadReason = 'quality' | 'focus' | 'night' | 'stopped';
+export interface LiveReloadWant {
+  reason: LiveReloadReason;
+  /** Not before this. */
+  after: number;
+}
+
+/** Points come every few minutes: right after one arrived is when a reload loses the least. */
+export const RELOAD_AFTER_GAIN_MS = 90_000;
+/** A stream that never earns is still loaded again after this. */
+export const RELOAD_WAIT_MAX_MS = 10 * 60_000;
+/** Leaving a stream's screen loads it again after this, so going back soon costs nothing. */
+export const FOCUS_RELOAD_AFTER_MS = 30_000;
+
+export interface QuietReloadLook {
+  want?: LiveReloadWant;
+  focused: boolean;
+  loading: boolean;
+  crashed: boolean;
+  raided: boolean;
+  /** A chest was clicked and is not counted yet. */
+  chestPending: boolean;
+  earnedAt: number;
+}
+
+/** A wanted reload happens only when nothing is under way on the stream. */
+export function quietReloadDue(look: QuietReloadLook, redeeming: boolean, now: number): boolean {
+  const { want } = look;
+  if (!want || now < want.after || redeeming || look.focused || look.loading || look.crashed || look.raided || look.chestPending) return false;
+  // A stopped video earns nothing, so waiting for points only loses more.
+  return want.reason === 'stopped' || now - look.earnedAt < RELOAD_AFTER_GAIN_MS || now - want.after >= RELOAD_WAIT_MAX_MS;
+}
+
+/** In night mode, a stream loaded longer ago than this is loaded again. */
+export const NIGHT_RELOAD_AFTER_MS = 6 * 60 * 60_000;
+
+/** The stream loaded longest ago, past the limit, once no other is waiting or loading; one at a time. */
+export function pickNightReload(
+  panels: ReadonlyArray<{ id: string; loadedAt: number; focused: boolean; busy: boolean }>,
+  now: number,
+): string | null {
+  if (panels.some(({ busy }) => busy)) return null;
+  const old = panels.filter(({ loadedAt, focused }) => !focused && now - loadedAt >= NIGHT_RELOAD_AFTER_MS);
+  return old.sort((a, b) => a.loadedAt - b.loadedAt)[0]?.id ?? null;
+}
+
+/** Whether a stream's page may be slowed down by Chromium: only at night, hidden and playing. */
+export function liveMaySleep(look: {
+  /** Only Twitch: a whole night asleep earned the same points, while Kick's player may stop when it knows it is hidden. */
+  platform: LivePlatform;
+  displayed: boolean;
+  /** Something is being done in the page right now. */
+  held: boolean;
+  /** Sleeping already stopped this stream once. */
+  broken: boolean;
+  loading: boolean;
+  crashed: boolean;
+  status: LivePlayerStatus;
+}): boolean {
+  return (
+    look.platform === 'twitch' &&
+    !look.displayed &&
+    !look.held &&
+    !look.broken &&
+    !look.loading &&
+    !look.crashed &&
+    (look.status === 'playing' || look.status === 'player-muted')
+  );
+}
+
+/**
+ * A sleeping page whose video stopped, did not move, did not answer or stopped earning may be one the
+ * browser paused: points are only given while it plays, so that stream is never put to sleep again.
+ */
+export function sleepBroke(look: { asleep: boolean; answered: boolean; paused: boolean; still: boolean; earning: boolean | null }): boolean {
+  return look.asleep && (!look.answered || look.paused || look.still || look.earning === false);
+}
+
+/** Awake this long without earning: sleeping was not what stopped the points. */
+export const SLEEP_TRIAL_MS = 25 * 60_000;
+
+/** A stream kept awake only because it stopped earning may sleep again once being awake changed nothing. */
+export function sleepWasNotIt(kept: { why: 'video' | 'points'; at: number } | undefined, earning: boolean | null, now: number): boolean {
+  return kept?.why === 'points' && earning === false && now - kept.at >= SLEEP_TRIAL_MS;
+}
+
+export const LIVE_POLL_MS = 8000;
+export const LIVE_NIGHT_POLL_MS = 20_000;
+
+export function livePollMs(night: boolean): number {
+  return night ? LIVE_NIGHT_POLL_MS : LIVE_POLL_MS;
+}
+
+/** Time watched between two looks: never more than three cycles, so a stall is not counted. */
+export function watchedStep(gap: number, pollMs: number): number {
+  return Math.max(0, Math.min(gap, pollMs * 3));
+}
+
+/** Kick's page as wide as this in CSS pixels keeps its desktop layout, with the chat and the points. */
+export const KICK_HIDDEN_CSS = { width: 1280, height: 720 };
+
+/** Size of a hidden Kick stream for a zoom: smaller on the screen, the same page inside. */
+export function kickHiddenBounds(zoom: number): { width: number; height: number } {
+  const scale = Number.isFinite(zoom) && zoom > 0 ? Math.min(zoom, 1) : 1;
+  // 1280 * 0.55 is 704.0000000000001 in floating point.
+  const size = (css: number): number => Math.ceil(css * scale - 1e-6);
+  return { width: size(KICK_HIDDEN_CSS.width), height: size(KICK_HIDDEN_CSS.height) };
 }

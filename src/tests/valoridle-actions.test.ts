@@ -22,6 +22,7 @@ function game(saves: Record<string, World>, options: { fail?: boolean; mute?: bo
   const picks: Record<string, { sel: number; r: number; pick: number[] }> = {};
   let clock = 0;
   let next = 1000;
+  const petPick: string[] = [];
   let needs: 'human' | 'login' | null = null;
   const press = async (id: string, action: ValorAction): Promise<void> => {
     const save = saves[id];
@@ -54,6 +55,18 @@ function game(saves: Record<string, World>, options: { fail?: boolean; mute?: bo
         save.fgLog = [{ k: 'fu', kind: 'item', r: ui.r, to: made.r, up: made.r - ui.r, id: made.id }, ...(save.fgLog ?? [])];
       }
     }
+    if (action.act === 'fgPetPick') petPick.push(String(action.id));
+    const consume = (keys: string[], up: boolean): void => {
+      const rarity = (save.pets[keys[0]] as { r: number }).r;
+      for (const key of keys) delete save.pets[key];
+      save.pets[`new${next++}`] = { sp: 'lume', r: rarity + (up ? 1 : 0), ln: [] };
+    };
+    if (action.act === 'fgPetFuse') consume(petPick.splice(0), true);
+    if (action.act === 'fgPetFuseAll') {
+      const worn = save.heroes.map((one) => one.pt);
+      const pool = Object.keys(save.pets).filter((key) => (save.pets[key] as { r: number }).r === ui.r && !worn.includes(key));
+      for (let i = 0; i + 4 <= pool.length; i += 4) consume(pool.slice(i, i + 4), i % 8 === 0);
+    }
     if (action.act === 'xferDo') {
       const from = save.heroes.find((one) => one.id === action.src)!;
       const to = save.heroes.find((one) => one.id === action.id)!;
@@ -71,6 +84,7 @@ function game(saves: Record<string, World>, options: { fail?: boolean; mute?: bo
     runExclusive: createExclusive(),
     keep: () => [205],
     keepHeroes: () => options.wanted ?? [],
+    keepPets: () => ['good'],
     onChange: () => undefined,
     now: () => clock,
     wait: async (ms) => { clock += ms; await new Promise((resolve) => setImmediate(resolve)); },
@@ -193,6 +207,24 @@ describe('combine', () => {
     assert.ok(count('a:fgFuseAll') >= 3 && count('a:fgFuse') <= 3, log.filter((line) => line.startsWith('a')).join());
     assert.equal(log.slice(0, log.indexOf('b:fgFuse')).filter((line) => line === 'b:fgFuseAll').length, 0);
     assert.ok(wanted.items.some((one) => one.id === 205));
+  });
+
+  it('combines pets, and leaves out the ones with a hero, with a skin, on sale or wanted', async () => {
+    const pet = (r: number, more: object = {}) => ({ sp: 'rubi', r, ln: ['dano'], ...more });
+    const kennel = (vipEnd: number, extra: Record<string, object>): World =>
+      world({ vipEnd, pets: { p1: pet(0), ...Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`k${i}`, pet(0)])), ...extra } });
+    const held = { good: pet(0), skin: pet(0, { sk: 'fenix' }), sale: pet(0, { vs: 'x', vl: 9e15 }) };
+    const plan = fusePlan(parsed(kennel(0, held)), 1, new Set(['good']), null, 'pet');
+    assert.deepEqual([plan.items.length, plan.items[0], plan.fusions, plan.kept], [9, { id: 'k0', name: 'Rubi', rarity: 0 }, 2, 1]);
+    const saves = { a: kennel(9e15, held), b: kennel(9e15, {}) };
+    const { actions, log } = game(saves);
+    const all = Array.from({ length: 9 }, (_, i) => `k${i}`);
+    await Promise.all((['a', 'b'] as const).map((id) => actions.fuse(id, 1, [], [], all)));
+    assert.deepEqual([actions.snapshot.a.status, actions.snapshot.b.status], ['done', 'done']);
+    for (const key of ['p1', ...Object.keys(held)]) assert.ok(key in saves.a.pets, key);
+    assert.ok('p1' in saves.b.pets && log.includes('b:fgPetFuseAll') && !log.includes('a:fgPetFuseAll'));
+    assert.equal(log.filter((line) => line === 'a:fgPetFuse').length, 2);
+    assert.equal(Object.keys(saves.a.pets).length, 4 + 1 + 2);
   });
 
   it('holds only the account that is busy', async () => {

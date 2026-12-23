@@ -25,10 +25,20 @@ async function download(url: string): Promise<string> {
 
 /**
  * Processors the simulator may count on. It opens one worker for every two (8 at most), and fewer when
- * memory is short: at most half of what is free, or the open games would go to the disk.
+ * memory is short: at most half of what is free, or the open games would go to the disk. `most` caps it
+ * (never below one worker).
  */
-export function simulatorCores(cpus: number, freeBytes: number): number {
-  return Math.min(cpus, Math.max(2, 2 * Math.floor(freeBytes / 2 / WORKER_BYTES)));
+/**
+ * Cores for an analysis the person asked for. While the PC is in use, 12 (the simulator then runs 6 workers
+ * at low priority: about 5 minutes an account, two cores left for games and streams, João 21/12); idle for
+ * 5 minutes or in night mode, all of them. The answer is the same either way: the analysis counts fights, not time.
+ */
+export function personAnalysisCores(idleSeconds: number, night: boolean): number {
+  return night || idleSeconds >= 300 ? Number.POSITIVE_INFINITY : 12;
+}
+
+export function simulatorCores(cpus: number, freeBytes: number, most = Number.POSITIVE_INFINITY): number {
+  return Math.min(cpus, Math.max(2, most), Math.max(2, 2 * Math.floor(freeBytes / 2 / WORKER_BYTES)));
 }
 
 /**
@@ -63,10 +73,35 @@ export async function loadValorGame(folder: string): Promise<ValorGameCode> {
   }
 }
 
+/** The game code as the simulator takes it: already lean, and already in the text that goes to the page. */
+export interface LeanValorGame {
+  build: string;
+  json: string;
+}
+
+/** By folder: parsing the 11 MB file and making it lean again took the main process ~100 ms on every analysis. */
+const leanKept = new Map<string, LeanValorGame>();
+
+/**
+ * The code of the build the page of the game says it runs: no download nor file while it is the one
+ * already in memory. Unknown or another build, it is loaded as before.
+ */
+export async function leanValorGame(folder: string, build: string | null): Promise<LeanValorGame> {
+  const kept = leanKept.get(folder);
+  if (kept && build && kept.build === build) return kept;
+  const game = await loadValorGame(folder);
+  if (kept?.build === game.build) return kept;
+  const lean = { build: game.build, json: JSON.stringify({ build: game.build, arquivos: game.arquivos.map(leanValorCode) }) };
+  leanKept.set(folder, lean);
+  return lean;
+}
+
 export interface ValorLabJob {
   entry: 'triagem.js' | 'pets.js' | 'fases.js' | 'dados.js';
   args: string[];
   files: Record<string, string>;
+  /** Fewer cores than the PC has: one worker for every two. */
+  maxCores?: number;
 }
 
 const running = new Set<WebContentsView>();
@@ -84,7 +119,9 @@ function isolatedSession(): Session {
  * Fights with the game's own code in a page of its own: sandboxed by the system, without Node, files,
  * logins or network. Only the text of the result comes out.
  */
-export function startValorLab(game: ValorGameCode, job: ValorLabJob, timeoutMs: number): { result: Promise<string>; stop: () => void } {
+export function startValorLab(game: LeanValorGame, job: ValorLabJob, timeoutMs: number): { result: Promise<string>; stop: () => void; cores: number } {
+  const { maxCores, ...work } = job;
+  const cores = simulatorCores(os.cpus().length, os.freemem(), maxCores);
   const ses = isolatedSession();
   const view = new WebContentsView({ webPreferences: { session: ses, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
   const contents = view.webContents;
@@ -106,10 +143,10 @@ export function startValorLab(game: ValorGameCode, job: ValorLabJob, timeoutMs: 
     } catch {
       // Not allowed on this system; it still runs.
     }
-    const lean = { build: game.build, arquivos: game.arquivos.map(leanValorCode) };
-    const setup = { ...job, args: [...job.args, '--saida', 'output'], sources, game: lean, cores: simulatorCores(os.cpus().length, os.freemem()) };
+    const setup = { ...work, args: [...work.args, '--saida', 'output'], sources, cores };
     const output: unknown = await contents.executeJavaScript(`new Promise((resolve, reject) => {
       const setup = ${JSON.stringify(setup)};
+      setup.game = ${game.json};
       const worker = new Worker(URL.createObjectURL(new Blob([setup.sources['boot.js']])));
       let problem = '';
       worker.onerror = (event) => reject(new Error(event.message));
@@ -135,5 +172,5 @@ export function startValorLab(game: ValorGameCode, job: ValorLabJob, timeoutMs: 
     clearTimeout(limit);
     stop();
   });
-  return { result, stop };
+  return { result, stop, cores };
 }
