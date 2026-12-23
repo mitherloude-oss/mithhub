@@ -206,6 +206,8 @@ export class HunteraEcoManager {
     title: string,
     description: string,
     color = 0x6366f1,
+    /** A notice of the game itself: it never uses the places kept for a crash or a reminder. */
+    minor = false,
   ): Promise<void> {
     if (
       !this.alertsConfig.discordWebhookEnabled ||
@@ -215,7 +217,7 @@ export class HunteraEcoManager {
     }
     const now = Date.now();
     this.discordSentTimestamps = this.discordSentTimestamps.filter((ts) => now - ts < 30_000);
-    if (this.discordSentTimestamps.length >= 8) return;
+    if (this.discordSentTimestamps.length >= (minor ? 4 : 8)) return;
     this.discordSentTimestamps.push(now);
     try {
       await fetch(this.alertsConfig.discordWebhookUrl, {

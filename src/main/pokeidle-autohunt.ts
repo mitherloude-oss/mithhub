@@ -366,7 +366,7 @@ export class AutoHuntEngine {
     return [...this.tooStrong].filter((id) => this.deps.account(id)?.status === 'city');
   }
 
-  /** Says whether a stopped account should be loaded again now. Never with the human check open: that is for a person. */
+  /** Says whether a stopped account should be loaded again now. Never with the human check or the login open: those are for a person. */
   private shouldReload(profileId: string, account: PokeIdleProfileSummary | undefined, moving: boolean, now: number): boolean {
     const stop = this.stops.get(profileId) ?? { since: null, tries: 0, huntingSince: null };
     this.stops.set(profileId, stop);
@@ -379,7 +379,7 @@ export class AutoHuntEngine {
     }
     stop.huntingSince = null;
     stop.since ??= now;
-    if (this.deps.online?.() === false || this.deps.config().reloadStopped === false || moving || account?.humanCheck || now - stop.since < reloadWait(stop.tries)) return false;
+    if (this.deps.online?.() === false || this.deps.config().reloadStopped === false || moving || account?.humanCheck || account?.signedOut || now - stop.since < reloadWait(stop.tries)) return false;
     return now - this.deps.lastInputAt(profileId) >= RESCUE_HANDS_OFF_MS;
   }
 

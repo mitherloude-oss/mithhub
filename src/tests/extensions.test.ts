@@ -148,3 +148,11 @@ test('extractZipEntries rejects Zip-Slip path traversal entries', () => {
   ]);
   assert.throws(() => extractZipEntries(maliciousZip), /inseguro/i);
 });
+
+test('refuses a small file that unpacks to more than it says', () => {
+  const zip = buildMinimalZip([{ name: 'manifest.json', content: Buffer.alloc(4_000_000, 97), deflate: true }]);
+  // Both headers say 100 bytes.
+  zip.writeUInt32LE(100, 22);
+  zip.writeUInt32LE(100, zip.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02])) + 24);
+  assert.throws(() => extractZipEntries(zip), /limite seguro/);
+});

@@ -255,6 +255,23 @@ describe('farm engine', () => {
     return { farm, pressed, notes, runExclusive, enabled: () => on };
   };
 
+  it('presses nothing when the person touched the game while it simulated or waited its turn', async () => {
+    const page: Record<string, Partial<ValorPageState>> = { a: {} };
+    const world = start(page);
+    let free = (): void => undefined;
+    const held = world.runExclusive('a', () => new Promise<void>((resolve) => { free = resolve; }));
+    const step = world.farm.step('a');
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    page.a = { inputAt: 1e9 - 1000 };
+    free();
+    await Promise.all([held, step]);
+    assert.deepEqual([world.pressed, world.farm.snapshot.a.status], [[], 'waiting']);
+    assert.match(world.farm.snapshot.a.text, /mexendo no jogo/);
+    page.a = {};
+    await world.farm.step('a');
+    assert.ok(world.pressed.length > 0, 'the same account untouched is pressed');
+  });
+
   it('presses nothing in a closed account, another fight, a login or while the person plays', async () => {
     const world = start({ a: null, b: { fight: 'Masmorra' }, c: { needs: 'login' }, d: { inputAt: 1e9 - 1000 }, e: {} });
     await Promise.all(['a', 'b', 'c', 'd', 'e'].map((id) => world.farm.step(id)));

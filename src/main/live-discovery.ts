@@ -424,7 +424,7 @@ export class LiveDiscoveryService {
           message:
             liveCount > 0
               ? L`${liveCount} ao vivo agora`
-              : L`${entries.length} parceiro(s) (nenhum ao vivo agora)`,
+              : L`Parceiros: ${entries.length}, nenhum ao vivo agora`,
         },
       };
     }
@@ -538,7 +538,7 @@ export class LiveDiscoveryService {
               message:
                 liveCount > 0
                   ? L`${liveCount} ao vivo agora`
-                  : L`${entries.length} parceiro(s) (nenhum ao vivo agora)`,
+                  : L`Parceiros: ${entries.length}, nenhum ao vivo agora`,
             },
           };
         }
@@ -680,7 +680,7 @@ export class LiveDiscoveryService {
           message: twitchChecked
             ? liveCount > 0
               ? L`${liveCount} ao vivo agora`
-              : L`${entries.length} canal(is) (nenhum ao vivo agora)`
+              : L`Canais: ${entries.length}, nenhum ao vivo agora`
             : liveCount > 0
               ? L`${liveCount} ao vivo na Kick (abra UOIdle p/ Twitch)`
               : L`Kick offline (abra UOIdle logado p/ Twitch)`,
@@ -720,7 +720,7 @@ export class LiveDiscoveryService {
             liveCount > 0
               ? L`${liveCount} ao vivo agora`
               : entries.length > 0
-                ? L`${entries.length} parceiro(s) (nenhum ao vivo agora)`
+                ? L`Parceiros: ${entries.length}, nenhum ao vivo agora`
                 : L`Nenhum parceiro ao vivo agora`,
         },
       };
@@ -800,7 +800,7 @@ export class LiveDiscoveryService {
                 liveCount > 0
                   ? L`${liveCount} ao vivo agora`
                   : parsed.entries.length > 0
-                    ? L`${parsed.entries.length} parceiro(s) (nenhum ao vivo agora)`
+                    ? L`Parceiros: ${parsed.entries.length}, nenhum ao vivo agora`
                     : parsed.enabled
                       ? L`Nenhum parceiro cadastrado ainda`
                       : L`Parceria Twitch em breve no MisterFC`,
@@ -892,7 +892,7 @@ export class LiveDiscoveryService {
         message:
           liveCount > 0
             ? L`${liveCount} ao vivo agora`
-            : L`${results.length} canal(is) parceiro(s) (nenhum ao vivo agora)`,
+            : L`Canais parceiros: ${results.length}, nenhum ao vivo agora`,
       },
     };
   }

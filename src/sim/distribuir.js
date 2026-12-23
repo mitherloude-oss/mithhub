@@ -36,8 +36,8 @@ function regressao(X, y, freio = 1) {
   return { peso, prever: x => { let a = base; for (const k in x) a += (peso[k] || 0) * x[k]; return a; } };
 }
 
-/** pool: { espaço: [ids] }; at: { id: atributos }; conj: { id: conjunto }; eq: { herói: { espaço: id } }. */
-function criar({ time, pool, at, conj, sorteio }) {
+/** pool: { espaço: [ids] }; at: { id: atributos }; conj: { id: conjunto }; eq: { herói: { espaço: id } }. falta(eq): quanto as compras dela passam do saldo. */
+function criar({ time, pool, at, conj, sorteio, falta = null }) {
   const X = [], Y = [[], [], []]; let M = null;
   const contar = (eq, h) => { const c = {}; for (const s of SLOTS) { const k = conj[eq[h][s]]; if (k) c[k] = (c[k] || 0) + 1; } return c; };
   const tracos = eq => {
@@ -60,9 +60,11 @@ function criar({ time, pool, at, conj, sorteio }) {
     return eq;
   };
   const prever = (eq, pesos = [1, 1, .5]) => { const f = tracos(eq); return M.reduce((a, m, i) => a + pesos[i] * (i ? Math.max(0, Math.min(1, m.prever(f))) : m.prever(f)), 0); };
+  // Quem passa do saldo perde para qualquer uma que cabe, e entre as que passam vale a que passa menos.
+  const multa = eq => { const n = falta ? falta(eq) : 0; return n > 0 ? 100 + 100 * Math.log2(1 + n) : 0; };
   // Sobe trocando a melhor peça de cada vez até nada melhorar. forçar = { h, k }: o herói monta as 4 peças daquele conjunto.
   const subir = (eq, pesos, forcar) => {
-    const nota = z => prever(z, pesos) + (forcar ? 10 * Math.min(PECAS_CONJUNTO, contar(z, forcar.h)[forcar.k] || 0) : 0);
+    const nota = z => prever(z, pesos) + (forcar ? 10 * Math.min(PECAS_CONJUNTO, contar(z, forcar.h)[forcar.k] || 0) : 0) - multa(z);
     eq = clone(eq); let v = nota(eq);
     for (let mudou = true; mudou;) { mudou = false;
       for (const s of SLOTS) for (const h of time) for (const id of pool[s]) { if (eq[h][s] === id) continue;
@@ -80,7 +82,7 @@ function criar({ time, pool, at, conj, sorteio }) {
     candidatos(centro) {
       const out = [], vistos = new Set([JSON.stringify(centro)]);
       const poe = eq => { const k = JSON.stringify(eq); if (!vistos.has(k)) { vistos.add(k); out.push(eq); } };
-      const melhorDe = pesos => { let m = subir(centro, pesos); for (let t = 0; t < 8; t++) { const z = subir(sortear(centro, true), pesos); if (prever(z, pesos) > prever(m, pesos)) m = z; } return m; };
+      const melhorDe = pesos => { let m = subir(centro, pesos); for (let t = 0; t < 8; t++) { const z = subir(sortear(centro, true), pesos); if (prever(z, pesos) - multa(z) > prever(m, pesos) - multa(m)) m = z; } return m; };
       const geral = melhorDe(); poe(geral); poe(subir(centro)); poe(melhorDe([1, 0, 0])); poe(melhorDe([.3, 1, 1]));
       const tem = {}; for (const s of SLOTS) for (const k of new Set(pool[s].map(i => conj[i]).filter(Boolean))) tem[k] = (tem[k] || 0) + 1;
       for (const h of time) for (const k in tem) if (tem[k] >= PECAS_CONJUNTO) poe(subir(geral, undefined, { h, k }));

@@ -201,10 +201,11 @@ export function rankHunts(input: RankHuntsInput): BestHuntReport {
     if (!fight) continue;
     const pace = input.paces[hunt.slug];
     const own = factors.get(hunt.slug);
-    // A quick one-hit hunt stays at its measured pace; the factor covers strength changes elsewhere.
+    // A quick one-hit hunt stays at its measured pace, plus what the fight grew heavier since then (a weaker
+    // Pokémon); the factor covers strength changes elsewhere.
     const killsPerHour =
       pace && own === undefined
-        ? pace.killsPerHour
+        ? 3600 / (3600 / pace.killsPerHour + (general ?? DEFAULT_FACTOR) * Math.max(0, fight.load - pace.load))
         : 3600 / (overheadSeconds(hunt) + (own ?? general ?? DEFAULT_FACTOR) * fight.load);
     const base = xpOfLevel(hunt.level);
     const trainerXpPerKill = Math.round(base * input.trainerBonus);

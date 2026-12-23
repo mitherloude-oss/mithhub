@@ -5,7 +5,7 @@ import { h } from './eco-views.js';
 import { compactNumber } from './format.js';
 import { L } from './messages.js';
 import { card, choices, compare, group, howItWorks, notice, progress, readStep, risk, thing, tiles } from './panel-parts.js';
-import { patch } from './simple-view.js';
+import { keepFolds, patch } from './simple-view.js';
 import type { IconName } from './icons.js';
 import type { ValorPlan } from '../shared/valoridle-actions.js';
 import type { ValorPart } from '../shared/valoridle-swaps.js';
@@ -68,6 +68,12 @@ export class ValorToolsWindow {
   /** Next to the button of the account: stops the analysis that runs and empties the line. */
   private readonly stopBtn = h('button', 'btn btn-secondary btn-sm') as HTMLButtonElement;
   private readonly body = h('div', 'vt-result');
+  /** For screen readers: how the analysis goes, in one short line. */
+  private readonly said = h('p', 'sr-only');
+  /** Times that go on by themselves: each second only their text changes, never the buttons and boxes around them. */
+  private readonly clocks = new Map<HTMLElement, () => string>();
+  /** Tool and account the body was drawn for. */
+  private drawn = '';
   private readonly swaps = h('div', 'vt-result');
   private readonly all = h('div', 'vt-result');
   /** Lists of changes of other accounts the person opened. */
@@ -112,12 +118,15 @@ export class ValorToolsWindow {
     this.alt = new ValorAltView(() => this.refresh(), (id) => this.labelOf(id), (id, on) => this.run(this.api.setValorAltDonor(id, on)));
     this.root.id = 'valor-tools';
     setInterval(() => {
-      if (this.open && this.state && this.tick(this.state)) this.refresh();
+      for (const [el, text] of this.clocks) {
+        if (!el.isConnected) this.clocks.delete(el);
+        else if (this.open) el.textContent = text();
+      }
     }, 1000);
     this.title.id = 'valor-tools-title';
     this.root.setAttribute('aria-labelledby', this.title.id);
     this.tabs.setAttribute('role', 'tablist');
-    this.body.setAttribute('role', 'status');
+    this.said.setAttribute('role', 'status');
     this.closeBtn.type = this.action.type = 'button';
     this.rarities.type = 'checkbox';
     this.closeBtn.addEventListener('click', () => this.close());
@@ -127,7 +136,7 @@ export class ValorToolsWindow {
     this.root.append(
       h('div', 'modal-header', h('div', 'vt-heading', this.title, this.account), this.closeBtn),
       this.tabs,
-      (this.scroller = h('div', 'modal-body bm-body', this.scopes, this.intro, this.market.root, this.raritiesRow, this.body, this.actions.root, this.all)),
+      (this.scroller = h('div', 'modal-body bm-body', this.scopes, this.intro, this.market.root, this.raritiesRow, this.said, this.body, this.actions.root, this.all)),
       h('div', 'pn-foot', this.swaps, h('div', 'vt-buttons pn-foot-main', this.action, this.stopBtn), this.actions.foot),
     );
     document.body.append(this.root);
@@ -237,9 +246,17 @@ export class ValorToolsWindow {
     this.stopBtn.hidden = acting || this.tool === 'copy' || this.isFree(analysis);
     this.action.textContent = this.tool === 'copy' ? L`Copiar tudo` : analysis?.status === 'queued' ? L`Na fila…` : analysis?.status === 'running' ? L`Analisando…` : this.tool === 'stages' ? L`Simular as fases` : this.tool === 'alt' ? this.altMode === 'org' ? (this.orgReport(analysis) ? L`Analisar de novo` : L`Organizar todas as contas`) : L`Fazer a análise ALT` : this.tool === 'market' && this.market.mode === 'worth' ? L`Ver os preços` : L`Analisar`;
     const copied = this.copied.get(pid) ?? '';
-    patch(this.body, [analysis && analysis.status !== 'idle' ? Math.floor(Date.now() / 1000) : 0, this.tool, this.scope, this.market.mode, this.alt.plan, this.altMode, this.orgHeroes, this.tool === 'alt' ? [Object.keys(state.valorIdle.profiles), state.valorIdle.trading] : null, pid, this.confirming.has(`${pid}:xp`), this.confirming.has(`${pid}:boss`), analysis, save?.stages, save?.chestStage, save?.power, save?.stage, save?.advancing, save?.stuck, copied, Boolean(save), language, this.farms(pid), this.farmOff.has(pid), ...(this.tool === 'market' ? [save?.gold, state.valorIdle.readingMarket, [...this.market.seen]] : [])], () => [
+    const own = analysis && this.shows(analysis.kind) ? analysis : null;
+    const said = this.tool === 'copy' ? copied.split('\n')[0] : own?.status === 'queued' ? L`Na fila…` : own?.status === 'running' ? L`Analisando…` : own ? (own.error ?? (own.timing[own.kind]?.finishedAt ? L`Pronto` : '')) : '';
+    if (this.said.textContent !== said) this.said.textContent = said;
+    const drawBody = (): void => patch(this.body, [this.tool, this.scope, this.market.mode, this.alt.plan, this.altMode, this.orgHeroes, this.tool === 'alt' ? [Object.keys(state.valorIdle.profiles), state.valorIdle.trading] : null, pid, this.confirming.has(`${pid}:xp`), this.confirming.has(`${pid}:boss`), analysis, save?.stages, save?.chestStage, save?.frontier, save?.power, save?.stage, save?.advancing, save?.stuck, copied, Boolean(save), language, this.farms(pid), this.farmOff.has(pid), ...(this.tool === 'market' ? [save?.gold, state.valorIdle.readingMarket, [...this.market.seen]] : [])], () => [
       ...(this.tool === 'copy' ? copied.split('\n').filter(Boolean).map((line, i) => h('p', i === 0 ? 'vt-strong' : '', line)) : this.result(save, analysis)),
     ]);
+    // The same tool and account: what was opened there stays open when a number changes.
+    const drawn = `${this.tool}:${pid}`;
+    if (this.drawn === drawn) keepFolds(this.body, drawBody);
+    else drawBody();
+    this.drawn = drawn;
     const list = analysis !== null && analysis.status === 'idle' && this.shows(analysis.resultKind) && analysis.swaps.total > 0 ? analysis.swaps : null;
     if (!list || this.isApplying(analysis)) {
       this.confirming.delete(pid);
@@ -304,9 +321,15 @@ export class ValorToolsWindow {
     );
   }
 
-  /** Changes every second while an account waits or fights, so the clocks on screen go on. */
-  private tick(state: ViewerStateSnapshot): number {
-    return Object.values(state.valorIdle.analyses).some((one) => one.status !== 'idle') ? Math.floor(Date.now() / 1000) : 0;
+  private clock(tag: string, className: string, text: () => string): HTMLElement {
+    const el = h(tag, className, text());
+    this.clocks.set(el, text);
+    return el;
+  }
+
+  /** How long since then, going on. */
+  private since(at: number): HTMLElement {
+    return this.clock('span', '', () => duration(Date.now() - at));
   }
 
   /** The accounts of the last round of this kind: asked within a minute of each other. */
@@ -364,7 +387,7 @@ export class ValorToolsWindow {
     this.all.hidden = false;
     const read = game.profileIds.filter((id) => state.valorIdle.profiles[id]);
     const rows = read.map((id) => ({ id, label: this.labelOf(id), analysis: state.valorIdle.analyses[id] ?? null }));
-    const shown = tool !== 'copy' && tool !== 'alt' && read.length > 1;
+    const shown = tool !== 'copy' && this.tool !== 'alt' && read.length > 1;
     const ready = tool === 'stages' || tool === 'pets' ? [] : rows.filter(({ analysis }) => analysis?.resultKind === tool && this.isFree(analysis) && analysis.swaps.left > 0).map(({ id }) => id);
     if (ready.length === 0) this.confirming.delete(ALL);
     // Pets: one button per goal, for the accounts whose result for that goal changes something.
@@ -373,7 +396,7 @@ export class ValorToolsWindow {
     const petGoals = [['xp', L`Usar os pets de XP em todas`], ['boss', L`Usar os pets de passar de fase em todas`]] as const;
     const petLists = petGoals.map(([goal, label]) => ({ goal, label, ids: petReady(goal), key: `${ALL}:${goal}` }));
     for (const { ids, key } of petLists) if (ids.length === 0) this.confirming.delete(key);
-    patch(this.all, [this.tick(state), shown, tool, tool === 'worth' ? this.profileId : null, rows, ready, this.confirming.has(ALL), petLists.map(({ ids, key }) => [ids, this.confirming.has(key)]), state.config.language], () => {
+    patch(this.all, [shown, this.part, tool, tool === 'worth' ? this.profileId : null, rows, ready, this.confirming.has(ALL), petLists.map(({ ids, key }) => [ids, this.confirming.has(key)]), state.config.language], () => {
       if (!shown) return [];
       const start = this.button(tool === 'worth' ? L`Ver os preços em todas as contas` : L`Analisar todas as contas`, 'btn-secondary', () => this.run(this.api.valorAnalyze(read, tool, this.rarities.checked)));
       start.disabled = !rows.some(({ analysis }) => this.isFree(analysis));
@@ -412,10 +435,10 @@ export class ValorToolsWindow {
           const asking = this.confirming.has(ALL) || petLists.some(({ key, ids }) => this.confirming.has(key) && ids.includes(id));
           const mark = `${tool}:${id}`;
           const box = changes.length > 0 ? group(L`O que muda`, changes.map((text) => this.stepLine(text)), asking || this.openLists.has(mark)) : prices.length > 0 ? group(L`Preços`, prices, this.openLists.has(mark)) : null;
-          // The list is drawn again every second while an account runs: what the person opened stays open.
+          // The list is drawn again when any account changes: what the person opened stays open.
           box?.addEventListener('toggle', () => ((box as HTMLDetailsElement).open ? this.openLists.add(mark) : this.openLists.delete(mark)));
           const time = one.timing[tool];
-          const took = time?.startedAt ? duration((time.finishedAt ?? Date.now()) - time.startedAt) : null;
+          const took = !time?.startedAt ? null : time.finishedAt ? duration(time.finishedAt - time.startedAt) : this.since(time.startedAt);
           return card(label, took, h('p', one.kind === tool && one.error ? 'sv-text--warn' : '', this.accountState(one, tool)), box);
         }),
       ];
@@ -433,10 +456,10 @@ export class ValorToolsWindow {
   private totalLine(times: ValorTiming[]): HTMLElement | null {
     if (times.length < 2) return null;
     const begin = Math.min(...times.map((time) => time.queuedAt));
-    const done = times.every((time) => time.finishedAt);
-    const end = done ? Math.max(...times.map((time) => time.finishedAt!)) : Date.now();
-    const sum = times.reduce((total, time) => total + ((time.finishedAt ?? (time.startedAt ? Date.now() : 0)) - (time.startedAt ?? time.finishedAt ?? 0)), 0);
-    return h('p', 'vt-strong', done ? L`Todas: ${duration(end - begin)} do início ao fim · soma das análises: ${duration(sum)} · média por conta: ${duration(sum / times.length)}` : L`Todas: ${duration(end - begin)} até agora`);
+    if (!times.every((time) => time.finishedAt)) return this.clock('p', 'vt-strong', () => L`Todas: ${duration(Date.now() - begin)} até agora`);
+    const end = Math.max(...times.map((time) => time.finishedAt!));
+    const sum = times.reduce((total, time) => total + time.finishedAt! - (time.startedAt ?? time.finishedAt!), 0);
+    return h('p', 'vt-strong', L`Todas: ${duration(end - begin)} do início ao fim · soma das análises: ${duration(sum)} · média por conta: ${duration(sum / times.length)}`);
   }
 
   /** One change, in short: who, where and what comes in. */
@@ -460,7 +483,7 @@ export class ValorToolsWindow {
     if (swaps.status === 'done') return L`trocas feitas`;
     if (swaps.status === 'partial') return [L`faltaram ${swaps.left} de ${swaps.total}`, swaps.error].filter(Boolean).join(' · ');
     if (result.steps.length === 0) return tool === 'market' ? L`pronto · nada para comprar` : L`pronto · nenhuma troca`;
-    return L`pronto · ${result.steps.length} mudanças · XP ${short(result.before.farm)} → ${short(result.after.farm)}/min · chefe ${result.bossStage}: ${percent(result.before.boss)} → ${percent(result.after.boss)}`;
+    return L`pronto · mudanças: ${result.steps.length} · XP ${short(result.before.farm)} → ${short(result.after.farm)}/min · chefe ${result.bossStage}: ${percent(result.before.boss)} → ${percent(result.after.boss)}`;
   }
 
   private petsResult(analysis: ValorAnalysisState | null): HTMLElement[] {
@@ -665,8 +688,8 @@ export class ValorToolsWindow {
     if (analysis && this.shows(analysis.kind)) {
       const reading = this.tool === 'market' && this.state ? this.market.reading(this.state) : '';
       const time = analysis.timing[analysis.kind];
-      if (analysis.status === 'queued') out.push(card(L`Na fila`, time ? duration(Date.now() - time.queuedAt) : null, h('p', 'sv-dim', reading || L`Na fila: o hub simula uma conta por vez.`)));
-      if (analysis.status === 'running') out.push(card(L`Simulando as lutas`, time?.startedAt ? duration(Date.now() - time.startedAt) : null, h('div', 'pn-busy', h('i', '')), h('p', 'sv-dim', analysis.kind === 'org' || analysis.kind === 'orgItems' ? L`Monta uma conta de cada vez e pode passar de 1 hora. Pode usar o hub enquanto isso.` : analysis.kind === 'alt' ? L`Costuma levar de 20 a 40 minutos; em PC com poucos núcleos, mais. Pode usar o hub enquanto isso.` : analysis.kind === 'new' ? L`Costuma levar de 5 a 15 minutos; em PC com poucos núcleos, mais.` : L`Costuma levar de 1 a 4 minutos; em PC com poucos núcleos, até 20.`)));
+      if (analysis.status === 'queued') out.push(card(L`Na fila`, time ? this.since(time.queuedAt) : null, h('p', 'sv-dim', reading || L`Na fila: o hub simula uma conta por vez.`)));
+      if (analysis.status === 'running') out.push(card(L`Simulando as lutas`, time?.startedAt ? this.since(time.startedAt) : null, h('div', 'pn-busy', h('i', '')), h('p', 'sv-dim', analysis.kind === 'org' || analysis.kind === 'orgItems' ? L`Monta uma conta de cada vez e pode passar de 1 hora. Pode usar o hub enquanto isso.` : analysis.kind === 'alt' ? L`Costuma levar de 20 a 40 minutos; em PC com poucos núcleos, mais. Pode usar o hub enquanto isso.` : analysis.kind === 'new' ? L`Costuma levar de 5 a 15 minutos; em PC com poucos núcleos, mais.` : L`Costuma levar de 1 a 4 minutos; em PC com poucos núcleos, até 20.`)));
       if (analysis.error) out.push(notice('warn', analysis.error));
       if (analysis.status === 'idle' && time?.finishedAt && this.tool === 'stages') out.push(h('p', 'bm-note', this.tookText(time)));
     }
@@ -724,6 +747,7 @@ export class ValorToolsWindow {
     const wins = (stage: number, from: number, to: number): HTMLElement => compare(L`Chefe ${stage}`, percent(from), percent(to), Math.round(to * 100) - Math.round(from * 100));
     const now = today && steps.length > 0 ? today : null;
     const time = analysis.kind ? analysis.timing[analysis.kind] : undefined;
+    if (result.emptyPlaces) out.push(notice('warn', L`Seu time tem vaga vazia, e a análise só troca, não preenche. Coloque um herói nela no jogo e analise de novo.`));
     if (steps.length === 0) out.push(notice('good', buying ? L`Nenhum anúncio com esses filtros melhora o seu time.` : analysis.resultKind === 'new' && result.settled !== false ? L`Seu time já está no melhor que encontrei: nada para trocar.` : L`Nenhuma troca: o time de hoje continua o melhor.`));
     out.push(
       card(
@@ -861,7 +885,7 @@ export class ValorToolsWindow {
       h(
         'ol',
         'sv-steps',
-        h('li', '', L`Aplicar no jogo as ${swaps.left} mudanças da lista acima.`),
+        h('li', '', L`Aplicar no jogo as mudanças da lista acima (${swaps.left}).`),
         h(
           'li',
           '',
@@ -896,7 +920,7 @@ export class ValorToolsWindow {
     const text = {
       idle: '',
       done: L`Pronto: o jogo confirmou todas as trocas.`,
-      partial: L`Faltaram ${swaps.left} de ${swaps.total} mudanças. Termine o chefe ou a masmorra e tente de novo.`,
+      partial: L`Mudanças que faltaram: ${swaps.left} de ${swaps.total}. Termine o chefe ou a masmorra e tente de novo.`,
       undone: L`Desfeito: o time voltou a ser como era.`,
     }[swaps.status];
     const whole = swaps.status === 'done' && swaps.left === 0;

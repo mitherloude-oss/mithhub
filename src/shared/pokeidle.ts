@@ -12,6 +12,10 @@ import { huntFight, rankHunts, summarizeHunts, xpOfLevel, type BestHuntReport, t
 
 export const POKEIDLE_SESSION_KEY_PREFIX = 'sessao-hunt:';
 /** Display preference of the game ("ULTRA Economia"); only read, never written. */
+/** The game's login screen, shown only when there is no login. */
+export const POKEIDLE_LOGIN_SELECTOR = '#portal:not(.hidden) #login:not(.hidden)';
+/** The page waits for a person: the human check, the account open in another place, or the login. */
+export const POKEIDLE_WAITS_SELECTOR = `#desafio-humano, #sessao-tomada:not(.hidden), ${POKEIDLE_LOGIN_SELECTOR}`;
 export const POKEIDLE_ULTRA_KEY = 'cfg-ultra';
 
 /** No battle activity for this long means the team is not hunting any more. */
@@ -216,6 +220,8 @@ export interface PokeIdleTracker {
   ultra: boolean | null;
   humanCheck?: boolean;
   sessionTaken?: boolean;
+  /** The game shows its login screen: it only does so when there is no login. */
+  loginShown?: boolean;
   lastFrameAt?: number;
   /** Raw localStorage text per nick, used to spot which account is progressing. */
   stored: Map<string, string>;
@@ -624,7 +630,7 @@ export function summarizePokeIdleTracker(
   return {
     profileId: tracker.profileId,
     status,
-    signedOut: !account && !tracker.session && now - tracker.trackingSince > POKEIDLE_QUIET_MS,
+    signedOut: tracker.loginShown === true || (!account && !tracker.session && now - tracker.trackingSince > POKEIDLE_QUIET_MS),
     lastActivityAt: activityAt,
     nick: asText(account?.nick) ?? tracker.storedNick,
     level: asOptionalNumber(account?.level),

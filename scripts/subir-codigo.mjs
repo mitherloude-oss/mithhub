@@ -39,6 +39,11 @@ for (const name of fs.readdirSync(copy)) if (name !== '.git') fs.rmSync(path.joi
 
 const { username, homedir } = os.userInfo();
 const personal = [homedir, homedir.replaceAll('\\', '/'), homedir.replaceAll('\\', '\\\\'), `\\${username}\\`, `/${username}/`].map((text) => text.toLowerCase());
+// Words only this PC knows (names, for example), one per line. The files are read as latin1, and so are they.
+const privateWords = path.join(root, 'versoes', 'palavras-privadas.txt');
+if (fs.existsSync(privateWords)) {
+  personal.push(...fs.readFileSync(privateWords, 'utf8').split(/\r?\n/).filter(Boolean).map((word) => Buffer.from(word, 'utf8').toString('latin1').toLowerCase()));
+}
 const files = run('git', ['ls-files', '-co', '--exclude-standard', '-z'], root).split('\0').filter((name) => name && !name.startsWith('.github/') && name !== 'distribuicao/README.md');
 for (const name of files) {
   const from = path.join(root, name);
@@ -62,7 +67,7 @@ const author = ['-c', `user.name=${who.login}`, '-c', `user.email=${who.id}+${wh
 if (args.includes('--ensaio')) {
   console.log(`Rehearsal: ${git('diff', '--cached', '--shortstat')}`);
 } else {
-  git(...author, 'commit', '-q', '-m', message, '-m', 'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>');
+  git(...author, 'commit', '-q', '-m', message, '-m', 'Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>');
   git('push', '-u', 'origin', 'main');
   console.log(`Sent: https://github.com/${repo}`);
 }

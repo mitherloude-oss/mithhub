@@ -1,12 +1,11 @@
 import type { ValorAltScore } from '../shared/valor-alt';
 import { ValorShare, type ValorOrgAccount, type ValorOrgReport, type ValorOrgSource } from '../shared/valor-org';
 import { parseValorSetup, setupOfSave, type ValorSetup } from '../shared/valoridle-swaps';
-import type { ValorLabRun } from './valor-full';
+import { EMPTY, type ValorLabRun } from './valor-full';
 
 /** The main account chooses among everything; the others have a smaller bag and are measured with fewer fights. */
 const MAIN_LIMIT = ['--lutas', '40000', '--minutos', '20'];
 const NEXT_LIMIT = ['--lutas', '25000', '--minutos', '14'];
-const EMPTY = { arma: 0, habilidade: 0, mouse: 0, mousepad: 0, teclado: 0, idolo: 0 };
 
 type Dict = Record<string, unknown>;
 const dict = (value: unknown): Dict => (value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Dict) : {});

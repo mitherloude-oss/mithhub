@@ -192,7 +192,7 @@ function hunteraToolbar(ctx: EcoViewContext, eco: HunteraEcoProfileSnapshot): HT
       tr.hunteraEcoAlertsTitle,
     ),
     button(
-      alerts?.discordWebhookEnabled ? 'Discord ON' : 'Discord',
+      alerts?.discordWebhookEnabled ? L`Discord ligado` : 'Discord',
       `btn btn-sm ${alerts?.discordWebhookEnabled ? 'btn-primary' : 'btn-ghost'}`,
       ctx.openAlertsModal,
       tr.hunteraEcoAlertsCfgBtn,
@@ -775,7 +775,7 @@ export function buildMisterFcPanel(ctx: EcoViewContext, eco: MisterFcEcoProfileS
         'eco-actions',
         button(m.refresh, 'btn btn-sm btn-ghost', () => ctx.run(ctx.api.misterfcReconnectEco(eco.profileId))),
         button(
-          discordOn ? 'Discord ON' : 'Discord',
+          discordOn ? L`Discord ligado` : 'Discord',
           `btn btn-sm ${discordOn ? 'btn-primary' : 'btn-ghost'}`,
           ctx.openAlertsModal,
         ),

@@ -54,7 +54,10 @@ if (!fs.existsSync(installer)) stop(`Not built: ${installer}`);
 // The app's own files, uncompressed inside app.asar, must not name this PC or its owner.
 const packed = fs.readFileSync(path.join(root, out, 'win-unpacked', 'resources', 'app.asar')).toString('latin1');
 const { username, homedir } = os.userInfo();
-for (const text of [homedir, homedir.replaceAll('\\', '/'), homedir.replaceAll('\\', '\\\\'), `\\${username}\\`, `/${username}/`, '@gmail.com', 'discord.com/api/webhooks/1']) {
+// Words only this PC knows (names, for example), one per line; see subir-codigo.mjs.
+const privateWords = path.join(root, 'versoes', 'palavras-privadas.txt');
+const names = fs.existsSync(privateWords) ? fs.readFileSync(privateWords, 'utf8').split(/\r?\n/).filter(Boolean).map((word) => Buffer.from(word, 'utf8').toString('latin1')) : [];
+for (const text of [...names, homedir, homedir.replaceAll('\\', '/'), homedir.replaceAll('\\', '\\\\'), `\\${username}\\`, `/${username}/`, '@gmail.com', 'discord.com/api/webhooks/1']) {
   if (packed.toLowerCase().includes(text.toLowerCase())) stop('Parei: há um dado deste PC dentro do instalador. Nada foi publicado.');
 }
 const bytes = fs.readFileSync(installer);

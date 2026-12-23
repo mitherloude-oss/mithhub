@@ -394,7 +394,7 @@ export class ExtensionManager {
     if (!runtimeId) {
       throw new Error(
         this.errorsBySlug.get(slug) ||
-          L`Não foi possível carregar esta extensão no Electron (ela pode exigir APIs exclusivas do Chrome).`,
+          L`Não foi possível carregar esta extensão aqui (ela pode exigir APIs exclusivas do Chrome).`,
       );
     }
 

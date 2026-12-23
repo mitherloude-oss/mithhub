@@ -55,33 +55,38 @@ export async function clearGoogleAuthCookies(profileSession: Session): Promise<n
   return removed;
 }
 
-export function attachGoogle400Recovery(contents: WebContents, fallbackUrl?: string): void {
-  let recoveredOnce = false;
+const GOOGLE_LOGIN = 'https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmyaccount.google.com%2F';
+const isGoogleAccounts = (url: string): boolean => /^https:\/\/accounts\.google\.com\//i.test(url);
 
-  const maybeRecover = async (currentUrl: string, isError400: boolean): Promise<void> => {
-    if (recoveredOnce || !isError400 || contents.isDestroyed()) return;
-    if (!/^https:\/\/accounts\.google\.com\//i.test(currentUrl)) return;
-    recoveredOnce = true;
-    await clearGoogleAuthCookies(contents.session);
-    if (contents.isDestroyed()) return;
-    const targetUrl =
-      fallbackUrl ||
-      'https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmyaccount.google.com%2F';
-    void contents.loadURL(targetUrl).catch(() => {});
+/**
+ * Google answers 400 for a request a site wrote wrong, and also for its own damaged cookies (switching
+ * accounts). Only its own address tells them apart: when that is refused too, the cookies go, once.
+ */
+export function attachGoogle400Recovery(contents: WebContents): void {
+  let step: 'watching' | 'asked' | 'checking' | 'done' = 'watching';
+  const refused = async (): Promise<void> => {
+    if (step === 'watching') step = 'asked';
+    else if (step === 'checking') {
+      step = 'done';
+      await clearGoogleAuthCookies(contents.session);
+    } else return;
+    if (!contents.isDestroyed()) void contents.loadURL(GOOGLE_LOGIN).catch(() => {});
   };
-
   contents.on('page-title-updated', (_event, title) => {
-    if (/error\s*400/i.test(title)) {
-      void maybeRecover(contents.getURL(), true);
-    }
+    if (/error\s*400/i.test(title) && isGoogleAccounts(contents.getURL())) void refused();
   });
-
   contents.on('did-navigate', (_event, url, httpResponseCode) => {
-    if (httpResponseCode === 400) {
-      void maybeRecover(url, true);
-    }
+    // The title of the first error page comes after its address: it must not count as the second answer.
+    if (step === 'asked') step = 'checking';
+    else if (step === 'checking') step = 'done';
+    if (httpResponseCode === 400 && isGoogleAccounts(url)) void refused();
   });
 }
+
+/** When the person last touched each page: a save the server takes long to build arrives without the click. */
+const touchedAt = new WeakMap<WebContents, number>();
+export const noteTouch = (contents: WebContents): void => void touchedAt.set(contents, Date.now());
+export const touchedLately = (contents: WebContents): boolean => Date.now() - (touchedAt.get(contents) ?? 0) < 30_000;
 
 export function configureCleanSession(targetSession: Session): Session {
   if (!configuredSessions.has(targetSession)) {
@@ -101,6 +106,11 @@ export function configureCleanSession(targetSession: Session): Session {
         allowedPermissions.has(permission) ||
         (allowGameNotifications && permission === 'notifications'),
     );
+    targetSession.on('will-download', (event, item, contents) => {
+      if (item.hasUserGesture() || (contents && touchedLately(contents))) return;
+      event.preventDefault();
+      console.warn('[download] cancelled, nobody asked for it:', item.getFilename());
+    });
     configuredSessions.add(targetSession);
   }
   return targetSession;

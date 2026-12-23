@@ -14,7 +14,7 @@ const DEFAULTS: ValorMarketFilters = { kind: 'both', rarities: [3, 4, 5, 6], pot
 
 const money = (value: number, cur: 'dia' | 'gold'): string => {
   const text = value >= 100_000 ? compactNumber(value, document.documentElement.lang || 'pt-BR') : value.toLocaleString(document.documentElement.lang || 'pt-BR');
-  return cur === 'dia' ? L`${text} diamantes` : L`${text} de ouro`;
+  return cur === 'dia' ? (value === 1 ? L`1 diamante` : L`${text} diamantes`) : L`${text} de ouro`;
 };
 
 /** What the purchases of one currency cost together and how much the account is missing; null balance is unknown. */
@@ -42,7 +42,8 @@ export class ValorMarketView {
   update(state: ViewerStateSnapshot): void {
     this.state = state;
     const filters = state.config.valorMarket ?? DEFAULTS;
-    patch(this.root, [filters, this.mode, state.config.language], () => this.form(filters));
+    // A price just typed is already in its field: drawing again there would take away the button being pressed.
+    patch(this.root, [{ ...filters, maxGold: 0, maxDia: 0 }, this.mode, state.config.language], () => this.form(filters));
   }
 
   /** "Lendo o Mercado", while the account that reads for all is at it. */
@@ -54,7 +55,11 @@ export class ValorMarketView {
   }
 
   private set(changes: Partial<ValorMarketFilters>): void {
-    this.run(this.api.setValorMarket({ ...(this.state?.config.valorMarket ?? DEFAULTS), ...changes }));
+    if (!this.state) return;
+    // Kept here too: the next click may come before the answer, and must not bring the old price back.
+    const valorMarket = { ...(this.state.config.valorMarket ?? DEFAULTS), ...changes };
+    this.state = { ...this.state, config: { ...this.state.config, valorMarket } };
+    this.run(this.api.setValorMarket(valorMarket));
   }
 
   private toggle(label: string, on: boolean, onClick: () => void): HTMLButtonElement {
@@ -78,7 +83,11 @@ export class ValorMarketView {
     el.inputMode = 'numeric';
     el.placeholder = L`sem limite`;
     el.value = value ? String(value) : '';
-    el.addEventListener('change', () => pick(Number(el.value.replace(/\D/g, '').slice(0, 15))));
+    el.addEventListener('change', () => {
+      const typed = Number(el.value.replace(/\D/g, '').slice(0, 15));
+      el.value = typed ? String(typed) : '';
+      pick(typed);
+    });
     return h('label', 'vt-field', h('span', '', label), el);
   }
 
@@ -142,7 +151,7 @@ export class ValorMarketView {
     const row = ({ name, detail, prices }: ValorWorthRow): HTMLElement => {
       const main = [...prices].sort((a, b) => ORDER.indexOf(a.like) - ORDER.indexOf(b.like) || b.count - a.count);
       const how = (price: ValorPrice): string => {
-        const base = price.like === 'same' ? L`${price.count} anúncios iguais` : price.like === 'near' ? L`${price.count} anúncios do mesmo, com outros números` : L`só ${price.count} anúncios do mesmo tipo: estimativa fraca`;
+        const base = price.like === 'same' ? L`Anúncios iguais: ${price.count}` : price.like === 'near' ? L`Anúncios do mesmo, com outros números: ${price.count}` : L`Estimativa fraca, só com anúncios do mesmo tipo: ${price.count}`;
         return L`${base}, a partir de ${money(price.from, price.cur)}`;
       };
       return h(

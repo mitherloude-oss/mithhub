@@ -258,6 +258,8 @@ class GameSection {
     if (signature === this.extraSignature) return;
     this.extraSignature = signature;
     if (accounts.length === 0) return;
+    // Only accounts in a guild have its boss: the titles come from the one with most to say.
+    const titles = accounts.reduce((most, { facts }) => (facts.length > most.length ? facts : most), accounts[0].facts).map(([label]) => label);
     // One account reads better as a sheet; more of them, as one line each under the same titles.
     this.extra.replaceChildren(
       h(
@@ -271,8 +273,8 @@ class GameSection {
         : h(
             'table',
             '',
-            h('thead', '', h('tr', '', h('th', '', L`Conta`), ...accounts[0].facts.map(([label]) => h('th', '', label)))),
-            h('tbody', '', ...accounts.map(({ name, facts }) => h('tr', '', h('th', '', name), ...accounts[0].facts.map(([label]) => h('td', '', facts.find(([own]) => own === label)?.[1] ?? '—'))))),
+            h('thead', '', h('tr', '', h('th', '', L`Conta`), ...titles.map((label) => h('th', '', label)))),
+            h('tbody', '', ...accounts.map(({ name, facts }) => h('tr', '', h('th', '', name), ...titles.map((label) => h('td', '', facts.find(([own]) => own === label)?.[1] ?? '—'))))),
           ),
     );
   }
@@ -514,7 +516,7 @@ export class HomeView {
     const choices: Array<[on: boolean, name: string, note: string, change: (on: boolean) => Promise<unknown>]> = [
       [config.returnToHunt !== false, L`Voltar para a caça no PokeIdle`, L`Se a equipe cair, cura e volta para o mesmo mapa.`, (on) => this.api.setHubSwitch('returnToHunt', on)],
       [config.reloadStopped !== false, L`Recarregar conta parada no PokeIdle`, L`Depois de 10 min. Tira a conta do celular, se estiver aberta lá.`, (on) => this.api.setHubSwitch('reloadStopped', on)],
-      [config.autoSimple !== false, L`Ir para o Eco`, L`Depois de 10 min sem usar o hub. O PC trabalha menos.`, (on) => this.api.setHubSwitch('autoSimple', on)],
+      [config.autoSimple !== false, L`Ir para o Eco`, L`Depois de 10 min sem usar o hub. O PC trabalha menos. As contas do PokeIdle recarregam, uma por vez.`, (on) => this.api.setHubSwitch('autoSimple', on)],
       [lives.openOnStart, L`Abrir as lives ao iniciar o app`, L`Precisa entrar na Twitch ou na Kick na tela Lives.`, (on) => this.api.livesSetOpenOnStart(on)],
       [lives.autoClaimChests, L`Pegar o baú da Twitch e a recompensa da Kick`, L`Só o que é grátis. As plataformas não permitem automação.`, (on) => this.api.livesSetAutoClaim(on)],
     ];

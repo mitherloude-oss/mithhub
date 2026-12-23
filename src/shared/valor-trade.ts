@@ -1,6 +1,6 @@
 import { heroUses } from './valor-alt';
 import { orgKey, type ValorOrgMove, type ValorOrgReport, type ValorOrgSetup } from './valor-org';
-import type { ValorSetup } from './valoridle-swaps';
+import { keepDressed, type ValorSetup } from './valoridle-swaps';
 
 /** The game takes up to 4 objects of each side in one trade. */
 export const TRADE_MAX = 4;
@@ -74,6 +74,42 @@ export function readValorTrade(doc: Document): ValorTradePage {
   };
 }
 
+/** One object to put in one trade. */
+export interface ValorTradePut {
+  trade: string;
+  /** Who the trade is with, as the game shows it. */
+  nick: string;
+  kind: 'hero' | 'item';
+  id: number;
+}
+/** 'done' was pressed. In every other answer nothing was: 'loading' the trade is still opening, 'other' the one on the screen is with somebody else. */
+export type ValorTradePlaced = 'done' | 'loading' | 'other' | 'person' | 'late';
+
+/**
+ * Runs inside the page: the game puts the object in the trade opened last, whoever it is with. So the right
+ * one is opened, its name is read and the object goes in, all in one script. Undressing and the person close
+ * the window; with it closed, opening it again is the only way to know. Needs the other functions beside it.
+ */
+export function placeInPage(
+  doc: Document,
+  put: ValorTradePut,
+  until: number,
+  press: (doc: Document, action: Record<string, string | number | undefined>) => void,
+  read: (doc: Document) => ValorTradePage,
+  look: (doc: Document) => { needs: string | null },
+): ValorTradePlaced {
+  if (Date.now() > until) return 'late';
+  if (look(doc).needs) return 'person';
+  const other = (page: ValorTradePage): boolean => page.trade !== null && page.trade.n.trim().toLowerCase() !== put.nick.trim().toLowerCase();
+  if (other(read(doc))) return 'other';
+  press(doc, { act: 'trShow', id: put.trade });
+  const page = read(doc);
+  if (page.trade === null) return 'loading';
+  if (other(page)) return 'other';
+  press(doc, { act: 'trPut', kind: put.kind, id: put.id });
+  return 'done';
+}
+
 /** The name the game shows to the friends of the account. */
 export const nickOf = (saveText: string): string => {
   const { nick } = dict(dict(JSON.parse(saveText)).prof);
@@ -134,8 +170,8 @@ export const numberOf = (saveText: string, kind: 'hero' | 'item', mark: string):
   return found ? Number(found.id) : null;
 };
 
-/** The final team in the numbers the account uses today. What did not arrive is left as it is. */
-export function setupToday(saveText: string, wanted: ValorOrgSetup): { setup: ValorSetup; missing: number } {
+/** The final team in the numbers the account uses today. What did not arrive is left as it is; with `stay`, who is in the team stays and only an empty place is filled. `due` are the things that still leave this account. */
+export function setupToday(saveText: string, wanted: ValorOrgSetup, due: readonly ValorOrgMove[] = [], stay = false): { setup: ValorSetup; missing: number } {
   const save = dict(JSON.parse(saveText));
   const index = (kind: 'hero' | 'item'): ((ref: string) => number) => {
     const all = rows(save, kind);
@@ -145,10 +181,13 @@ export function setupToday(saveText: string, wanted: ValorOrgSetup): { setup: Va
   };
   const [hero, item] = [index('hero'), index('item')];
   let missing = 0;
-  const today = (Array.isArray(save.party) ? save.party : []).map(Number);
+  // A hero that was traded away may still be written in its place.
+  const today = (Array.isArray(save.party) ? save.party : []).map((id) => hero(`i:${Number(id)}`));
+  const here = new Set(today.filter(Boolean));
   const party = wanted.party.map((ref, slot) => {
     const id = ref ? hero(ref) : 0;
     if (ref && !id) missing += 1;
+    if (stay) return today[slot] || (here.has(id) ? 0 : id);
     return id || (ref ? (today[slot] ?? 0) : 0);
   });
   const heroes: ValorSetup['heroes'] = {};
@@ -164,5 +203,7 @@ export function setupToday(saveText: string, wanted: ValorOrgSetup): { setup: Va
   }
   // Two places cannot hold the same hero: the one that did not arrive keeps who was there only if free.
   const seen = new Set<number>();
-  return { setup: { party: party.map((id) => (id && !seen.has(id) ? (seen.add(id), id) : 0)), heroes }, missing };
+  const setup: ValorSetup = { party: party.map((id) => (id && !seen.has(id) ? (seen.add(id), id) : 0)), heroes };
+  // Everything arrived: exactly the plan.
+  return { setup: stay || missing > 0 ? keepDressed(saveText, setup, new Set(due.filter(({ kind }) => kind === 'item').map(({ id, mark }) => item(mark ? `o:${mark}` : `i:${id}`)).filter(Boolean))) : setup, missing };
 }

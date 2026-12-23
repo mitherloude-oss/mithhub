@@ -134,9 +134,11 @@ describe('valoridle ALT analysis', () => {
   });
 
   it('hands the fights of one search to the next, unless they are of another level', () => {
-    const memory = (niv: number, lutas: object): string => JSON.stringify({ v: 1, niv, sonda: [niv], lutas });
+    const memory = (niv: number, lutas: object, herdou = true): string => JSON.stringify({ v: 2, niv, herdou, sonda: [niv], lutas });
     assert.deepEqual(JSON.parse(joinMemories(memory(9, { a: 1 }), memory(9, { b: 2 }))).lutas, { a: 1, b: 2 });
     assert.deepEqual(JSON.parse(joinMemories(memory(8, { a: 1 }), memory(9, { b: 2 }))).lutas, { b: 2 });
+    // The search refused the first memory: its fights do not come back with the new probes.
+    assert.deepEqual(JSON.parse(joinMemories(memory(9, { a: 1 }), memory(9, { b: 2 }, false))).lutas, { b: 2 });
     const many = memory(9, Object.fromEntries(Array.from({ length: 80_000 }, (_, i) => [`k${i}`, 1])));
     assert.equal(joinMemories(many, memory(9, { b: 2 })), memory(9, { b: 2 }));
     assert.deepEqual([joinMemories('kept', undefined), joinMemories('broken', memory(9, {})), joinMemories('', memory(9, {}))], ['kept', memory(9, {}), memory(9, {})]);

@@ -67,7 +67,9 @@ export function goodNews(before: GoodNewsMemory | null, input: GoodNewsInput): {
     if (before) news.push({ kind, gameId, profileId, message });
   };
   for (const [profileId, account] of Object.entries(input.pokeidle)) {
-    const caught = account.session?.shiniesCaught ?? 0;
+    // Not read yet (the hub just opened, the page was made again): the last number stays.
+    const caught = account.session?.shiniesCaught ?? before?.shinies[profileId];
+    if (caught === undefined) continue;
     memory.shinies[profileId] = caught;
     const was = before?.shinies[profileId];
     // A new session starts from zero: that is not a capture.
@@ -97,9 +99,9 @@ export function goodNews(before: GoodNewsMemory | null, input: GoodNewsInput): {
     add('analysis', 'valoridle', last.profileId, done.length > 1 ? L`Análises prontas em ${done.length} contas, em ${minutes(spent)}.` : L`${analysisName(last.kind)} em ${minutes(spent)}.`);
   } else if (done.length > 0) memory.done = done;
   for (const [profileId, save] of Object.entries(input.valoridle)) {
-    const collect = save.toCollect ?? 0;
-    memory.toCollect[profileId] = collect;
-    if (collect > (before?.toCollect[profileId] ?? collect)) add('sale', 'valoridle', profileId, L`Novidade no Mercado: ${collect} para receber (venda feita ou lance coberto).`);
+    const collect = save.toCollect ?? before?.toCollect[profileId];
+    if (collect !== undefined) memory.toCollect[profileId] = collect;
+    if (collect !== undefined && collect > (before?.toCollect[profileId] ?? collect)) add('sale', 'valoridle', profileId, L`Novidade no Mercado: ${collect} para receber (venda feita ou lance coberto).`);
     const stuck = before?.stuck[profileId];
     if (save.stuck) memory.stuck[profileId] = save.stuck.stage;
     else if (stuck !== undefined && save.frontier <= stuck) memory.stuck[profileId] = stuck;

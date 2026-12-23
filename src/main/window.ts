@@ -251,27 +251,34 @@ export function createMainWindow(): BaseWindow {
     () => emitState(),
     path.join(app.getPath('userData'), 'pokeidle-ritmo.json'),
   );
-  /** ValorIdle accounts that stopped saving: kept awake until the page loads again. */
-  const sleepless = new Set<string>();
+  /** ValorIdle accounts that stopped saving, and whether they were asleep: kept awake until the page loads again. */
+  const sleepless = new Map<string, boolean>();
   const wakeValor = (profileId: string): Promise<void> => (panels ? panels.wake(VALOR_GAME_ID, profileId, VALOR_HOLD_MS) : Promise.resolve());
   const valorStalled = (profileId: string): void => {
     if (!panels) return;
     const wasAsleep = panels.isAsleep(VALOR_GAME_ID, profileId);
     panels.keepAwake(VALOR_GAME_ID, profileId, true);
     if (sleepless.has(profileId)) return;
-    sleepless.add(profileId);
+    sleepless.set(profileId, wasAsleep);
     console.warn(`[valoridle] ${profileId} stopped saving${wasAsleep ? ' while asleep' : ''}: kept awake until it loads again`);
     // Only worth telling when sleeping may be the cause; a stuck game has its own alert at 15 minutes.
     if (!wasAsleep || panels.currentConfig.hubAlerts === false || !Notification.isSupported()) return;
     const name = panels.currentConfig.profiles.find((p) => p.id === profileId)?.label ?? profileId;
     new Notification({ title: `ValorIdle · ${name}`, body: L`O jogo parou de salvar com a página escondida. O hub vai deixá-la acordada até ela recarregar.` }).show();
   };
+  // It stopped while awake and saves again: sleep was not the cause. Released in its turn, never in the middle of a job.
+  const valorSaving = (profileId: string): void => {
+    if (sleepless.get(profileId) !== false) return;
+    void valorIdle.onPage(profileId, async () => void sleepless.delete(profileId)).catch(() => undefined);
+  };
   const valorIdle = new ValorIdleManager(
     path.join(app.getPath('userData'), 'valoridle-jogo'),
     path.join(app.getPath('home'), 'ValorIdle', 'dados', 'saves'),
     () => emitState(),
     () => panels.currentConfig.valorMarket ?? defaultValorMarket(),
-    { wake: wakeValor, stalled: valorStalled, accounts: () => {
+    { wake: wakeValor, stalled: valorStalled, saving: valorSaving, hold: (profileId, on) => {
+      if (on || !sleepless.has(profileId)) panels.keepAwake(VALOR_GAME_ID, profileId, on);
+    }, accounts: () => {
       const { games, profiles } = panels.currentConfig;
       const game = games.find(({ id }) => id === VALOR_GAME_ID);
       return profiles.filter(({ id }) => game?.profileIds.includes(id)).map(({ id, label }) => ({ id, label, off: game?.valorAltOffByProfile?.[id] === true }));
@@ -282,24 +289,16 @@ export function createMainWindow(): BaseWindow {
     press: (profileId, action) => valorIdle.press(profileId, action),
     inspect: (profileId) => valorIdle.inspect(profileId),
     // A job or a press keeps the page awake from start to end; woken first, so it has drawn again.
-    runExclusive: <T>(profileId: string, work: () => Promise<T>) =>
-      valorIdle.runExclusive(profileId, async () => {
-        await wakeValor(profileId).catch(() => undefined);
-        panels.keepAwake(VALOR_GAME_ID, profileId, true);
-        try {
-          return await work();
-        } finally {
-          if (!sleepless.has(profileId)) panels.keepAwake(VALOR_GAME_ID, profileId, false);
-        }
-      }),
+    runExclusive: valorIdle.onPage,
     onChange: () => emitState(),
     wake: wakeValor,
   };
-  const valorActions = new ValorActions({ ...valorGame, keep: (profileId) => valorIdle.keepIds(profileId), keepHeroes: (profileId) => valorIdle.keepHeroes(profileId), keepPets: (profileId) => valorIdle.keepPets(profileId) });
+  const valorActions = new ValorActions({ ...valorGame, spend: (profileId, order, go) => valorIdle.spend(profileId, order, go), keep: (profileId) => valorIdle.keepIds(profileId), keepHeroes: (profileId) => valorIdle.keepHeroes(profileId), keepPets: (profileId) => valorIdle.keepPets(profileId) });
   const valorTrades = new ValorTrades({
     ...valorGame,
     look: (profileId) => valorIdle.tradePage(profileId),
     tap: (profileId, button) => valorIdle.tapTrade(profileId, button),
+    put: (profileId, put, go) => valorIdle.putInTrade(profileId, put, go),
     labelOf: (profileId) => panels.currentConfig.profiles.find(({ id }) => id === profileId)?.label ?? profileId,
     onChange: (run) => {
       valorIdle.trading = run;
@@ -308,6 +307,7 @@ export function createMainWindow(): BaseWindow {
   });
   const valorFarm = new ValorFarm({
     ...valorGame,
+    glance: (profileId) => valorIdle.glance(profileId),
     enabled: () => {
       const game = panels.currentConfig.games.find((g) => g.id === VALOR_GAME_ID);
       return (game?.profileIds ?? []).filter((id) => game?.valorFarmByProfile?.[id] === true);
@@ -390,7 +390,7 @@ export function createMainWindow(): BaseWindow {
               title: payload.title,
               body: payload.body,
             });
-      void hunteraEco.sendExternalDiscordNotice(formatted.title, formatted.description);
+      void hunteraEco.sendExternalDiscordNotice(formatted.title, formatted.description, undefined, kind === 'notification');
     },
   );
 
@@ -547,7 +547,7 @@ export function createMainWindow(): BaseWindow {
     handsOff(now, [panels.lastInputAt('pokeidle', profileId)]) &&
     !panels.isInUse('pokeidle', profileId) &&
     !autoHunt?.isBusy(profileId) &&
-    !autoHunt?.log(profileId).some(({ result }) => result === 'pending');
+    !pokeIdleSummary.waitsForPerson(profileId);
   let ultraOnAt = 0;
   const ultraTimer = setInterval(() => {
     if (!net.isOnline()) return;
@@ -561,7 +561,8 @@ export function createMainWindow(): BaseWindow {
         openAlone: panels.isDisplayed('pokeidle', profileId),
       });
       // Turning it on waits for a free account, one a minute; giving it back only waits for a map move to end.
-      const free = want ? now - ultraOnAt >= 60_000 && pokeFree(profileId, now) : !autoHunt?.isBusy(profileId);
+      // A page waiting for the person (human check, account open in another place) is never loaded again.
+      const free = want ? now - ultraOnAt >= 60_000 && pokeFree(profileId, now) : !autoHunt?.isBusy(profileId) && !pokeIdleSummary.waitsForPerson(profileId);
       return { profileId, contents, want, free };
     });
     void pokeUltra.step(pages).then((profileId) => {
@@ -767,7 +768,8 @@ export function createMainWindow(): BaseWindow {
     () => {
       const target = newerLocalVersion(process.execPath);
       if (!target) return;
-      app.relaunch({ execPath: target, args: process.argv.slice(1) });
+      // The person clicked: the new version opens on the screen even when this one started hidden with Windows.
+      app.relaunch({ execPath: target, args: process.argv.slice(1).filter((arg) => arg !== '--minimized') });
       requestFullQuit();
     },
     {
@@ -832,6 +834,7 @@ export function createMainWindow(): BaseWindow {
     // The new screen starts with nothing open over the games.
     panels.setModalOpen(false);
     panels.setSidePanel(false);
+    lives.setModalOpen(false);
     setTimeout(() => {
       if (!closing && !controls.isDestroyed()) controls.reload();
     }, screenFalls.length > 3 ? 60_000 : 500);
@@ -969,6 +972,13 @@ export function createMainWindow(): BaseWindow {
     extensions.dispose();
     updater.dispose();
     lives.dispose();
+    if (saveFailures > 0) {
+      try {
+        saveConfig(configPath, panels.currentConfig);
+      } catch {
+        // The disk still refuses.
+      }
+    }
     panels.dispose();
     if (!controls.isDestroyed()) controls.close();
     app.quit();

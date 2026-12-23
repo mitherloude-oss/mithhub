@@ -136,9 +136,6 @@ export class AppTray {
       this.tray.on('double-click', () => this.showWindow());
       this.tray.on('balloon-click', () => {
         this.showWindow();
-        if (this.availableVersion) {
-          this.actions.onInstallUpdate();
-        }
       });
       this.refreshMenu();
     } catch {

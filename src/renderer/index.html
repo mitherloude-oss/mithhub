@@ -3,6 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta http-equiv="Content-Security-Policy" content="script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'" />
     <title>MithHub</title>
     <link rel="stylesheet" href="./styles.css" />
     <link rel="stylesheet" href="./styles-cards.css" />
@@ -119,7 +120,7 @@
         </div>
 
         <p id="external-game-desc" class="external-game-desc">
-          O Google bloqueia "Fazer Login com o Google" dentro de apps Electron. Por isso, este jogo abre em
+          O Google não deixa entrar com a conta dele dentro de programas como este. Por isso, este jogo abre em
           <strong>janelas limpas e isoladas do seu Chrome ou Edge oficial</strong> (perfis <strong>P1–P4</strong> separados), onde o Login Google e extensões como Ronin Wallet funcionam nativamente.
         </p>
 
@@ -142,7 +143,7 @@
             Dica: se uma janela desse perfil já estiver aberta, feche-a antes para o Chrome/Edge aplicar a nova posição da grade.
           </span>
           <button id="btn-external-switch-embedded" type="button" class="btn btn-ghost btn-sm">
-            Abrir dentro do hub (Electron)
+            Abrir dentro do hub
           </button>
         </div>
       </div>
@@ -289,7 +290,7 @@
         <span
           id="huntera-multi-summary"
           class="huntera-multi-summary hidden"
-          title="Somatório de XP/h e Profit/h de todas as contas em Modo Economia"
+          title="Soma de XP/h e lucro/h das contas em Modo Economia que estão caçando agora"
         ></span>
       </div>
 
@@ -313,8 +314,8 @@
           id="btn-timers"
           type="button"
           class="ctrl-btn ctrl-btn--flat timers-btn"
-          title="Timers e Lembretes — criar alertas de boss, colheita ou drops (PC e Discord)"
-          aria-label="Abrir timers e lembretes"
+          title="Lembretes: avisa de boss, colheita ou drops no PC e no Discord"
+          aria-label="Abrir lembretes"
         >
           <svg class="btn-svg" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="9" cy="9.75" r="5.5" />
@@ -510,7 +511,7 @@
               <section class="set-group" aria-labelledby="set-eco">
                 <h3 id="set-eco">Economia do PC</h3>
                 <label class="set-row">
-                  <span class="set-text"><strong>Ir para o Eco</strong><small>Depois de 10 min sem usar o hub. Os jogos continuam rodando e o PC trabalha menos.</small></span>
+                  <span class="set-text"><strong>Ir para o Eco</strong><small>Depois de 10 min sem usar o hub. Os jogos continuam rodando e o PC trabalha menos. No PokeIdle, liga a ULTRA Economia do jogo: as contas recarregam, uma por vez, na ida e na volta.</small></span>
                   <input id="toggle-auto-simple" class="switch" type="checkbox" role="switch" />
                 </label>
                 <label class="set-row">
@@ -518,7 +519,7 @@
                   <input id="toggle-valor-light" class="switch" type="checkbox" role="switch" />
                 </label>
                 <label class="set-row">
-                  <span class="set-text"><strong>Imagem nas contas fora de uso</strong><small>No ValorIdle lado a lado, a última conta em que você clicou segue ao vivo. As outras viram uma imagem, trocada a cada 30 segundos, e continuam rodando. Clique em uma para ver ao vivo.</small></span>
+                  <span class="set-text"><strong>Imagem nas contas fora de uso</strong><small>No ValorIdle lado a lado, a última conta em que você clicou segue ao vivo. As outras viram uma imagem, trocada a cada 5 minutos, e continuam rodando. Clique em uma para ver ao vivo.</small></span>
                   <input id="toggle-valor-still" class="switch" type="checkbox" role="switch" />
                 </label>
                 <label class="set-row">
@@ -649,7 +650,7 @@
                   <label class="field">
                     <span id="label-launch-mode" class="field-label">Modo de abertura</span>
                     <select id="game-launch-mode-select">
-                      <option id="opt-launch-embedded" value="embedded">Dentro do hub (Electron)</option>
+                      <option id="opt-launch-embedded" value="embedded">Dentro do hub</option>
                       <option id="opt-launch-external" value="external">Chrome/Edge oficial em grade (Google / Ronin)</option>
                     </select>
                   </label>
@@ -962,7 +963,7 @@
       <div class="modal-backdrop" id="timers-modal-backdrop"></div>
       <div class="modal-dialog timers-dialog">
         <div class="modal-header">
-          <h2 id="timers-modal-title">Timers & Lembretes</h2>
+          <h2 id="timers-modal-title">Lembretes</h2>
           <button
             id="btn-timers-modal-close"
             type="button"

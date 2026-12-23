@@ -268,7 +268,12 @@ export function extractZipEntries(rawBuffer: Buffer, maxTotalBytes = 120 * 1024 
     if (compressionMethod === 0) {
       data = Buffer.from(compressed);
     } else if (compressionMethod === 8) {
-      data = zlib.inflateRawSync(compressed);
+      try {
+        // Never more than the package declares: a small file could unpack to gigabytes.
+        data = zlib.inflateRawSync(compressed, { maxOutputLength: Math.max(1, uncompressedSize) });
+      } catch {
+        throw new Error(L`O pacote da extensão excede o limite seguro de tamanho.`);
+      }
     } else {
       throw new Error(L`Método de compressão ZIP não suportado (${compressionMethod}) em ${fileName}.`);
     }

@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { after, afterEach, describe, it, mock } from 'node:test';
 import type { WebContents } from 'electron';
 import { leanValorGame, simulatorCores } from '../main/valor-lab';
+import { freshValorSave } from '../main/valor-apply';
 import { parseKeptStages, ValorIdleManager, type ValorIdleOptions } from '../main/valoridle';
 import { emptyValorAnalysis, type ValorStagesResult } from '../shared/valoridle';
 
@@ -109,6 +110,31 @@ describe('ValorIdle reads that keep the PC light', () => {
     inner.farmRunning = null;
   });
 
+  it('a click that spends is not sent when "Parar" comes right before it', async () => {
+    const a = page();
+    const hub = open({ a });
+    const order = { kind: 'refine', id: 1, level: 0 } as const;
+    const spent = (): boolean => a.codes.some((code) => code.includes('fgRefine'));
+    await assert.rejects(hub.spend('a', order, () => { throw new Error('stopped'); }), /stopped/);
+    assert.equal(spent(), false);
+    // The page answers nothing it knows: sent, and told as a silent game.
+    await assert.rejects(hub.spend('a', order, () => undefined));
+    assert.equal(spent(), true);
+  });
+
+  it('decides nothing from a save the game stopped writing', async () => {
+    let savedAt = 1;
+    const deps = (writes: boolean) => ({
+      read: async () => JSON.stringify({ party: [], heroes: [], items: [], prog: {}, savedAt }),
+      press: async () => void (writes && (savedAt += 1)),
+      inspect: async () => null,
+      wait: async () => undefined,
+    }) as unknown as Parameters<typeof freshValorSave>[0];
+    await assert.rejects(freshValorSave(deps(false), 'a'));
+    assert.equal(JSON.parse(await freshValorSave(deps(false), 'a', false)).savedAt, 1);
+    assert.equal(JSON.parse(await freshValorSave(deps(true), 'a')).savedAt, 2);
+  });
+
   it('drops kept stages that are not whole', () => {
     const kept = parseKeptStages({ a: { build: 'x', at: 1, stages: stages(1), timing: null }, b: { build: 'x', at: 1, stages: { power: 1 } }, c: null, d: { at: 1, stages: stages(1) } });
     assert.deepEqual([...kept.keys()], ['a']);
@@ -155,6 +181,32 @@ describe('ValorIdle reads that keep the PC light', () => {
     a.state.savedAt += 30_000;
     await poll(hub);
     assert.deepEqual(stalled, ['a']);
+  });
+
+  it('an hour of the PC asleep is not a game that stopped, and one that saves again is told once', async () => {
+    const [stalled, saving]: string[][] = [[], []];
+    const a = page();
+    const hub = open({ a }, { stalled: (id) => void stalled.push(id), saving: (id) => void saving.push(id) });
+    const back = (ms: number): void => { (hub as unknown as { saving: Map<string, { seen: number }> }).saving.get('a')!.seen -= ms; };
+    await poll(hub);
+    back(60 * 60_000);
+    await poll(hub);
+    a.state.savedAt += 30_000;
+    await poll(hub);
+    assert.deepEqual([stalled, saving], [[], []]);
+    for (let look = 0; look < 3; look += 1) await poll(hub), back(2 * 60_000);
+    assert.deepEqual([stalled, saving], [['a'], []]);
+    for (let look = 0; look < 2; look += 1) a.state.savedAt += 30_000, await poll(hub);
+    assert.deepEqual([stalled.length, saving], [1, ['a']]);
+  });
+
+  it('keeps the page live while it changes something in it, also when it fails', async () => {
+    const held: string[] = [];
+    const hub = open({ a: page() }, { hold: (id, on) => void held.push(`${id} ${on}`) });
+    await hub.goToStage('a', 1).catch(() => undefined);
+    assert.deepEqual(held, ['a true', 'a false']);
+    await assert.rejects(hub.onPage('a', async () => { throw new Error('x'); }));
+    assert.deepEqual(held.slice(2), ['a true', 'a false']);
   });
 
   it('says when a page can be reloaded without losing anything', async () => {

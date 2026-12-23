@@ -1554,7 +1554,8 @@ class IdleViewerController {
     this.timersAddFormEl.addEventListener('submit', (event) => {
       event.preventDefault();
       const label = this.timerLabelInput.value.trim();
-      const mins = Number(this.timerMinutesInput.value);
+      // The app keeps whole minutes, up to a day (timers.ts): the message says what was kept.
+      const mins = Math.min(1440, Math.round(Number(this.timerMinutesInput.value)));
       if (!label || !Number.isFinite(mins) || mins < 1) {
         this.showToast(L`Informe o nome e os minutos do lembrete.`, 'error');
         return;
@@ -1764,8 +1765,8 @@ class IdleViewerController {
         this.api.setAutoRecoverCrashedTabs(this.toggleAutoRecover.checked).then(() => {
           this.showToast(
             this.toggleAutoRecover.checked
-              ? L`Auto-recuperação de abas crashadas ativada.`
-              : L`Auto-recuperação de abas crashadas desativada.`,
+              ? L`Reabrir tela que travar: ligado.`
+              : L`Reabrir tela que travar: desligado.`,
             'info',
           );
         }),
@@ -1872,7 +1873,7 @@ class IdleViewerController {
       if (openCount > 0 && Date.now() > this.confirmHideLivesUntil) {
         this.confirmHideLivesUntil = Date.now() + 6_000;
         this.showToast(
-          L`Você tem ${openCount} live(s) aberta(s). Clique no × de novo para fechar e esconder a aba.`,
+          L`Lives abertas: ${openCount}. Clique no × de novo para fechar tudo e esconder a aba.`,
           'error',
           6_000,
         );
@@ -2410,6 +2411,8 @@ class IdleViewerController {
     this.valorTools.update(nextState);
     this.renderGameTools(nextState);
 
+    // On every page, Lives too: outside the games it only takes the pictures away.
+    this.stills.render(nextState);
     if (isLivesSection) {
       this.externalGamePanelEl.classList.add('hidden');
       this.renderLivesWorkspace(nextState);
@@ -2421,7 +2424,6 @@ class IdleViewerController {
         this.renderExternalGameCard(nextState, activeGame);
       }
       this.renderPanelHeaders(nextState, isGamesSection ? activeGame : undefined);
-      this.stills.render(nextState);
     }
 
     const appColor = activeTheme === 'light' ? 'light' : (nextState.config.palette ?? 'black');
@@ -2881,7 +2883,7 @@ class IdleViewerController {
 
       const discordOn = state.hunteraEco?.alerts.discordWebhookEnabled === true;
       this.hunteraAlertsCfgLabelEl.textContent = discordOn
-        ? 'Discord ON'
+        ? L`Discord ligado`
         : tr.hunteraEcoAlertsCfgBtn;
       this.btnHunteraAlertsCfg.classList.toggle('ctrl-btn--discord-on', discordOn);
 
@@ -2981,7 +2983,7 @@ class IdleViewerController {
       const warning = document.createElement('span');
       warning.className = 'profile-limit-warning';
       warning.textContent = L`${used} contas, limite ${activeGame.maxProfiles}`;
-      warning.title = L`As regras de ${activeGame.name} permitem no máximo ${activeGame.maxProfiles} conta(s) por pessoa, e você usa ${used} perfis. Desligue os extras para não arriscar suas contas.`;
+      warning.title = L`Limite de contas por pessoa em ${activeGame.name}: ${activeGame.maxProfiles}. Você usa ${used}. Desligue as extras para não arriscar suas contas.`;
       this.profileTogglesEl.appendChild(warning);
     }
   }
@@ -3577,7 +3579,7 @@ class IdleViewerController {
           isEcoActive ? tr.hunteraEcoExitBtn : tr.hunteraEcoBtn,
           isEcoActive
             ? L`Sair do Modo Economia e reabrir o navegador completo do MisterFC`
-            : L`Modo Economia (0 MB): fecha o Chromium e acompanha clube, CT, várzea, obras e liga via WebSocket somente leitura`,
+            : L`Fecha a página do jogo e mostra só os números do clube`,
           isEcoActive ? 'panel-btn--eco-on' : 'panel-btn--eco',
           () => {
             this.runAction(this.api.misterfcToggleEco(rect.profileId, !isEcoActive));

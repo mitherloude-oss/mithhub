@@ -4,6 +4,7 @@ import {
   createPokeIdleTracker,
   ingestPokeIdleFrame,
   ingestPokeIdleStorage,
+  POKEIDLE_LOGIN_SELECTOR,
   POKEIDLE_SESSION_KEY_PREFIX,
   POKEIDLE_ULTRA_KEY,
   normalizePaces,
@@ -79,6 +80,12 @@ export class PokeIdleSummaryManager {
   account(profileId: string): PokeIdleProfileSummary | undefined {
     const entry = this.entries.get(profileId);
     return entry ? summarizePokeIdleTracker(entry.tracker, Date.now()) : undefined;
+  }
+
+  /** The page waits for a person: the human check, the login, or "Jogar aqui" with the account open in another place. */
+  waitsForPerson(profileId: string): boolean {
+    const tracker = this.entries.get(profileId)?.tracker;
+    return tracker?.humanCheck === true || tracker?.sessionTaken === true || tracker?.loginShown === true;
   }
 
   /** Night mode reads the pages every 15 s instead of 5 s; Auto XP keeps its own pace. */
@@ -167,13 +174,14 @@ export class PokeIdleSummaryManager {
           if (!isPokeIdlePage(contents.getURL())) return;
           const raw: unknown = await Promise.race([
             contents.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD_ID, [
-              { code: `[${READ_SESSIONS_SCRIPT}, Boolean(document.querySelector('#desafio-humano')), Boolean(document.querySelector('#sessao-tomada:not(.hidden)'))]` },
+              { code: `[${READ_SESSIONS_SCRIPT}, Boolean(document.querySelector('#desafio-humano')), Boolean(document.querySelector('#sessao-tomada:not(.hidden)')), Boolean(document.querySelector('${POKEIDLE_LOGIN_SELECTOR}'))]` },
             ]),
             new Promise((resolve) => setTimeout(resolve, READ_TIMEOUT_MS, null)),
           ]);
           if (Array.isArray(raw)) {
             tracker.humanCheck = raw[1] === true;
             tracker.sessionTaken = raw[2] === true;
+            tracker.loginShown = raw[3] === true;
             ingestPokeIdleStorage(tracker, raw[0] as Record<string, string>);
           }
           this.refreshBestHunts(tracker);

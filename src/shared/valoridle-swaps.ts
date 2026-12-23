@@ -37,6 +37,8 @@ interface Hero {
   ab: number[];
   eq: Record<string, number>;
   pt: string;
+  /** Out on an expedition: the game empties the place it is put in. */
+  away: boolean;
 }
 
 export interface ValorSetup {
@@ -60,7 +62,7 @@ function parse(text: string): Dict {
 
 function heroesOf(save: Dict): Map<number, Hero> {
   const list = Array.isArray(save.heroes) ? save.heroes.map(dict) : [];
-  return new Map(list.map((hero) => [Number(hero.id), { id: Number(hero.id), ab: ids(hero.ab), eq: wornOf(hero.eq), pt: typeof hero.pt === 'string' ? hero.pt : '' }]));
+  return new Map(list.map((hero) => [Number(hero.id), { id: Number(hero.id), ab: ids(hero.ab), eq: wornOf(hero.eq), pt: typeof hero.pt === 'string' ? hero.pt : '', away: Boolean(hero.ex) }]));
 }
 
 /** The team the analysis tool chose, from its result file; null when the file has none. */
@@ -111,7 +113,7 @@ export function saveWithSetup(saveText: string, setup: ValorSetup): string | nul
 
 /**
  * What is still different between the save and the wanted setup. Null when a hero or an item is gone
- * (sold or merged since the analysis): then nothing is pressed. `strict` also empties the slots that
+ * (sold or merged since the analysis), or a hero is out on an expedition: then nothing is pressed. `strict` also empties the slots that
  * should be empty, which only going back needs.
  */
 export function valorActions(saveText: string, setup: ValorSetup, strict = false): ValorAction[] | null {
@@ -124,7 +126,7 @@ export function valorActions(saveText: string, setup: ValorSetup, strict = false
   const wanted = Object.entries(setup.heroes);
   const petsWanted = new Set(wanted.map(([, hero]) => hero.pt));
   if (!strict && wanted.some(([, hero]) => hero.pt && !(hero.pt in pets))) return null;
-  if (setup.party.some((id) => id && !heroes.has(id))) return null;
+  if (setup.party.some((id) => id && (!heroes.has(id) || heroes.get(id)!.away))) return null;
   if (wanted.some(([id, hero]) => (!heroes.has(Number(id)) && !strict) || Object.values(hero.eq ?? {}).some((item) => !items.has(item)))) return null;
   setup.party.forEach((id, slot) => {
     if (id && party[slot] !== id) actions.push({ act: 'partySwap', id, slot });
@@ -140,6 +142,45 @@ export function valorActions(saveText: string, setup: ValorSetup, strict = false
     if (strict && !hero.pt && now.pt && !petsWanted.has(now.pt)) actions.push({ act: 'ptUneq', id: now.pt });
   }
   return actions;
+}
+
+/**
+ * With part of the pieces still to arrive, a piece taken from another hero of the team would leave that
+ * place empty: when nothing else came for it, the two heroes trade pieces instead. A piece in `due`, still
+ * to leave this account, stays on until it does or until the one of the plan arrives.
+ */
+export function keepDressed(saveText: string, setup: ValorSetup, due: ReadonlySet<number> = new Set()): ValorSetup {
+  const heroes = heroesOf(parse(saveText));
+  const team = setup.party.filter((id) => id && heroes.has(id));
+  const wanted = new Map(team.map((id) => [id, { ...setup.heroes[id]?.eq } as Record<string, number>]));
+  const taker = (item: number): number | undefined => team.find((id) => Object.values(wanted.get(id)!).includes(item));
+  for (const id of team) for (const [slot, piece] of Object.entries(heroes.get(id)!.eq)) if (due.has(piece) && !wanted.get(id)![slot]) wanted.get(id)![slot] = piece;
+  for (const id of team) {
+    for (const [slot, piece] of Object.entries(heroes.get(id)!.eq)) {
+      if (!piece || wanted.get(id)![slot]) continue;
+      let left = piece;
+      const passed = new Set<number>();
+      for (let by = taker(piece); by !== undefined && !passed.has(by); by = taker(left)) {
+        passed.add(by);
+        const theirs = heroes.get(by)!.eq[slot];
+        if (!theirs) {
+          delete wanted.get(by)![slot];
+          break;
+        }
+        left = theirs;
+      }
+      if (left !== piece) wanted.get(id)![slot] = left;
+    }
+  }
+  // Who the plan does not know keeps its pet.
+  const pets = new Set(team.filter((id) => !setup.heroes[id]).map((id) => heroes.get(id)!.pt));
+  return {
+    party: setup.party,
+    heroes: Object.fromEntries(team.map((id) => {
+      const { pt, ...rest } = setup.heroes[id] ?? {};
+      return [id, { ...rest, eq: wanted.get(id)!, ...(pt && !pets.has(pt) ? { pt } : {}) }];
+    })),
+  };
 }
 
 /** What of the analysis to put on. 'refine' swaps nothing: the Forge has its own buttons. */
@@ -200,6 +241,61 @@ export function valorStageActions(stage: number | null): ValorAction[] {
 export function isOnValorStage(saveText: string, stage: number | null): boolean {
   const prog = dict(parse(saveText).prog);
   return prog.auto === (stage === null) && (stage === null || prog.cur === stage);
+}
+
+/** A click that spends or consumes, with everything it may take. */
+export type ValorSpend =
+  | { kind: 'fuse'; what: 'item' | 'hero' | 'pet'; rarity: number; /** Four, or with `all` everything that may go. */ ids: ReadonlyArray<number | string>; all: boolean }
+  | { kind: 'refine'; id: number; /** The one it is at now. */ level: number }
+  | { kind: 'transfer'; from: number; to: number; item: string };
+/** 'done' was pressed. In every other answer nothing was: 'busy' the Forge still works on another one, 'other' it does not show what was confirmed. */
+export type ValorSpent = 'done' | 'busy' | 'other' | 'person' | 'late';
+
+/**
+ * Runs inside the page: chooses, looks at what the Forge shows and only then presses the button that spends,
+ * all in one script. The Forge has a single choice for everybody, that the person's click and a reload also
+ * change; between two scripts there is time for that. Needs the other two functions beside it.
+ */
+export function spendInPage(
+  doc: Document,
+  order: ValorSpend,
+  until: number,
+  press: (doc: Document, action: Record<string, string | number | undefined>) => void,
+  look: (doc: Document) => { needs: string | null },
+): ValorSpent {
+  // The page was frozen and the hub already said it failed.
+  if (Date.now() > until) return 'late';
+  if (look(doc).needs) return 'person';
+  const shown = (selector: string): string[] => Array.from(doc.querySelectorAll<HTMLElement>(`#panel ${selector}`)).map(({ dataset }) => dataset.id ?? dataset.v ?? '');
+  const only = (selector: string, value: number | string): boolean => shown(selector).join() === String(value);
+  const button = (act: string): HTMLButtonElement | null => doc.querySelector<HTMLButtonElement>(`#panel [data-act="${act}"]:not([data-same])`);
+  let last: Record<string, string | number>;
+  if (order.kind === 'transfer') {
+    last = { act: 'xferDo', id: order.to, src: order.from, k: order.item, sure: 1 };
+  } else if (order.kind === 'refine') {
+    press(doc, { act: 'fgGo', id: order.id });
+    last = { act: 'fgRefine' };
+    const go = button('fgRefine');
+    if (!go || !only('[data-act="fgSel"].on', order.id)) return 'other';
+    if (go.disabled) return 'busy';
+    if (/\+(\d+)\s*$/.exec(go.textContent ?? '')?.[1] !== String(order.level + 1)) return 'other';
+  } else {
+    const [pick, one, all] = order.what === 'pet' ? ['fgPetPick', 'fgPetFuse', 'fgPetFuseAll'] : ['fgPick', 'fgFuse', 'fgFuseAll'];
+    const steps = [{ act: 'tab', tab: 'forja' }, { act: 'fgTab', v: 'combinar' }, { act: 'fgKind', v: order.what }, { act: 'fgR', v: order.rarity }];
+    for (const step of steps) press(doc, step);
+    if (!order.all) for (const id of order.ids) press(doc, { act: pick, id });
+    last = { act: order.all ? all : one };
+    const may = new Set(order.ids.map(String));
+    const going = shown(order.all ? '.fg-grid.wide [data-id]' : '.fg-pick [data-id]');
+    if (!only('[data-act="fgKind"].on', order.what) || !only('[data-act="fgR"].on', order.rarity)) return 'other';
+    if (going.length < 4 || (!order.all && going.length > 4) || new Set(going).size !== going.length || !going.every((id) => may.has(id))) return 'other';
+    const go = button(last.act as string);
+    if (!go) return 'other';
+    if (go.disabled) return 'busy';
+  }
+  press(doc, last);
+  press(doc, { act: 'closeModal' });
+  return 'done';
 }
 
 /** Runs inside the page: presses one button (or switch) of the game, the same way its own screens do. */

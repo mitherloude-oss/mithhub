@@ -101,6 +101,59 @@ describe('a slow page never loses what the player had chosen', () => {
     answers[0]({ was: false, changed: true });
     await settle();
     assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { p: false });
+    // The answer came late, and the page still has to be loaded again: once.
+    assert.equal(await step(true), 'p');
+    assert.equal(await step(true), null);
+  });
+
+  it('PokeIdle ULTRA: a late answer never loads the page for what is not wanted anymore', async () => {
+    mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    const ultra = new PokeIdleUltra(path.join(dir, 'ultra-late.json'));
+    const { answers, contents } = slowPage('https://pokeidle.io/');
+    const step = (want: boolean) => ultra.step([{ profileId: 'p', contents, want, free: true }]);
+    const pass = async (want: boolean, ms: number): Promise<string | null> => {
+      const asked = step(want);
+      await settle();
+      mock.timers.tick(ms);
+      await settle();
+      return asked;
+    };
+    for (let i = 0; i < 20 && answers.length === 0; i += 1) await pass(true, 60_000);
+    // Back to the games before the page answered.
+    assert.equal(await pass(false, 5_000), null);
+    answers[0]({ was: false, changed: true });
+    await settle();
+    const back = step(false);
+    await settle();
+    assert.equal(answers.length, 2, 'asks for the normal look first');
+    answers[1]({ was: true, changed: true });
+    assert.equal(await back, 'p');
+    assert.equal(await step(false), null);
+  });
+
+  it('PokeIdle ULTRA: touches nothing while the page waits for the person', async () => {
+    mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    const file = path.join(dir, 'ultra-human.json');
+    const ultra = new PokeIdleUltra(file);
+    const stored = new Map<string, string>();
+    let waiting = true;
+    const localStorage = { getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => void stored.set(key, value) };
+    const document = { querySelector: () => (waiting ? {} : null) };
+    const { contents } = slowPage('https://pokeidle.io/');
+    Object.assign(contents, { executeJavaScriptInIsolatedWorld: async (_world: number, [{ code }]: Array<{ code: string }>) => new Function('localStorage', 'document', `return ${code}`)(localStorage, document) });
+    const step = async (): Promise<string | null> => {
+      const asked = ultra.step([{ profileId: 'p', contents, want: true, free: true }]);
+      await settle();
+      return asked;
+    };
+    await step();
+    mock.timers.tick(5 * 60_000);
+    assert.equal(await step(), null);
+    assert.equal(stored.size, 0);
+    assert.equal(fs.existsSync(file), false);
+    waiting = false;
+    assert.equal(await step(), 'p');
+    assert.equal(stored.size, 1);
   });
 
   it('ValorIdle light fight: waits for the answer instead of asking again', async () => {

@@ -10,9 +10,8 @@ import { bonusName, LiveActivityPanel, num, platformName, redemptionPlace, redem
 import { L } from './messages.js';
 import { howItWorks } from './panel-parts.js';
 
-/** Same values as LIVE_CHECK_CHOICES and LIVE_STREAM_LIMIT_CHOICES in shared (the renderer imports only types from there). */
+/** Same values as LIVE_CHECK_CHOICES in shared (the renderer imports only types from there). */
 const CHECK_CHOICES = [0, 10, 15] as const;
-const LIMIT_CHOICES: readonly number[] = [1, 2, 3, 4, 6, 8, 10, 12];
 const PLATFORMS: readonly LivePlatform[] = ['twitch', 'kick'];
 const ISOLATED = '__isolated__';
 /** Twitch credits points in this many streams of an account at the same time. */
@@ -440,7 +439,7 @@ class LivesPage {
     this.limitNote = h('span', 'lv-note', L`A Twitch só conta pontos em ${TWITCH_AT_ONCE} lives por vez.`);
     this.limit.className = 'input lv-limit';
     this.limit.setAttribute('aria-label', L`Lives ao mesmo tempo`);
-    this.limit.append(...LIMIT_CHOICES.map((n) => new Option(String(n), String(n))));
+    this.limit.append(...PER_ACCOUNT.slice(1).map((n) => new Option(String(n), String(n))));
     this.limit.addEventListener('change', () => run(api.livesSetMaxOpenStreams(Number(this.limit.value))));
     this.session.className = 'input';
     this.session.setAttribute('aria-label', L`Conta usada nas lives`);
@@ -697,13 +696,13 @@ class LivesPage {
     this.checkNow.disabled = check.running || lives.openChannelIds.length === 0;
     this.claim.checked = lives.autoClaimChests;
     this.onStart.checked = lives.openOnStart;
-    const limit = String(LIMIT_CHOICES.find((n) => n >= lives.maxOpenStreams) ?? 12);
+    const limit = String(lives.maxOpenStreams);
     if (this.limit.value !== limit) this.limit.value = limit;
     setText(
       this.autoState,
       [checkMinutes > 0 ? L`confere a cada ${checkMinutes} min` : L`não troca sozinho`, lives.autoClaimChests ? L`pega os baús` : L`não pega os baús`, lives.openOnStart ? L`abre com o app` : ''].filter(Boolean).join(' · '),
     );
-    this.limitNote.hidden = lives.openChannelIds.filter((id) => id.startsWith('twitch:')).length <= TWITCH_AT_ONCE;
+    this.limitNote.hidden = !lives.accounts.some(({ id }) => lives.openChannelIds.filter((live) => live.startsWith('twitch:') && lives.panels[live]?.accountId === id).length > TWITCH_AT_ONCE);
 
     const names = check.waiting.map((id) => lives.panels[id]?.name ?? id).join(', ');
     const waiting = check.offline

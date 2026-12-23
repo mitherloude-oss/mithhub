@@ -33,8 +33,6 @@ const TWITCH_AT_ONCE = 2;
 export const DEFAULT_MAX_OPEN_LIVE_STREAMS = 2;
 /** Older versions saved their default even when the player never picked a number. */
 export const OLD_DEFAULT_MAX_OPEN_LIVE_STREAMS: readonly number[] = [4, 6];
-/** Choices offered in the Streams tab and in the Usage window. */
-export const LIVE_STREAM_LIMIT_CHOICES: readonly number[] = [1, 2, 3, 4, 6, 8, 10, 12];
 
 export interface PinnedLiveChannel {
   platform: LivePlatform;

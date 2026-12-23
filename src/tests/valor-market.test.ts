@@ -73,8 +73,8 @@ describe('valoridle market', () => {
   });
 
   it('marks the seller without keeping the name', () => {
-    assert.equal(sellerMark(' João ') === sellerMark('João'), true);
-    assert.notEqual(sellerMark('João'), sellerMark('Joao'));
+    assert.equal(sellerMark(' Zezão ') === sellerMark('Zezão'), true);
+    assert.notEqual(sellerMark('Zezão'), sellerMark('Zezao'));
   });
 
   it('opens the Market, reads both kinds with a limit and a pause, and puts everything back', async () => {

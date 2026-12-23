@@ -7,7 +7,28 @@ import {
 import {
   attachGoogle400Recovery,
   isGoogleEmbeddedRejectionUrl,
+  noteTouch,
+  touchedLately,
 } from './sessions';
+
+/** Says in the title which site a window is on: these windows have no address bar. */
+export function showSite(win: BrowserWindow, fixed?: string): void {
+  const paint = (page: string): void => {
+    let host = '';
+    try {
+      host = new URL(win.webContents.getURL()).hostname;
+    } catch {
+      // A blank window keeps its own title.
+    }
+    if (host) win.setTitle(fixed ? `${fixed} · ${host}` : `${host} · ${page}`);
+    else if (!fixed) win.setTitle(page);
+  };
+  win.on('page-title-updated', (event, page) => {
+    event.preventDefault();
+    paint(page);
+  });
+  win.webContents.on('did-navigate', () => paint(win.webContents.getTitle()));
+}
 
 export function restrictWebNavigation(contents: WebContents): void {
   const restrictMainFrame = (event: Electron.Event & { isMainFrame: boolean; url: string }): void => {
@@ -96,6 +117,8 @@ export class PopupManager {
       this.windows.set(panelKey, popup);
       restrictWebNavigation(popup.webContents);
       attachGoogle400Recovery(popup.webContents);
+      showSite(popup);
+      if (touchedLately(contents)) noteTouch(popup.webContents);
       const watchPopupGoogleBlock = (targetWindow: BrowserWindow): void => {
         if (!onGoogleBlocked) return;
         let triggered = false;
@@ -135,6 +158,7 @@ export class PopupManager {
         childPopups.add(childPopup);
         restrictWebNavigation(childPopup.webContents);
         attachGoogle400Recovery(childPopup.webContents);
+        showSite(childPopup);
         watchPopupGoogleBlock(childPopup);
         childPopup.webContents.setWindowOpenHandler(({ url }) => {
           if (isValidHttpUrl(url)) void childPopup.loadURL(url).catch(() => {});

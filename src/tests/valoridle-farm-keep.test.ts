@@ -84,10 +84,10 @@ describe('farm in the background', () => {
     return { farm, calls, changes: () => changes, off: () => void (on = []) };
   };
 
-  it('wakes the page before looking at it or pressing, and tells the screen only what changed', async () => {
+  it('looks at the page as it is, wakes it before pressing, and tells the screen only what changed', async () => {
     const world = start();
     await world.farm.step('a');
-    assert.deepEqual(world.calls, ['wake', 'inspect', 'wake', 'inspect', 'press:auto', 'press:goFront']);
+    assert.deepEqual(world.calls, ['inspect', 'wake', 'inspect', 'press:auto', 'press:goFront']);
     const told = world.changes();
     // Pressed already: the game is asked to confirm, and the screen keeps the same line.
     await world.farm.step('a');

@@ -81,6 +81,26 @@ describe('pokeidle best hunt', () => {
     assert.equal(treecko?.measured, false);
   });
 
+  it('does not keep the pace of a strong Pokémon for the weak one that took its place', () => {
+    const killsPerHour = (over: Record<string, unknown> = {}): number => {
+      const tracker = account(over);
+      updateBestHunts(tracker, species, { scizor: { killsPerHour: 998, load: 0.05, kills: 40, at: T0 } }, T0);
+      return tracker.bestHunts?.hunts.find((hunt) => hunt.slug === 'scizor')?.killsPerHour ?? 0;
+    };
+    const load = (() => {
+      const tracker = account();
+      const paces: Record<string, HuntPace> = {};
+      play(tracker, 45, 366, paces);
+      return paces.scizor.load;
+    })();
+    // The same fight as when it was measured: the measured pace, untouched.
+    const same = account();
+    updateBestHunts(same, species, { scizor: { killsPerHour: 998, load, kills: 40, at: T0 } }, T0);
+    assert.equal(same.bestHunts?.hunts.find((hunt) => hunt.slug === 'scizor')?.killsPerHour, 998);
+    // Measured with a fight much lighter than today's.
+    assert.ok(killsPerHour() < 700, String(killsPerHour()));
+  });
+
   it('does not credit kills from another hunt to the current one', () => {
     const tracker = account();
     const paces: Record<string, HuntPace> = {};

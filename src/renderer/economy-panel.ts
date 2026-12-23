@@ -1,11 +1,12 @@
 import type { IdleViewerApi } from '../shared/ipc.js';
 import type { SystemMetricsSnapshot } from '../shared/metrics.js';
 import type { ViewerStateSnapshot } from '../shared/types.js';
-import { economyStatus, livesOverLimit, UsageWatch, type UsageComparison } from './economy.js';
+import { economyStatus, livesOverLimits, UsageWatch, type UsageComparison } from './economy.js';
 import { h } from './eco-views.js';
 import { L } from './messages.js';
 
-const LIMITS = [1, 2, 3, 4, 6, 8, 10, 12];
+/** Same as MAX_LIVES_PER_ACCOUNT in shared. */
+const MOST_LIVES = 12;
 
 function lang(): string {
   return document.documentElement.lang || 'pt-BR';
@@ -50,6 +51,8 @@ export class EconomyPanel {
   private readonly watch = new UsageWatch();
   private state: ViewerStateSnapshot | null = null;
   private offerSignature = '';
+  /** The change being measured also turns PokeIdle's ULTRA on, which only starts after the measure ends. */
+  private ultraLater = false;
 
   constructor(
     private readonly api: IdleViewerApi,
@@ -62,7 +65,7 @@ export class EconomyPanel {
     const sw = h('label', 'set-row', h('span', 'set-text', h('strong', '', L`Eco`), this.switchNote), this.input);
 
     this.limit.className = 'input econ-limit';
-    for (const value of LIMITS) {
+    for (let value = 1; value <= MOST_LIVES; value += 1) {
       const option = document.createElement('option');
       option.value = String(value);
       option.textContent = String(value);
@@ -71,7 +74,7 @@ export class EconomyPanel {
     this.limit.addEventListener('change', () => {
       const value = Number(this.limit.value);
       if (!Number.isInteger(value) || value < 1) return;
-      this.watch.changed(Date.now());
+      this.measure(false);
       this.run(this.api.livesSetMaxOpenStreams(value));
     });
     const limitLabel = h('label', 'set-row', h('span', 'set-text', h('strong', '', L`Lives abertas ao carregar`)), this.limit);
@@ -96,12 +99,17 @@ export class EconomyPanel {
     this.root.setAttribute('aria-label', L`Modo econômico`);
   }
 
+  private measure(ultraLater: boolean): void {
+    this.ultraLater = ultraLater;
+    this.watch.changed(Date.now());
+  }
+
   private toggle(on: boolean): void {
     const state = this.state;
     if (!state) return;
     const status = economyStatus(state.config.games, state.config.summaryGameIds);
-    this.watch.changed(Date.now());
-    this.result.textContent = L`Medindo: 30 s para assentar e 60 s depois.`;
+    this.measure(on && status.gameIds.includes('pokeidle') && !(state.config.summaryGameIds ?? []).includes('pokeidle'));
+    this.result.textContent = L`Medindo. O resultado aparece em cerca de 1 min e meio.`;
     this.run(Promise.all(status.gameIds.map((id) => this.api.setGameSummary(id, on))));
   }
 
@@ -132,7 +140,7 @@ export class EconomyPanel {
         : L`O nível mais leve: só os números em todos os jogos, e tudo desenha e lê menos. O PokeIdle liga a ULTRA Economia dele, recarregando uma conta por vez, e o ValorIdle liga o "Reduzir movimento". Ao sair, volta como estava.`;
 
     const lives = state.lives;
-    if (document.activeElement !== this.limit) this.limit.value = String(LIMITS.includes(lives.maxOpenStreams) ? lives.maxOpenStreams : 2);
+    if (document.activeElement !== this.limit) this.limit.value = String(lives.maxOpenStreams);
     this.renderOffer(state);
     this.renderResult();
   }
@@ -145,13 +153,13 @@ export class EconomyPanel {
   private renderResult(): void {
     const watch = this.watch.state;
     if (watch.phase === 'idle') this.result.textContent = '';
-    else if (watch.phase === 'done') this.result.textContent = `${L`Antes e depois:`} ${usageResultText(watch.result)}`;
-    else this.result.textContent = L`Medindo: 30 s para assentar e 60 s depois.`;
+    else if (watch.phase === 'done') this.result.textContent = [L`Antes e depois:`, usageResultText(watch.result), this.ultraLater ? L`Ainda falta a ULTRA Economia do PokeIdle, que liga alguns minutos depois.` : ''].filter(Boolean).join(' ');
+    else this.result.textContent = L`Medindo. O resultado aparece em cerca de 1 min e meio.`;
   }
 
   private renderOffer(state: ViewerStateSnapshot): void {
     const lives = state.lives;
-    const extra = livesOverLimit(lives.openChannelIds, lives.discoveredChannels, lives.points, lives.maxOpenStreams);
+    const extra = livesOverLimits(lives);
     const signature = extra.join('|');
     if (signature === this.offerSignature) return;
     this.offerSignature = signature;
@@ -163,9 +171,9 @@ export class EconomyPanel {
     const close = document.createElement('button');
     close.type = 'button';
     close.className = 'btn btn-secondary btn-sm';
-    close.textContent = L`Fechar ${extra.length} lives: ${names}`;
+    close.textContent = extra.length === 1 ? L`Fechar 1 live: ${names}` : L`Fechar ${extra.length} lives: ${names}`;
     close.addEventListener('click', () => {
-      this.watch.changed(Date.now());
+      this.measure(false);
       this.run(extra.reduce<Promise<unknown>>((chain, id) => chain.then(() => this.api.livesCloseChannel(id)), Promise.resolve()));
     });
     this.weight.textContent = '';

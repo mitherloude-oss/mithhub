@@ -77,6 +77,27 @@ export function readDataFile(file: string): unknown {
   return parse(readText(`${file}.bak`));
 }
 
+/** Files still held after a whole wait: the next saves try only once, so a long hold does not stop the screen again. */
+const held = new Set<string>();
+
+/** The rename, giving another program (antivirus, backup) up to 0.2 s to let the file go. The whole hub waits: keep it short. */
+function renamePatiently(from: string, to: string): void {
+  for (let tries = 0; ; tries += 1) {
+    try {
+      fs.renameSync(from, to);
+      held.delete(to);
+      return;
+    } catch (error) {
+      if (!['EPERM', 'EBUSY', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '') || held.has(to)) throw error;
+      if (tries === 4) {
+        held.add(to);
+        throw error;
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    }
+  }
+}
+
 /**
  * Writes through a temporary file and, once a day, keeps the previous good version as `.bak`. The same
  * text again writes nothing, except when the daily copy is due.
@@ -106,7 +127,7 @@ export function writeDataFile(file: string, text: string): void {
       const current = readText(file);
       if (current !== null && parse(current) !== undefined) fs.writeFileSync(backup, current, 'utf8');
     }
-    fs.renameSync(temporary, file);
+    renamePatiently(temporary, file);
     const saved = fs.statSync(file, { throwIfNoEntry: false });
     if (saved) written.set(file, { hash, size: saved.size, mtimeMs: saved.mtimeMs });
   } catch (error) {

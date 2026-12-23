@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { describe, it } from 'node:test';
+import { describe, it, mock } from 'node:test';
 import { createDefaultConfig } from '../config/defaults';
 import { loadConfig, saveConfig } from '../config/store';
 import { readDataFile, writeDataFile } from '../config/safe-file';
@@ -15,6 +15,42 @@ function inFolder(run: (dir: string) => void): void {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
+
+describe('a file held by another program', () => {
+  /** The rename fails with `code` the first `times` times. */
+  const save = (dir: string, code: string, times: number, text: string): { tries: number; failed: boolean } => {
+    const real = fs.renameSync;
+    let tries = 0;
+    const held = mock.method(require('node:fs'), 'renameSync', (from: string, to: string) => {
+      tries += 1;
+      if (tries <= times) throw Object.assign(new Error(code), { code });
+      real(from, to);
+    });
+    let failed = false;
+    try {
+      writeDataFile(path.join(dir, 'a.json'), text);
+    } catch {
+      failed = true;
+    } finally {
+      held.mock.restore();
+    }
+    return { tries, failed };
+  };
+
+  it('waits a moment for it, and does not wait again while it stays held', () =>
+    inFolder((dir) => {
+      const read = (): unknown => readDataFile(path.join(dir, 'a.json'));
+      assert.deepEqual(save(dir, 'EPERM', 2, '{"n":1}'), { tries: 3, failed: false });
+      assert.deepEqual(read(), { n: 1 });
+      assert.deepEqual(save(dir, 'EBUSY', 99, '{"n":2}'), { tries: 5, failed: true });
+      assert.deepEqual(save(dir, 'EBUSY', 99, '{"n":3}'), { tries: 1, failed: true });
+      assert.deepEqual(read(), { n: 1 });
+      assert.deepEqual(fs.readdirSync(dir).filter((name) => name.endsWith('.tmp')), []);
+      assert.deepEqual(save(dir, 'EBUSY', 0, '{"n":4}'), { tries: 1, failed: false });
+      assert.deepEqual(save(dir, 'ENOSPC', 99, '{"n":5}'), { tries: 1, failed: true });
+      assert.deepEqual(read(), { n: 4 });
+    }));
+});
 
 describe('data files of the hub', () => {
   it('keeps one copy a day and uses it when the file is damaged', () =>

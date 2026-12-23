@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { analyzeWholeAccount, type ValorLabRun } from '../main/valor-full';
-import { saveWithSetup, setupOfSave, valorActions } from '../shared/valoridle-swaps';
+import { parseValorSetup, saveWithSetup, setupOfSave, valorActions } from '../shared/valoridle-swaps';
 
 const save = JSON.stringify({
   party: [1, 2],
@@ -59,9 +59,23 @@ describe('valoridle whole analysis', () => {
     assert.match(answer.passos[1], /Pet: sai .*, entra /);
     assert.deepEqual(answer.fora, ['last']);
     const applied = saveWithSetup(save, answer.estado)!;
-    assert.deepEqual(valorActions(applied, answer.estado), []);
+    assert.deepEqual(valorActions(applied, parseValorSetup(text)!), []);
     const again = JSON.parse((await analyzeWholeAccount(applied, lab().run, options)).text);
     assert.deepEqual([again.passos, again.convergiu], [[], true]);
+  });
+
+  it('says which place ended empty, so that no piece is counted in two heroes', async () => {
+    // One weapon for two heroes: the search gives it to 1, and 2 ends without any.
+    const poor = JSON.stringify({ party: [1, 2], heroes: [{ id: 1, a: 1, ab: [0, 1], eq: {} }, { id: 2, a: 2, ab: [0, 1], eq: { arma: 10 } }], items: [{ id: 10, s: 'arma', eq: 2 }], pets: {} });
+    const asked: Array<Array<{ heroes: Record<string, { eq: Record<string, number> }> }>> = [];
+    const run: ValorLabRun = async (_entry, args, files) => {
+      if (!args.includes('--times')) return JSON.stringify({ hoje: {}, depois: {}, passos: ['x'], estado: { party: [1, 2], heroes: { 1: { ab: [0, 1], eq: { arma: 10 } }, 2: { ab: [0, 1], eq: { arma: 0 } } } } });
+      asked.push(JSON.parse(files.times));
+      return JSON.stringify({ hoje: {}, depois: {}, passos: [], estado: JSON.parse(files.times)[0] });
+    };
+    await analyzeWholeAccount(poor, run, options);
+    assert.equal(asked.length, 1);
+    assert.deepEqual([asked[0][0].heroes[1].eq.arma, asked[0][0].heroes[2].eq.arma], [10, 0]);
   });
 
   it('keeps what it found when a later search fails, but not when the person stops it', async () => {

@@ -20,7 +20,7 @@ export class PanelStills {
         const at = state.panels[key]?.stillAt;
         if (at === undefined) continue;
         kept.add(key);
-        const entry = this.shown.get(key) ?? this.create(key, state.activeGameId, rect.profileId);
+        const entry = this.shown.get(key) ?? this.create(key, state.activeGameId, rect.profileId, state.config.profiles.find(({ id }) => id === rect.profileId)?.label ?? rect.profileId);
         const { style } = entry.root;
         style.left = `${rect.x}px`;
         style.top = `${rect.y + rect.headerHeight}px`;
@@ -40,7 +40,7 @@ export class PanelStills {
     }
   }
 
-  private create(key: string, gameId: string, profileId: string): { root: HTMLButtonElement; image: HTMLImageElement; at: number } {
+  private create(key: string, gameId: string, profileId: string, name: string): { root: HTMLButtonElement; image: HTMLImageElement; at: number } {
     const root = document.createElement('button');
     root.type = 'button';
     root.className = 'panel-still';
@@ -50,6 +50,8 @@ export class PanelStills {
     const note = document.createElement('span');
     note.className = 'panel-still-note';
     note.textContent = L`Imagem · clique para ver ao vivo`;
+    // Each picture says whose it is: side by side, all of them read the same.
+    root.setAttribute('aria-label', `${name} · ${note.textContent}`);
     root.append(image, note);
     root.addEventListener('click', () => this.run(this.api.showPanelLive(gameId, profileId)));
     this.layer.append(root);

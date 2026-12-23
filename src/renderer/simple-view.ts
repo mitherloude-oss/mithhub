@@ -39,6 +39,22 @@ export function patch(el: HTMLElement, data: unknown, build: () => Child[]): voi
   el.replaceChildren(...build().filter((c): c is Node | string => Boolean(c) || c === ''));
 }
 
+/** Draws, and gives back what the person had opened or closed in there, found by its title. */
+export function keepFolds(el: HTMLElement, draw: () => void): void {
+  const folds = (): Array<[string, HTMLDetailsElement]> => {
+    const seen = new Map<string, number>();
+    return [...el.querySelectorAll('details')].map((box) => {
+      const title = (box.querySelector('summary')?.textContent ?? '').replace(/\d+/g, '');
+      const at = seen.get(title) ?? 0;
+      seen.set(title, at + 1);
+      return [`${title}#${at}`, box];
+    });
+  };
+  const was = new Map(folds().map(([title, box]) => [title, box.open]));
+  draw();
+  for (const [title, box] of folds()) box.open = was.get(title) ?? box.open;
+}
+
 function setText(el: HTMLElement, text: string): void {
   if (el.textContent !== text) el.textContent = text;
 }
@@ -158,14 +174,15 @@ function pokeKind(state: ViewerStateSnapshot, game: GameConfig, profileId: Profi
   const panel = state.panels[`${game.id}:${profileId}`];
   if (panel?.isCrashed) return { kind: 'broken', error: L`A conta travou.`, crashed: true };
   if (panel?.errorText) return { kind: 'broken', error: L`A conta não carregou.`, crashed: false };
-  if (data && (data.nick || data.session)) {
+  const signedOut = data?.signedOut === true && panel !== undefined && !panel.isLoading;
+  if (data && !signedOut && (data.nick || data.session)) {
     if (data.humanCheck) return { kind: 'human', error: '', crashed: false };
     if (data.status === 'hunting') return { kind: 'hunting', error: '', crashed: false };
     if (data.status === 'stopped') return { kind: 'stopped', error: '', crashed: false };
     if (data.status === 'city') return { kind: 'city', error: '', crashed: false };
     return { kind: 'loading', error: '', crashed: false };
   }
-  if (data?.signedOut && panel && !panel.isLoading) return { kind: 'signin', error: '', crashed: false };
+  if (signedOut) return { kind: 'signin', error: '', crashed: false };
   return { kind: 'loading', error: '', crashed: false };
 }
 
@@ -1108,9 +1125,6 @@ export class SimpleView {
               ...s.drops.map((d) => fact(t.poke.dropNames[d.id], num(d.count))),
             )
           : h('p', 'sv-dim', L`Comece uma caça para ver a sessão.`),
-        data?.nick && data.ultra === false
-          ? h('p', 'sv-note', L`Para economizar ainda mais, ligue no jogo: Configurações › Desempenho › ULTRA Economia.`)
-          : null,
       ];
     });
   }
@@ -1128,7 +1142,7 @@ export class SimpleView {
               'div',
               'sv-facts',
               fact(L`Fronteira`, String(save.frontier)),
-              fact(L`Fase ${save.stage}`, ''),
+              fact(L`Fase`, String(save.stage)),
               fact(L`Nível do time`, String(save.partyLevel)),
               fact(L`Itens`, `${save.items}/${save.itemCap}`),
               fact(L`Heróis`, `${save.heroes}/${save.heroCap}`),
@@ -1151,7 +1165,7 @@ export class SimpleView {
           : analysis?.error
             ? h('p', 'sv-note sv-text--warn', analysis.error)
             : !result
-              ? h('p', 'sv-dim', L`${pending} item(ns) e herói(s) novos esperando análise.`)
+              ? h('p', 'sv-dim', L`Itens e heróis novos para analisar: ${pending}.`)
               : null,
         result
           ? h(

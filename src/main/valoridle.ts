@@ -5,7 +5,7 @@ import { readDataFile, writeDataFile } from '../config/safe-file';
 import { gameSaveRule, readSaveFromStorage } from '../shared/game-saves';
 import { L } from '../shared/messages';
 import { VALOR_GAME_ID } from '../shared/summary';
-import { bestOffers, defaultValorMarket, matchesValorMarket, pickOffers, pressValorMarket, readValorMarketPage, sellerMark, showValorListing, type ValorMarketFilters, type ValorMarketPage } from '../shared/valor-market';
+import { bestOffers, defaultValorMarket, matchesValorMarket, pickOffers, pressValorMarket, readValorMarketPage, saveWithDiamonds, sellerMark, showValorListing, type ValorMarketFilters, type ValorMarketPage } from '../shared/valor-market';
 import { readValorPage, type ValorPageState } from '../shared/valoridle-jobs';
 import { createExclusive, type RunExclusive } from './valor-actions';
 import { goToListing, readMarketOf, type ValorMarketDeps } from './valor-market';
@@ -29,13 +29,13 @@ import { altChanged, altGives, altReserved, parseKeptAlts, type ValorAltReport, 
 import { orgGone, parseKeptOrg, type ValorOrgReports, type ValorOrgSource } from '../shared/valor-org';
 import { analyzeAlt, joinMemories } from './valor-alt';
 import { analyzeOrg } from './valor-org';
-import { readValorTrade, type ValorTradePage, type ValorTradeRun } from '../shared/valor-trade';
+import { placeInPage, readValorTrade, type ValorTradePage, type ValorTradePlaced, type ValorTradePut, type ValorTradeRun } from '../shared/valor-trade';
 import type { TradeButton } from './valor-trade';
 import { usualPrice, valorWorth } from '../shared/valor-worth';
 import { readValorMarket, useValorData, valorContext, valorDataBuild, valorSlotName, type ValorCopyReport, type ValorMarketRow } from '../shared/valoridle-export';
 import { parseValorSave, valorKeepIds } from '../shared/valoridle-actions';
 import { samePower } from '../shared/valoridle-farm';
-import { filterValorSetup, parseValorSetup, pressValorAction, setupOfSave, valorActions, type ValorAction, type ValorPart, type ValorSetup } from '../shared/valoridle-swaps';
+import { filterValorSetup, parseValorSetup, pressValorAction, setupOfSave, spendInPage, valorActions, type ValorAction, type ValorPart, type ValorSetup, type ValorSpend, type ValorSpent } from '../shared/valoridle-swaps';
 
 const POLL_INTERVAL_MS = 60_000;
 /** Night mode: the summary is only for the morning, and the 15-minute alert comes a few minutes later. */
@@ -51,6 +51,7 @@ const FARM_WORKERS = 2;
 const NIGHT_FARM_WORKERS = 1;
 /** The game saves every 30 s: this long without a new save, a page that answers may be asleep. */
 const STALL_MS = 3 * 60_000;
+const STALL_LOOKS = 3;
 /** Safe to reload: what was played since this save is at most this. */
 const RELOAD_SAVED_MS = 20_000;
 const PERSON_MS = 2 * 60_000;
@@ -60,6 +61,8 @@ const ISOLATED_WORLD_ID = 1003;
 const MIN_SAVE_CHARS = 200;
 const PRESS_GAP_MS = 450;
 const PRESS_LIMIT_MS = 15_000;
+/** The page gives up before the hub does: what it still did is answered in time. */
+const PRESS_MARGIN_MS = 2_000;
 /** The accounts analyzed one after the other use the same reading of the Market. */
 const MARKET_FRESH_MS = 5 * 60_000;
 /** Measured: 400 listings took 7 minutes to fight for one account. */
@@ -102,6 +105,10 @@ export interface ValorIdleOptions {
   accounts?: () => ReadonlyArray<{ id: string; label: string; off: boolean }>;
   /** The page answers, but the game has not saved for minutes. */
   stalled?: (profileId: string) => void;
+  /** It was told as stalled, and saved again. */
+  saving?: (profileId: string) => void;
+  /** The hub starts (true) and ends (false) something in the page: live on the screen, never asleep nor behind its picture. */
+  hold?: (profileId: string, on: boolean) => void;
 }
 
 /** A file in the hub's data folder; null outside the app (tests). */
@@ -191,7 +198,7 @@ export class ValorIdleManager {
   /** SITE_BUILD of each page, read once per load. */
   private readonly builds = new WeakMap<WebContents, string>();
   /** Last save time of each account and when the hub saw it change. */
-  private readonly saving = new Map<string, { savedAt: number; seen: number }>();
+  private readonly saving = new Map<string, { savedAt: number; seen: number; looks: number; told: boolean }>();
   private readonly stagesFile: string | null;
   /** The fights of each account's last analysis: the next one does not fight them again. Null in tests. */
   private readonly memoryDir: string | null;
@@ -223,6 +230,18 @@ export class ValorIdleManager {
   /** By account: the team its last analysis chose, and the setup to go back to after applying it. */
   private readonly wanted = new Map<string, ValorSetup>();
   private readonly before = new Map<string, ValorSetup>();
+  /** `runExclusive` for what looks at the screen or presses: the page stays awake and live from start to end. */
+  readonly onPage: RunExclusive = (profileId, work) =>
+    this.runExclusive(profileId, async () => {
+      await this.options.wake?.(profileId).catch(() => undefined);
+      this.options.hold?.(profileId, true);
+      try {
+        return await work();
+      } finally {
+        this.options.hold?.(profileId, false);
+      }
+    });
+
   /** One action at a time in each account; accounts never wait for each other. */
   readonly runExclusive: RunExclusive = async (profileId, work) => {
     this.inUse.set(profileId, (this.inUse.get(profileId) ?? 0) + 1);
@@ -399,7 +418,7 @@ export class ValorIdleManager {
   }
 
   /**
-   * For the memory guard: may this page be reloaded now without losing anything? Wakes it to look. Only
+   * For the memory guard: may this page be reloaded now without losing anything? Only
    * right after the game saved, with no fight of its own, nobody asked for, nobody playing and nothing
    * of the hub going on in it. `hubInputAt` is the hub's own record of the last touch: the page's one
    * starts only at its first look after a load.
@@ -409,7 +428,7 @@ export class ValorIdleManager {
     const busy = (): string =>
       this.inUse.get(profileId) || this.moves.has(profileId) || this.reading?.profileId === profileId ? 'busy' : this.stateOf(profileId).status !== 'idle' || this.isApplying(profileId) || this.farmRunning === profileId ? 'analysis' : '';
     if (busy()) return no(busy());
-    const page = await this.inspect(profileId);
+    const page = await this.glance(profileId);
     if (!page) return no('closed');
     if (page.needs) return no(page.needs);
     if (page.fight) return no('fight');
@@ -426,7 +445,7 @@ export class ValorIdleManager {
     return this.farmJobs.has(profileId) && this.farmRunning !== profileId;
   }
 
-  /** João's stop button: the line empties and the running analysis ends without an error. */
+  /** The stop button: the line empties and the running analysis ends without an error. */
   stopAnalyses(): void {
     this.stops += 1;
     // Still reading the Market, before the line: it does not get into it.
@@ -585,7 +604,7 @@ export class ValorIdleManager {
     };
     show(0);
     try {
-      const rows = await this.runExclusive(reader, () => readMarketOf(this.marketDeps, reader, filters, show));
+      const rows = await this.onPage(reader, () => readMarketOf(this.marketDeps, reader, filters, show));
       const reading = { profileId: reader, key, at: Date.now(), rows: rows.filter((row) => matchesValorMarket(row, filters, valorSlotName(filters.slot))) };
       this.lastMarket = reading;
       return reading;
@@ -599,7 +618,7 @@ export class ValorIdleManager {
   async showListing(profileId: string, listing: string): Promise<'found' | 'gone' | 'unseen'> {
     const buy = this.stateOf(profileId).result?.buys.find(({ id }) => id === listing);
     if (!buy) throw new Error(L`Analise esta conta primeiro.`);
-    const seen = await this.runExclusive(profileId, () => goToListing(this.marketDeps, profileId, buy));
+    const seen = await this.onPage(profileId, () => goToListing(this.marketDeps, profileId, buy));
     // What was read is already old: the next analysis looks again.
     if (seen === 'gone') this.lastMarket = null;
     return seen;
@@ -720,7 +739,7 @@ export class ValorIdleManager {
         text = await fight('triagem.js', [...options[kind], ...low, '--memoria', 'memoria'], { save, memoria: memory });
         this.keepFightMemory(profileId, game.build, joinMemories(memory, (JSON.parse(text) as { memoria?: unknown }).memoria));
       } else {
-        text = await fight('triagem.js', [...options[kind], ...low], { save, market: JSON.stringify(offers) });
+        text = await fight('triagem.js', [...options[kind], ...low], { save: saveWithDiamonds(save, page.dia), market: JSON.stringify(offers) });
       }
     } catch (error) {
       console.error('[valoridle] analysis stopped:', messageOf(error));
@@ -898,7 +917,7 @@ export class ValorIdleManager {
             return {
               save: (${readSaveFromStorage.toString()})(localStorage, ${JSON.stringify(rule.keyPattern)}),
               build: ${scan} ? build() : null,
-              collect: screen ? Number(document.querySelector('button.nv[data-tab="mercado"] .tb:not(.sn)')?.textContent) || 0 : null,
+              collect: screen && document.querySelector('button.nv[data-tab="mercado"]') ? Number(document.querySelector('button.nv[data-tab="mercado"] .tb:not(.sn)')?.textContent) || 0 : null,
               dia: screen ? (document.querySelector('.topbar .cur.dia') ?? document.querySelector('.mk-wal .mk-cur.dia'))?.textContent ?? '' : null,
               market: ${wants.market ? `(${readValorMarket.toString()})(document)` : '[]'},
             };
@@ -945,7 +964,7 @@ export class ValorIdleManager {
       ready.map(async (id) => {
         const { total, canUndo } = this.stateOf(id).swaps;
         try {
-          await this.runExclusive(id, () => this.applyTo(id, setups.get(id)!, undo, part));
+          await this.onPage(id, () => this.applyTo(id, setups.get(id)!, undo, part));
         } catch (error) {
           const { swaps } = this.stateOf(id);
           // Stopped before the first click: nothing changed, so what could be undone still can.
@@ -1007,7 +1026,7 @@ export class ValorIdleManager {
     this.moves.set(profileId, choice);
     this.change(profileId, { moving: 'now' });
     try {
-      await this.runExclusive(profileId, async () => {
+      await this.onPage(profileId, async () => {
         if (this.moves.get(profileId) !== choice) return;
         const save = await goToValorStage(this.deps, profileId, stage, () => this.stateOf(profileId).moving !== 'late' && this.change(profileId, { moving: 'late' }));
         const now = summarizeValorSave(save);
@@ -1027,18 +1046,18 @@ export class ValorIdleManager {
   }
 
   /** The page of an account, awake; null while it is closed or loading. */
-  private async openPage(profileId: string): Promise<WebContents | null> {
+  private async openPage(profileId: string, awake = true): Promise<WebContents | null> {
     const open = (contents: WebContents | undefined): contents is WebContents =>
       !!contents && !contents.isDestroyed() && !contents.isCrashed() && !contents.isLoadingMainFrame() && !!gameSaveRule(VALOR_GAME_ID, contents.getURL());
     if (!open(this.panels.get(profileId))) return null;
-    await this.options.wake?.(profileId).catch(() => undefined);
+    if (awake) await this.options.wake?.(profileId).catch(() => undefined);
     const contents = this.panels.get(profileId);
     return open(contents) ? contents : null;
   }
 
   /** Reads or changes the screen of the game: a sleeping page is woken first, or the drawing would be old. */
-  private async inPage<T>(profileId: string, code: string): Promise<T | null> {
-    const contents = await this.openPage(profileId);
+  private async inPage<T>(profileId: string, code: string, awake = true): Promise<T | null> {
+    const contents = await this.openPage(profileId, awake);
     if (!contents) return null;
     const run = contents.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD_ID, [{ code }]) as Promise<T>;
     return Promise.race([run.catch(() => null), new Promise<null>((resolve) => setTimeout(resolve, READ_TIMEOUT_MS, null))]);
@@ -1056,9 +1075,48 @@ export class ValorIdleManager {
     await new Promise((resolve) => setTimeout(resolve, PRESS_GAP_MS));
   }
 
+  /**
+   * One script that looks and presses: nothing of the person nor of the game fits in between. Never in a page
+   * that is loading, or the click would wait and land in the next one; and a page that wakes up later than
+   * the hub waited does nothing.
+   */
+  private async inOneGo<T extends string>(profileId: string, code: (until: number) => string, go: () => void): Promise<T> {
+    const contents = await this.openPage(profileId);
+    if (!contents) throw new Error(L`O jogo fechou no meio das trocas.`);
+    go();
+    const silent = (): Error => new Error(L`O jogo parou de responder: recarregue a conta e tente de novo.`);
+    let limit: NodeJS.Timeout | undefined;
+    const answer: unknown = await Promise.race([
+      contents.executeJavaScriptInIsolatedWorld(ISOLATED_WORLD_ID, [{ code: code(Date.now() + PRESS_LIMIT_MS - PRESS_MARGIN_MS) }]),
+      new Promise((_resolve, reject) => (limit = setTimeout(() => reject(silent()), PRESS_LIMIT_MS))),
+    ]).finally(() => clearTimeout(limit));
+    if (typeof answer !== 'string') throw silent();
+    await new Promise((resolve) => setTimeout(resolve, PRESS_GAP_MS));
+    return answer as T;
+  }
+
+  /** A click that spends or consumes. */
+  spend(profileId: string, order: ValorSpend, go: () => void): Promise<ValorSpent> {
+    return this.inOneGo(profileId, (until) => `(${spendInPage.toString()})(document, ${JSON.stringify(order)}, ${until}, ${pressValorAction.toString()}, ${readValorPage.toString()})`, go);
+  }
+
+  /** One object into one trade. */
+  putInTrade(profileId: string, put: ValorTradePut, go: () => void): Promise<ValorTradePlaced> {
+    return this.inOneGo(profileId, (until) => `(${placeInPage.toString()})(document, ${JSON.stringify(put)}, ${until}, ${pressValorAction.toString()}, ${readValorTrade.toString()}, ${readValorPage.toString()})`, go);
+  }
+
   /** What is on the screen of the game: null while the account is closed or loading. */
   async inspect(profileId: string): Promise<ValorPageState | null> {
     return this.inPage<ValorPageState>(profileId, `(${readValorPage.toString()})(document)`);
+  }
+
+  /**
+   * A routine look: a sleeping page stays asleep, because waking it makes the game send its save and call
+   * its server. Only the fight tag may be old by then, so that one is confirmed awake.
+   */
+  async glance(profileId: string): Promise<ValorPageState | null> {
+    const page = await this.inPage<ValorPageState>(profileId, `(${readValorPage.toString()})(document)`, false);
+    return page?.fight && page.hidden ? this.inspect(profileId) : page;
   }
 
   /** Items the last analysis puts on or refines: combining leaves them alone. */
@@ -1112,7 +1170,7 @@ export class ValorIdleManager {
         const was = this.summaries.get(profileId);
         const summary = page.save ? summarizeValorSave(page.save) : null;
         // A sleeping page draws nothing new: the number read while awake stays.
-        const next = summary && { ...summary, toCollect: page.collect ?? was?.toCollect ?? 0 };
+        const next = summary && { ...summary, toCollect: page.collect ?? was?.toCollect };
         if (next) this.summaries.set(profileId, next);
         else this.summaries.delete(profileId);
         if (JSON.stringify(next ?? null) !== JSON.stringify(was ?? null)) changed = true;
@@ -1133,9 +1191,14 @@ export class ValorIdleManager {
       return;
     }
     if (!last || last.savedAt !== savedAt) {
-      this.saving.set(profileId, { savedAt, seen: now });
+      this.saving.set(profileId, { savedAt, seen: now, looks: 1, told: false });
+      if (last?.told) this.options.saving?.(profileId);
       return;
     }
-    if (now - last.seen >= STALL_MS) this.options.stalled?.(profileId);
+    last.looks += 1;
+    // The clock alone is not enough: after the PC slept for an hour, the first look finds an old save in a healthy game.
+    if (last.looks < STALL_LOOKS || now - last.seen < STALL_MS) return;
+    last.told = true;
+    this.options.stalled?.(profileId);
   }
 }

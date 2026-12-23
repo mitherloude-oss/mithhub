@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -398,12 +398,17 @@ export class AppUpdater {
   /** Opens the new file and closes this hub; when it does not open, this one stays the only hub and shows the file. */
   private async handOver(file: string, args: string[], env: NodeJS.ProcessEnv = process.env): Promise<void> {
     app.releaseSingleInstanceLock();
-    const child = spawn(file, args, { detached: true, stdio: 'ignore', env });
-    const started = await new Promise<boolean>((resolve) => {
-      child.once('spawn', () => resolve(true));
-      child.once('error', () => resolve(false));
+    const child = await new Promise<ChildProcess | null>((resolve) => {
+      try {
+        // Refused on the spot (an antivirus, for example), Windows makes it throw instead of telling by the event.
+        const opened = spawn(file, args, { detached: true, stdio: 'ignore', env });
+        opened.once('spawn', () => resolve(opened));
+        opened.once('error', () => resolve(null));
+      } catch {
+        resolve(null);
+      }
     });
-    if (!started) {
+    if (!child) {
       app.requestSingleInstanceLock();
       shell.showItemInFolder(file);
       return;

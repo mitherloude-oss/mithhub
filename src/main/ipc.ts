@@ -212,7 +212,7 @@ export function registerIpc(
     const limit = accountLimitFor(entry.id.trim());
     requireValid(
       limit === undefined || entry.profileIds.length <= Math.max(limit, currentCount),
-      L`As regras de ${entry.name} permitem no máximo ${limit} conta(s) por pessoa.`,
+      L`Limite de contas por pessoa em ${entry.name}: ${limit}.`,
     );
   };
 
@@ -374,7 +374,12 @@ export function registerIpc(
   state(IPC_CHANNELS.setValorMarket, (filters) => save({ ...config(), valorMarket: cleanValorMarket(filters) }));
   handle(IPC_CHANNELS.valorListing, (profileId, listing) => {
     requireValid(isText(listing), L`Valor inválido`);
-    return valorIdle.showListing(valorProfile(profileId), listing);
+    const pid = valorProfile(profileId);
+    return valorIdle.showListing(pid, listing).then((seen) => {
+      // The person is going to look at it: this is the account in use now, live and not behind a picture.
+      if (seen === 'found') panels.showLive(VALOR_GAME_ID, pid);
+      return seen;
+    });
   });
   state(IPC_CHANNELS.valorStage, (profileId, stage) => {
     requireValid(stage === null || (Number.isSafeInteger(stage) && (stage as number) >= 0), L`Fase inválida`);
@@ -614,7 +619,7 @@ export function registerIpc(
       requireValid(isExportedConfig(parsed), L`Este arquivo não é uma configuração exportada pelo MithHub.`);
       const current = config();
       // The way back, if the file was not the one the person wanted.
-      await fs.writeFile(path.join(app.getPath('userData'), 'config-antes-de-importar.json'), `${JSON.stringify(current, null, 2)}\n`, 'utf8');
+      await fs.writeFile(path.join(app.getPath('userData'), `config-antes-de-importar-${new Date().toISOString().replace(/\W/g, '-').slice(0, 19)}.json`), `${JSON.stringify(current, null, 2)}\n`, 'utf8');
       const normalized = validateAndNormalizeConfig(parsed);
       // Starting with the system is a choice of this PC.
       normalized.launchAtLogin = current.launchAtLogin;
@@ -627,6 +632,7 @@ export function registerIpc(
           ...(normalized.hunteraAlerts ?? current.hunteraAlerts),
           discordWebhookEnabled: current.hunteraAlerts.discordWebhookEnabled,
           discordWebhookUrl: current.hunteraAlerts.discordWebhookUrl,
+          discordDigestIntervalMin: current.hunteraAlerts.discordDigestIntervalMin,
         };
       }
       save(normalized);

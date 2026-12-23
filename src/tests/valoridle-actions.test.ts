@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { describe, it } from 'node:test';
 import { applyRefineAndFarm, createExclusive, ValorActions } from '../main/valor-actions';
 import { fusePlan, fusePool, heroTotalXp, levelWith, parseValorSave, refineCost, transferPlans, valorKeepIds, xpToNext } from '../shared/valoridle-actions';
 import { bossPower, farmStageOf } from '../shared/valoridle-farm';
 import { VALOR_RULES } from '../shared/valoridle-rules-data';
-import { filterValorSetup, valorActions, type ValorAction, type ValorSetup } from '../shared/valoridle-swaps';
+import { filterValorSetup, spendInPage, valorActions, type ValorAction, type ValorSetup, type ValorSpend } from '../shared/valoridle-swaps';
 
 type Item = { id: number; s: string; r: number; nm: string; eq: number; lk?: boolean; pn?: number; nw?: boolean; rf?: number; rfF?: number; st?: Record<string, number> };
 type Hero = { id: number; a: number; r: number; lv: number; xp: number; txp: number; ab: number[]; eq: Record<string, number>; pt?: string; lk?: boolean };
@@ -17,13 +19,15 @@ const text = (save: World): string => JSON.stringify(save);
 const parsed = (save: World) => parseValorSave(text(save))!;
 
 /** The Forge and the transfer of the game, as its code does them, for a save kept here. */
-function game(saves: Record<string, World>, options: { fail?: boolean; mute?: boolean; delay?: number; wanted?: number[]; drop?: Item } = {}) {
+function game(saves: Record<string, World>, options: { fail?: boolean; mute?: boolean; delay?: number; wanted?: number[]; drop?: Item; fights?: number; onWait?: () => void; onRead?: () => void; answers?: string; slowMs?: number } = {}) {
   const log: string[] = [];
   const picks: Record<string, { sel: number; r: number; pick: number[] }> = {};
   let clock = 0;
   let next = 1000;
   const petPick: string[] = [];
   let needs: 'human' | 'login' | null = null;
+  /** The server of the game still working on a click. */
+  let working: { at: number; end: () => Promise<void> } | null = null;
   const press = async (id: string, action: ValorAction): Promise<void> => {
     const save = saves[id];
     const ui = (picks[id] ??= { sel: 0, r: 0, pick: [] });
@@ -78,16 +82,32 @@ function game(saves: Record<string, World>, options: { fail?: boolean; mute?: bo
     }
   };
   const actions = new ValorActions({
-    read: async (id) => (saves[id] ? text(saves[id]) : null),
+    read: async (id) => (options.onRead?.(), saves[id] ? text(saves[id]) : null),
     press,
-    inspect: async () => ({ tab: 'itens', fight: '', needs, inputAt: 0 }),
+    spend: async (id, order, go) => {
+      go();
+      if (options.answers) return log.push(`${id}:${options.answers}`), options.answers as 'other';
+      if (order.kind === 'transfer') await press(id, { act: 'xferDo', id: order.to, src: order.from, k: order.item, sure: 1 });
+      else if (order.kind === 'refine' && options.slowMs) {
+        if (working) return log.push(`${id}:busy`), 'busy';
+        working = { at: clock + options.slowMs, end: async () => { for (const act of ['fgGo', 'fgRefine'] as const) await press(id, { act, id: order.id }); } };
+      } else if (order.kind === 'refine') for (const act of ['fgGo', 'fgRefine'] as const) await press(id, { act, id: order.id });
+      else {
+        const [pick, one, all] = order.what === 'pet' ? (['fgPetPick', 'fgPetFuse', 'fgPetFuseAll'] as const) : (['fgPick', 'fgFuse', 'fgFuseAll'] as const);
+        await press(id, { act: 'fgR', v: order.rarity });
+        if (!order.all) for (const piece of order.ids) await press(id, { act: pick, id: piece });
+        await press(id, { act: order.all ? all : one });
+      }
+      return 'done';
+    },
+    inspect: async () => ({ tab: 'itens', fight: (options.fights ?? 0) > 0 && (options.fights! -= 1) >= 0 ? 'Masmorra' : '', needs, inputAt: 0 }),
     runExclusive: createExclusive(),
     keep: () => [205],
     keepHeroes: () => options.wanted ?? [],
     keepPets: () => ['good'],
     onChange: () => undefined,
     now: () => clock,
-    wait: async (ms) => { clock += ms; await new Promise((resolve) => setImmediate(resolve)); },
+    wait: async (ms) => { clock += ms; if (working && clock >= working.at) { const { end } = working; working = null; await end(); } options.onWait?.(); await new Promise((resolve) => setImmediate(resolve)); },
   });
   return { actions, log, ask: (what: typeof needs) => { needs = what; } };
 }
@@ -138,6 +158,15 @@ describe('refine', () => {
     await mute.actions.refine('a', [{ itemId: 101, to: 2 }], { fragments: 30, gold: 18_000 });
     assert.equal(mute.log.filter((one) => one.endsWith('fgRefine')).length, 3);
     assert.equal(mute.actions.snapshot.a.status, 'stopped');
+  });
+
+  it('goes on when the server of the game takes longer than one look', async () => {
+    for (const slowMs of [30_000, 80_000, 150_000]) {
+      const save = world();
+      const { actions, log } = game({ a: save }, { slowMs });
+      await actions.refine('a', [{ itemId: 101, to: 2 }], { fragments: 1000, gold: 1e9 });
+      assert.deepEqual([actions.snapshot.a.status, save.items[0].rf, log.filter((line) => line === 'a:fgRefine').length], ['done', 2, 2], String(slowMs));
+    }
   });
 
   it('stops when something is missing or the game wants a person', async () => {
@@ -271,6 +300,90 @@ describe('experience transfer', () => {
     assert.deepEqual([actions.snapshot.a.status, log.includes('a:xferDo')], ['stopped', false]);
     await actions.transfer('a', { fromHeroId: 1, toHeroId: 3, fromLabel });
     assert.deepEqual([actions.snapshot.a.status, save.heroes.map((one) => one.id), save.heroes[1].lv], ['done', [2, 3], levelAfter]);
+  });
+});
+
+describe('clicks that spend', () => {
+  /** The Forge of the game as its screen shows it: one choice for everybody. */
+  function forge(more: { eats?: number; disabled?: boolean; needs?: string; label?: string } = {}) {
+    const ui = { tab: 'refino', kind: 'item', r: 0, sel: 0, pick: [] as string[] };
+    const pool: Record<string, string[]> = { item: ['1', '2', '3', '4', '5'], hero: ['11', '12', '13', '14'], pet: ['a', 'b', 'c', 'd'] };
+    const pressed: string[] = [];
+    const el = (id: string) => ({ dataset: { id }, disabled: more.disabled === true, textContent: more.label ?? 'Refinar para +3' });
+    const find = (selector: string) => {
+      const what = selector.replace('#panel ', '').replace(':not([data-same])', '');
+      if (what === '[data-act="fgKind"].on') return [el(ui.kind)];
+      if (what === '[data-act="fgR"].on') return [el(String(ui.r))];
+      if (what === '[data-act="fgSel"].on') return ui.sel ? [el(String(ui.sel))] : [];
+      if (what === '.fg-pick [data-id]') return ui.pick.map(el);
+      if (what === '.fg-grid.wide [data-id]') return pool[ui.kind].map(el);
+      return [el('')];
+    };
+    const doc = { querySelectorAll: find, querySelector: (selector: string) => find(selector)[0] ?? null } as unknown as Document;
+    const press = (_doc: Document, action: Record<string, string | number | undefined>): void => {
+      // Right after a drag the game swallows one click.
+      if (more.eats && more.eats-- > 0) return;
+      const { act } = action;
+      if (act === 'fgKind') Object.assign(ui, { kind: String(action.v), pick: [] });
+      else if (act === 'fgR') Object.assign(ui, { r: Number(action.v), pick: [] });
+      else if (act === 'fgPick' || act === 'fgPetPick') ui.pick.push(String(action.id));
+      else if (act === 'fgGo') ui.sel = Number(action.id);
+      else if (act !== 'tab' && act !== 'fgTab' && act !== 'closeModal') pressed.push(String(act));
+    };
+    return { ui, pool, pressed, run: (order: ValorSpend, until = Infinity) => spendInPage(doc, order, until, press, () => ({ needs: more.needs ?? null })) };
+  }
+  const four: ValorSpend = { kind: 'fuse', what: 'item', rarity: 0, ids: [1, 2, 3, 4], all: false };
+
+  it('chooses again whatever the person or a reload left chosen', () => {
+    const { ui, pressed, run } = forge();
+    Object.assign(ui, { kind: 'hero', r: 3, pick: ['11'] });
+    assert.deepEqual([run(four), pressed, ui.kind, ui.pick], ['done', ['fgFuse'], 'item', ['1', '2', '3', '4']]);
+  });
+
+  it('presses nothing when the Forge shows anything else than what was confirmed', () => {
+    const all = (ids: number[]): ValorSpend => ({ kind: 'fuse', what: 'item', rarity: 0, ids, all: true });
+    for (const [made, order, answer] of [
+      [forge(), all([1, 2, 3, 4]), 'other'], // 5 was unlocked after the save was read
+      [forge({ eats: 1 }), { kind: 'refine', id: 7, level: 2 }, 'other'], // the click that chooses was swallowed
+      [forge(), { kind: 'refine', id: 7, level: 1 }, 'other'], // somebody already refined it
+      [forge({ disabled: true }), { kind: 'refine', id: 7, level: 2 }, 'busy'],
+      [forge({ label: 'Melhorar' }), { kind: 'refine', id: 7, level: 2 }, 'other'],
+      [forge({ needs: 'human' }), four, 'person'],
+    ] as Array<[ReturnType<typeof forge>, ValorSpend, string]>) assert.deepEqual([made.run(order), made.pressed], [answer, []]);
+    const swallowed = forge({ eats: 3 });
+    swallowed.ui.kind = 'hero';
+    assert.deepEqual([swallowed.run(four), swallowed.pressed], ['other', []]);
+    const late = forge();
+    assert.deepEqual([late.run(four, Date.now() - 1), late.pressed], ['late', []]);
+    const right = forge();
+    assert.deepEqual([right.run(all([1, 2, 3, 4, 5])), right.run({ kind: 'refine', id: 7, level: 2 }), right.pressed], ['done', 'done', ['fgFuseAll', 'fgRefine']]);
+  });
+
+  it('are pressed only there', () => {
+    const source = readFileSync(path.join(__dirname, '..', '..', 'src', 'main', 'valor-actions.ts'), 'utf8');
+    assert.doesNotMatch(source, /fgRefine|fgFuse|fgPetFuse|xferDo/);
+  });
+
+  it('"Parar" is heard during a fight and while the save is read', async () => {
+    const free = (): World => { const save = world({ party: [2, 3] }); save.heroes[0].eq = {}; return save; };
+    const { fromLabel } = transferPlans(parsed(free()), [{ fromHeroId: 1, toHeroId: 3 }])[0];
+    for (const when of ['onWait', 'onRead'] as const) {
+      const save = free();
+      const options: Parameters<typeof game>[1] = { fights: when === 'onWait' ? 3 : 0 };
+      const { actions, log } = game({ a: save }, options);
+      // In the reading: the last one, after the game was made to save (the press without `act`).
+      options[when] = () => void ((when === 'onWait' || log.includes('a:undefined')) && actions.stop('a'));
+      await actions.transfer('a', { fromHeroId: 1, toHeroId: 3, fromLabel });
+      assert.deepEqual([actions.snapshot.a.status, log.includes('a:xferDo'), save.heroes.length], ['stopped', false, 3], when);
+    }
+  });
+
+  it('gives up after a few tries that the Forge did not accept', async () => {
+    const save = world();
+    const { actions, log } = game({ a: save }, { answers: 'other' });
+    await actions.refine('a', [{ itemId: 101, to: 2 }], { fragments: 30, gold: 18_000 });
+    assert.deepEqual([actions.snapshot.a.status, log.filter((line) => line === 'a:other').length, save.frag], ['stopped', 3, 500]);
+    assert.match(actions.snapshot.a.error ?? '', /Forja/);
   });
 });
 

@@ -135,3 +135,11 @@ describe('adding a game by its link', () => {
     assert.equal(startAddress({ url: game.url }, false), game.url);
   });
 });
+
+describe('the name suggested for a pasted game', () => {
+  it('leaves alone a character that does not exist', () => {
+    const name = (title: string): string => suggestGameName(`<title>${title}</title>`, new URL('https://idle.example/'));
+    assert.equal(name('Jogo &#9999999; bom'), 'Jogo &#9999999; bom');
+    assert.equal(name('Jogo &#233; bom'), 'Jogo é bom');
+  });
+});

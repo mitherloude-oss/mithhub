@@ -3,7 +3,7 @@ import { h } from './eco-views.js';
 import { L } from './messages.js';
 import { card, compare, group, howItWorks, notice, progress, RARITIES, rarityChip, risk, tiles } from './panel-parts.js';
 import type { ValorTradeRun, ValorTradeStep } from '../shared/valor-trade.js';
-import { moveLine, percent, points, short, TRADE_MAX } from './valor-alt-view.js';
+import { moveLine, percent, placesOf, points, short, TRADE_MAX } from './valor-alt-view.js';
 
 /** A hero this far below the level of the team is told as one to level up. */
 const LOW_LEVEL = 10;
@@ -40,11 +40,11 @@ export interface TradeControls {
 
 const isGoing = (run: ValorTradeRun | null): boolean => run !== null && run.status !== 'done' && run.status !== 'stopped';
 
-const STEP_NAMES: Partial<Record<ValorTradeStep, (count: number) => string>> = {
-  main: (count) => L`Só a conta principal: ${count} trocas`,
-  team: (count) => L`Times de todas as contas: ${count} trocas`,
-  spareTop: (count) => L`Sobras Míticas ou melhores: ${count} trocas`,
-  spare: (count) => L`Todas as sobras: ${count} trocas`,
+const STEP_NAMES: Partial<Record<ValorTradeStep, () => string>> = {
+  main: () => L`Só a conta principal`,
+  team: () => L`Times de todas as contas`,
+  spareTop: () => L`Sobras Míticas ou melhores`,
+  spare: () => L`Todas as sobras`,
 };
 
 /** The trades each choice would make, and what each account pays. The same grouping of `tradeBatches`. */
@@ -96,7 +96,7 @@ function tradeCard({ run, start, stop }: TradeControls, heroes: boolean, left: R
       h(
         'div',
         'vt-buttons',
-        button(STEP_NAMES[step]?.(count) ?? '', i === 0 ? 'btn-primary' : 'btn-secondary', () => start(step)),
+        button(`${STEP_NAMES[step]?.() ?? ''}: ${count === 1 ? L`1 troca` : L`${count} trocas`}`, i === 0 ? 'btn-primary' : 'btn-secondary', () => start(step)),
         h('small', 'sv-dim', `💎 ${cost.map(([id, diamonds]) => `${labelOf(id)}: ${diamonds}`).join(' · ')}`),
       ),
     ),
@@ -201,14 +201,17 @@ function accountCard({ profileId, team, score, level, bag, held, feeds }: ValorO
 }
 
 /** Who to spend for the EXP: the best transfer the account has, or what each one would give. */
-function feedNote({ toName, level, from, id, name, r, donorLevel, options }: ValorOrgFeed, labelOf: (id: string) => string): HTMLElement {
+function feedNote({ toName, level, from, id, name, r, donorLevel, uses = [], options }: ValorOrgFeed, labelOf: (id: string) => string): HTMLElement {
   const owned = options.filter((option) => option.owned > 0);
   const shown = owned.length > 0 ? owned : options;
+  // The map team is the one being changed; from the others the person has to take it by hand.
+  const others = uses.filter((use) => use !== 'team' && use !== 'preset');
   return h(
     'div',
     'pn-lines',
     h('div', 'pn-line', h('span', 'pn-thing', h('small', '', L`Dar EXP a ${toName}: `), h('b', '', name), ' ', rarityChip(r, RARITIES[r] ?? String(r)), h('small', '', ` #${id} · ${L`nível ${donorLevel}`}`)), h('span', from ? 'sv-text--warn' : 'sv-dim', from ? L`vem de ${labelOf(from)}` : L`já está`)),
     h('p', 'sv-dim', `${toName}: ${shown.map((option) => L`${level} → ${option.level} com ${option.percent}%`).join(' · ')}. ${owned.length > 0 ? L`Esta conta já tem essa transferência.` : L`Esta conta não tem transferência de EXP: precisa comprar na Loja.`} ${L`${name} é apagado ao dar a EXP.`}`),
+    others.length > 0 ? h('p', 'sv-text--warn', L`${name} também está ${placesOf(others)}: sem esse herói, a equipe de lá fica incompleta.`) : null,
   );
 }
 

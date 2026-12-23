@@ -5,7 +5,7 @@ import {
   type LiveAuthStatus,
   type LivePlatform,
 } from '../shared/lives';
-import { restrictWebNavigation } from './popups';
+import { restrictWebNavigation, showSite } from './popups';
 import {
   attachGoogle400Recovery,
   configureCleanSession,
@@ -169,9 +169,9 @@ export class LiveAuthManager {
             title: L`Login com Google na ${platformLabel}`,
             message: L`O Google bloqueou "Continuar com Google" nesta sessão do app.`,
             detail:
-              L`Isso é uma restrição oficial do próprio Google para logins novos em apps desktop (Electron).\n\n` +
+              L`Isso é uma restrição oficial do próprio Google para logins novos em programas de computador.\n\n` +
               L`Como entrar agora sem perder sua conta nem seus drops:\n` +
-              L`• Na barra de Lives, selecione em "Sessão" um perfil (P1–P4) onde o Google já esteja logado; ou\n` +
+              L`• Na tela Lives, em "Conta usada nas lives", escolha uma conta que já entrou no Google; ou\n` +
               L`• Entre na ${platformLabel} com seu e-mail/usuário e senha (se criou a conta pelo Google, use "Esqueci a senha" com o mesmo Gmail uma vez só para criar uma senha — o vínculo com o Google continua igual).\n` +
               L`• Se preferir, você também pode abrir as lives direto no Chrome/Edge pelo botão ↗.`,
             buttons: [L`Entrar com E-mail na ${platformLabel}`, L`Abrir ${platformLabel} no Navegador`],
@@ -235,10 +235,11 @@ export class LiveAuthManager {
         child.webContents.setUserAgent(cleanUa);
         restrictWebNavigation(child.webContents);
         attachGoogle400Recovery(child.webContents);
+        showSite(child);
         watchGoogleRejection(child.webContents, child, true);
         child.once('closed', () => childPopups.delete(child));
       });
-      win.on('page-title-updated', (event) => event.preventDefault());
+      showSite(win, title);
 
       let settled = false;
       let pollTimer: NodeJS.Timeout | null = null;

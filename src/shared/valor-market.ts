@@ -95,6 +95,9 @@ export function pickOffers(rows: readonly ValorMarketRow[], max: number, balance
   return [...new Set([...order.filter(pays).slice(0, Math.ceil(max / 2)), ...order])].slice(0, max);
 }
 
+/** The save for the Market search: it always says 0 diamonds, because the game keeps them on its server. Null is unknown. */
+export const saveWithDiamonds = (save: string, dia: number | null): string => JSON.stringify({ ...(JSON.parse(save) as object), dia });
+
 /** A button or filter of the Market. Nothing here buys, bids, sells or cancels. */
 export type ValorMarketStep = { act: 'open' } | { act: 'mkTab' | 'mkKind'; v: string } | { act: 'mkClear' | 'mkMore' } | { filter: string; v: string } | { query: string };
 

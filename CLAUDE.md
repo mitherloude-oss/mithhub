@@ -29,7 +29,7 @@ Hub de jogos idle e lives para Windows, feito em Electron 45 + TypeScript. Quem 
 - O jogo esconde a verificação de humano na ULTRA. O hub só a deixa visível; quem responde é a pessoa.
 - `consumo-diario.jsonl` grava o nível em uso (`mode`), para comparar o consumo de verdade.
 
-- ValorIdle lado a lado: a última conta usada segue ao vivo e as outras viram uma imagem renovada a cada 30 s (`src/shared/panel-still.ts`), com a página dormindo atrás. Quando o hub mexe na conta, ela volta ao vivo.
+- ValorIdle lado a lado: a última conta usada segue ao vivo e as outras viram uma imagem renovada a cada 5 min (`src/shared/panel-still.ts`), com a página dormindo atrás. Quando o hub mexe na conta, ela volta ao vivo. Não encurte: o jogo chama o servidor dele cada vez que a página aparece ou some. Pelo mesmo motivo, o Farm e as rotinas olham a conta sem acordar (`glance`) e só acordam para apertar.
 
 ## Lives
 - Nunca podem parar de rodar nem de contar pontos. Só a Twitch escondida dorme (uma noite inteira rendeu igual); na Kick o vídeo pode parar, então ela nunca dorme.
@@ -51,6 +51,7 @@ Hub de jogos idle e lives para Windows, feito em Electron 45 + TypeScript. Quem 
 - O hub lê o save que o jogo guarda no navegador e os anúncios desenhados no Mercado.
 - `src/shared/valoridle-data.ts` é gerado a partir do código do jogo.
 - `src/sim` simula as lutas. `src/main/valor-lab.ts` baixa o código público do jogo no PC da pessoa e roda tudo numa página isolada, sem Node, arquivos nem internet. Mantenha esse isolamento. O código do jogo não vai neste repositório.
+- Todo clique que gasta ou consome (refinar, combinar, transferir, pôr na troca) sai de um script só, que escolhe, lê na tela do jogo o que vai ser levado e só então aperta (`spendInPage`, `placeInPage`). Se não bater com o que a pessoa confirmou, não aperta. Não crie outro caminho para esses botões (um teste cobra).
 - Análise ALT (`src/shared/valor-alt.ts`, `src/main/valor-alt.ts`): junta em uma cópia do save o que as outras contas podem dar à principal e simula. Só roda no clique e só analisa; não transfere nada. O ganho parte do melhor time que a conta já faz sozinha. A prioridade é a posição do perfil (1 é a principal), nunca o nome: quem está abaixo cede tudo, quem está acima só o que está parado, e o que a última análise pediu para uma conta de cima fica guardado para ela. `giving()` é o único lugar que decide o que pode sair.
 - Organizar todas (`src/shared/valor-org.ts`, `src/main/valor-org.ts`): monta o time de cada conta na ordem dos perfis, a próxima só com o que sobrou. `ValorShare` garante um dono só para cada coisa. Selo de Valor, bloqueado e sem certificado só disputam vaga na própria conta. Lendário ou melhor sem uso vai para a primeira combinar; o usado só no PvP, na Torre ou em expedição não é sobra. Também só analisa.
 - Montar as trocas (`src/shared/valor-trade.ts`, `src/main/valor-trade.ts`): só no clique, coloca na troca do jogo as peças que o "Organizar todas" pediu e, no fim, equipa os times. Quem confirma cada troca é a pessoa, no jogo: o app nunca aperta `trOkGo` nem `trOffGo` (um teste cobra). Lê só o que está na tela; o código do jogo roda em bloco fechado e não deve ser forçado. Cada troca custa 1 diamante de cada conta e leva até 4 peças de cada lado.

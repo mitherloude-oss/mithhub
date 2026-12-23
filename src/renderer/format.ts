@@ -39,8 +39,9 @@ export function compactNumber(value: number, locale: string): string {
   const abs = Math.abs(value);
   const sign = value < 0 ? '-' : '';
   const one = (n: number): string => formatNumber(n, locale, 1, 1);
-  if (abs >= 1e9) return `${sign}${one(abs / 1e9)}\u00a0B`;
-  if (abs >= 1e6) return `${sign}${one(abs / 1e6)}\u00a0M`;
+  // From where it would round to "1.000,0" of the unit below.
+  if (abs >= 999.95e6) return `${sign}${one(abs / 1e9)}\u00a0B`;
+  if (abs >= 999.95e3) return `${sign}${one(abs / 1e6)}\u00a0M`;
   if (abs >= 1e3) return `${sign}${one(abs / 1e3)}\u00a0k`;
   return `${sign}${formatNumber(Math.round(abs), locale)}`;
 }

@@ -1,5 +1,5 @@
 import type { GameConfig } from '../shared/types.js';
-import type { LiveChannel } from '../shared/lives.js';
+import type { LiveChannel, LivesSnapshot } from '../shared/lives.js';
 
 /** Games whose simple mode stops drawing the page; a game opened in the browser has nothing to stop. */
 const SIMPLE_MODE_GAMES = new Set(['pokeidle', 'valoridle']);
@@ -39,6 +39,12 @@ export function livesOverLimit(
   for (const id of byRank) if (!firstPerPlatform.some((kept) => platformOf(kept) === platformOf(id))) firstPerPlatform.push(id);
   const keepOrder = [...firstPerPlatform, ...byRank.filter((id) => !firstPerPlatform.includes(id))];
   return keepOrder.slice(Math.max(1, limit));
+}
+
+/** The same, for all the accounts: each one has its own limit and its own points. */
+export function livesOverLimits({ accounts, panels, openChannelIds, discoveredChannels }: Pick<LivesSnapshot, 'accounts' | 'panels' | 'openChannelIds' | 'discoveredChannels'>): string[] {
+  const points = Object.fromEntries(openChannelIds.map((id) => [id, panels[id]?.points ?? 0]));
+  return accounts.flatMap(({ id, max }) => livesOverLimit(openChannelIds.filter((live) => panels[live]?.accountId === id), discoveredChannels, points, max));
 }
 
 export interface UsageSample {

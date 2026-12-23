@@ -62,6 +62,8 @@ export interface ValorOrgFeed {
   name: string;
   r: number;
   donorLevel: number;
+  /** Where its account uses it today. Older answers have none. */
+  uses?: ValorAltMove['uses'];
   /** Level it reaches with each transfer of the game, and how many of it that account has. */
   options: Array<{ percent: number; level: number; owned: number }>;
 }
@@ -248,7 +250,7 @@ export class ValorShare {
       const options = TRANSFERS.map((kind) => ({ percent: Math.round(VALOR_RULES.transfer[kind] * 100), level: levelWith(hero.raw, Math.floor(heroTotalXp(donor.raw) * VALOR_RULES.transfer[kind])), owned: bag.get(kind)! }));
       const best = [...TRANSFERS].reverse().find((kind) => bag.get(kind)! > 0);
       if (best) bag.set(best, bag.get(best)! - 1);
-      return { to: hero.id, toName: valorHeroName(hero.raw.a), level: num(hero.raw.lv), from: donor.at === at ? '' : this.sources[donor.at].profileId, id: donor.id, name: valorHeroName(donor.raw.a), r: num(donor.raw.r), donorLevel: num(donor.raw.lv), options };
+      return { to: hero.id, toName: valorHeroName(hero.raw.a), level: num(hero.raw.lv), from: donor.at === at ? '' : this.sources[donor.at].profileId, id: donor.id, name: valorHeroName(donor.raw.a), r: num(donor.raw.r), donorLevel: num(donor.raw.lv), uses: donor.uses, options };
     });
   }
 

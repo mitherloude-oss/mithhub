@@ -1,17 +1,19 @@
 import { hasVip } from '../shared/valor-alt';
 import { L } from '../shared/messages';
 import type { ValorOrgMove, ValorOrgReport } from '../shared/valor-org';
-import { nickOf, numberOf, sameNick, setupToday, thingToGive, tradeBatches, type ValorTradeBatch, type ValorTradePage, type ValorTradeRun, type ValorTradeStep } from '../shared/valor-trade';
+import { nickOf, numberOf, sameNick, setupToday, thingToGive, tradeBatches, type ValorTradeBatch, type ValorTradePage, type ValorTradePlaced, type ValorTradePut, type ValorTradeRun, type ValorTradeStep } from '../shared/valor-trade';
 import type { ValorAction } from '../shared/valoridle-swaps';
 import type { ValorGameDeps } from './valor-actions';
 import { applyValorSetup, assertValorReady, freshValorSave } from './valor-apply';
 
 /** The only buttons of the trade the hub presses. Confirming and cancelling belong to the person. */
-export type TradeButton = { act: 'chatOpen' } | { act: 'chatTab'; t: 'f' } | { act: 'chatToggle' } | { act: 'trBack' } | { act: 'trOpenU'; u: string; n: string } | { act: 'trShow'; id: string } | { act: 'trPut'; kind: 'hero' | 'item'; id: number };
+export type TradeButton = { act: 'chatOpen' } | { act: 'chatTab'; t: 'f' } | { act: 'chatToggle' } | { act: 'trBack' } | { act: 'trOpenU'; u: string; n: string } | { act: 'trShow'; id: string };
 
 interface Deps extends Pick<ValorGameDeps, 'read' | 'press' | 'inspect' | 'wait' | 'runExclusive'> {
   look: (profileId: string) => Promise<ValorTradePage | null>;
   tap: (profileId: string, button: TradeButton) => Promise<void>;
+  /** Puts one object in: the trade is opened, checked and filled in one script. `go` is asked right before it leaves and throws to give up. */
+  put: (profileId: string, put: ValorTradePut, go: () => void) => Promise<ValorTradePlaced>;
   labelOf: (profileId: string) => string;
   onChange: (run: ValorTradeRun) => void;
   now?: () => number;
@@ -171,7 +173,7 @@ export class ValorTrades {
     for (const { from, gives } of sides) {
       for (const { move, mark } of gives) {
         if (placed.has(mark)) continue;
-        await deps.tap(from, { act: 'trPut', kind: move.kind, id: await this.undress(from, move) });
+        await this.place(from, { trade: trade.id, nick: from === a ? nickB : nickA, kind: move.kind, id: await this.undress(from, move) });
         await this.until(from, (page) => page.trade?.mine.includes(mark) === true, L`${move.name} não entrou na troca.`);
         await this.rest(PUT_GAP_MS);
       }
@@ -187,6 +189,19 @@ export class ValorTrades {
     await this.confirmed(sides);
   }
 
+  private async place(id: string, put: ValorTradePut): Promise<void> {
+    for (let waited = 0; waited < ANSWER_MS; waited += LOOK_MS) {
+      const answer = await this.deps.put(id, put, () => {
+        if (this.stopping) throw new Stopped();
+      });
+      if (answer === 'done') return;
+      if (answer === 'person') throw new Error(L`O jogo pediu uma verificação de humano: parei tudo. Responda no jogo.`);
+      if (answer === 'other') throw new Error(L`${this.deps.labelOf(id)}: outra troca foi aberta nesta conta. Não coloquei mais nada: feche a outra e continue.`);
+      await this.rest(LOOK_MS);
+    }
+    throw new Error(`${this.deps.labelOf(id)}: ${L`a troca não abriu.`}`);
+  }
+
   /** The game only takes what nobody wears. Answers its number now. */
   private async undress(id: string, move: ValorOrgMove): Promise<number> {
     for (let tries = 0; tries < 4; tries += 1) {
@@ -200,7 +215,7 @@ export class ValorTrades {
     throw new Error(L`${this.deps.labelOf(id)}: não consegui soltar ${move.name}.`);
   }
 
-  /** The person confirms, or cancels: what tells is where the things are, in the save of each account. */
+  /** The person confirms, or cancels: what tells is where the things are, in the save of each account. A page they reload meanwhile does not write: nothing is pressed here, so it just waits. */
   private async confirmed(sides: ReadonlyArray<{ from: string; to: string; gives: ReadonlyArray<{ move: ValorOrgMove; mark: string }> }>): Promise<void> {
     const all = sides.flatMap(({ from, to, gives }) => gives.map(({ move, mark }) => ({ from, to, kind: move.kind, mark })));
     const ids = [...new Set(all.flatMap(({ from, to }) => [from, to]))];
@@ -208,7 +223,7 @@ export class ValorTrades {
       await this.rest(2 * LOOK_MS);
       const saves = new Map<string, string>();
       for (const id of ids) {
-        const text = look % FRESH_EVERY === 0 ? await freshValorSave(this.deps, id) : await this.deps.read(id);
+        const text = look % FRESH_EVERY === 0 ? await freshValorSave(this.deps, id, false) : await this.deps.read(id);
         if (text) saves.set(id, text);
       }
       if (saves.size < ids.length) continue;
@@ -227,8 +242,8 @@ export class ValorTrades {
       if (this.stopping) throw new Stopped();
       this.tell({ status: 'dressing', at: i + 1, total: wanted.length, a: profileId, b: '' });
       await this.deps.runExclusive(profileId, async () => {
-        const today = setupToday(await freshValorSave(this.deps, profileId), setup!);
         // The others only fill what the trades left empty: their own pieces were not traded this time.
+        const today = setupToday(await freshValorSave(this.deps, profileId), setup!, report.moves.filter(({ from }) => from === profileId), onlyMain && i > 0);
         if (!onlyMain || i === 0) missing += today.missing;
         await applyValorSetup(this.deps, profileId, today.setup);
       });

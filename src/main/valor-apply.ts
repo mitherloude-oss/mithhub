@@ -35,7 +35,7 @@ const pause = (deps: Deps, ms: number): Promise<void> => (deps.wait ? deps.wait(
  * The save as the game is right now. It writes it only every 30 s; changing a setting to the value it
  * already has makes it write at once (CHG.fps60, c23_11zv_wboss.js), and nothing else changes.
  */
-export async function freshValorSave(deps: Deps, profileId: string): Promise<string> {
+export async function freshValorSave(deps: Deps, profileId: string, mustWrite = true): Promise<string> {
   const read = async (): Promise<string> => {
     const save = await patiently(deps, async () => {
       const text = await deps.read(profileId);
@@ -44,9 +44,12 @@ export async function freshValorSave(deps: Deps, profileId: string): Promise<str
     if (!save) throw new Error(L`Não achei o save: abra o ValorIdle no hub e entre na conta.`);
     return save;
   };
-  const settings = parseValorSave(await read())?.set as Row | undefined;
-  await deps.press(profileId, { chg: 'fps60', on: settings?.fps60 ? 1 : 0 });
-  return read();
+  const before = parseValorSave(await read());
+  await deps.press(profileId, { chg: 'fps60', on: (before?.set as Row | undefined)?.fps60 ? 1 : 0 });
+  const save = await read();
+  // The same hour in both: the game did not write, and nothing can be decided from an old save.
+  if (mustWrite && typeof before?.savedAt === 'number' && parseValorSave(save)?.savedAt === before.savedAt) throw new Error(L`O jogo parou de gravar o save: recarregue a conta e tente de novo.`);
+  return save;
 }
 
 /**

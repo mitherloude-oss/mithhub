@@ -28,7 +28,10 @@ class Page extends EventEmitter {
   }
   id = Math.random();
   isDestroyed = (): boolean => this.dead;
-  close = (): void => void (this.dead = true);
+  close = (): void => {
+    this.dead = true;
+    this.emit('destroyed');
+  };
   setUserAgent = (): void => {};
   getUserAgent = (): string => 'fake';
   setAudioMuted = (): void => {};
@@ -36,7 +39,9 @@ class Page extends EventEmitter {
   getZoomFactor = (): number => 1;
   setWindowOpenHandler = (): void => {};
   isLoadingMainFrame = (): boolean => false;
-  loadURL = async (): Promise<void> => {};
+  url = '';
+  getURL = (): string => this.url;
+  loadURL = async (url: string): Promise<void> => void (this.url = url);
   reload = (): void => void (this.reloads += 1);
   getOSProcessId = (): number => 1;
   setBackgroundThrottling = (on: boolean): void => void this.throttling.push(on);
@@ -62,7 +67,7 @@ class View {
   setVisible(): void {}
   setBounds(): void {}
 }
-const session = { webRequest: { onBeforeRequest: () => {} }, cookies: { get: async () => [] }, setPermissionRequestHandler: () => {}, setPermissionCheckHandler: () => {}, getUserAgent: () => 'fake', clearCache: async () => {}, clearCodeCaches: async () => {}, fetch: async () => { throw new Error('offline'); } };
+const session = { on: () => {}, webRequest: { onBeforeRequest: () => {} }, cookies: { get: async () => [] }, setPermissionRequestHandler: () => {}, setPermissionCheckHandler: () => {}, getUserAgent: () => 'fake', clearCache: async () => {}, clearCodeCaches: async () => {}, fetch: async () => { throw new Error('offline'); } };
 const electron = {
   BaseWindow: class {}, BrowserWindow: class {}, dialog: {}, shell: {}, app: { userAgentFallback: '' }, ipcMain: new EventEmitter(),
   powerMonitor: { getSystemIdleTime: () => 999 }, WebContentsView: View, session: { fromPartition: () => session }, net: { fetch: async () => { throw new Error('offline'); } },
@@ -135,6 +140,26 @@ describe('the open streams', () => {
     hub.syncLiveEcoRuntime();
     assert.equal(panels[0].state.asleep, false);
     close();
+  });
+
+  it('opens again a stream whose page closed itself, in the same place, and gives up when it insists', async () => {
+    const { hub, pages, close } = open({ maxOpenStreams: 4 }, ['aaaa', 'bbbb', 'cccc']);
+    let read = 0;
+    hub.readPoints = async () => void (read += 1);
+    const page = (id: string): Page | undefined => hub.panels.get(id)?.view.webContents;
+    pages[1].close();
+    assert.notEqual(page('twitch:bbbb'), pages[1]);
+    assert.deepEqual(hub.openOrder, ['twitch:aaaa', 'twitch:bbbb', 'twitch:cccc']);
+    hub.pointsReadAt = 0;
+    await hub.pollPlayerStatuses();
+    assert.equal(read, 1);
+    for (let i = 0; i < 5; i += 1) page('twitch:bbbb')?.close();
+    assert.deepEqual([...hub.panels.keys()], ['twitch:aaaa', 'twitch:cccc']);
+    // Closed by the person: it stays closed.
+    hub.closeChannel('twitch:aaaa');
+    assert.deepEqual([...hub.panels.keys()], ['twitch:cccc']);
+    close();
+    assert.equal(hub.panels.size, 0);
   });
 
   it('leaves no small-screen style behind when the stream comes to the front meanwhile', async () => {

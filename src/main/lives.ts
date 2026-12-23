@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { BaseWindow, ipcMain, powerMonitor, shell, WebContentsView, type IpcMainEvent, type Rectangle, type Session } from 'electron';
+import { BaseWindow, ipcMain, powerMonitor, shell, WebContentsView, type IpcMainEvent, type Rectangle, type Session, type WebContents } from 'electron';
 import { readDataFile, writeDataFile } from '../config/safe-file';
 import {
   buildLiveChannelId,
@@ -12,6 +12,7 @@ import {
   LIVES_PARTITION,
   MAX_LIVES_PER_ACCOUNT,
   MAX_OPEN_LIVE_STREAMS,
+  parseInterceptableLiveChannelUrl,
   parseLiveChannelInput,
   resolveEnabledLiveGameIds,
   resolveLiveProfileKey,
@@ -106,6 +107,11 @@ interface LivePanel {
   offSince?: number;
   /** Last time the page itself was loaded (open or reload). */
   loadedAt: number;
+  /** Loads in a row after the page failed or closed, and the longest wait between two of them. */
+  failedTries: number;
+  retryMaxMs: number;
+  /** Last time the page answered a look, even one that came late. */
+  answeredAt: number;
   /** A reload that waits for a moment when nothing is under way. */
   reloadWant?: LiveReloadWant;
   /** Looks in a row above the lowest quality, and the last time that made it reload. */
@@ -177,6 +183,24 @@ const REDEEM_PAUSE_MS: Record<Exclude<RedeemAnswer, 'clicked'> | 'unconfirmed', 
 };
 /** The video did not move in this many looks in a row: it is stopped, whatever the player says. */
 const FROZEN_LOOKS = 2;
+/** A stream that stopped asleep often moves again by itself when the internet comes back. */
+const STOPPED_WAIT_MS = 30_000;
+/** A page that failed or closed is loaded again after this, then twice as long each time up to the longest wait. */
+const RETRY_FIRST_MS = 30_000;
+const RETRY_NETWORK_MAX_MS = 60_000;
+const RETRY_PAGE_MAX_MS = 5 * 60_000;
+const RETRIES_PER_LOOK = 3;
+/** Playing this long after a load, the page is fine again. */
+const RETRY_FORGET_MS = 10 * 60_000;
+/** Without any answer for this long, not even a late one, the page is stuck. */
+const HUNG_AFTER_MS = 3 * 60_000;
+/** Measured: while the page loads nothing answers, even with the video already playing. */
+const LOADING_HUNG_AFTER_MS = 10 * 60_000;
+/** Awake and playing this long after its video stopped asleep, a stream may sleep again; only this many times. */
+const SLEEP_AGAIN_MS = 30 * 60_000;
+const SLEEP_AGAIN_TIMES = 2;
+/** A channel's site that answers without saying whether it is live (Kick refuses at times): a stopped stream is tried this often. */
+const UNSURE_RELOAD_MS = 30 * 60_000;
 /** Pictures found are written to disk in groups. */
 const AVATAR_BATCH = 8;
 /** For this long, what a channel's own page said is worth more than the game's list. */
@@ -290,14 +314,17 @@ export class LiveManager {
   /** Until when the hub still tries to open streams by itself after starting. */
   /** Free places are filled until all are taken or the person closes one. */
   private filling = true;
+  /** When each stream's page closed itself, by channel. */
+  private readonly closedItself = new Map<string, number[]>();
   private hurryUntil = Date.now() + START_WINDOW_MS;
   private listTimer: NodeJS.Timeout | null = null;
   private startTriedAt = 0;
   private redeeming = false;
   /** Ultra Eco: slower looks, old pages are loaded again. */
   private night = false;
-  /** Streams whose video stopped while asleep: they stay awake until the app closes. */
+  /** Streams that stopped while asleep: they stay awake for a while, and until the app closes when it goes on happening. */
   private readonly sleepless = new Map<string, { why: 'video' | 'points'; at: number }>();
+  private readonly videoStops = new Map<string, number>();
   /** Streams that earn nothing awake either (Twitch credits only a few at once): that is no reason to wake them. */
   private readonly poor = new Set<string>();
   /** Kick drew its phone page at the small hidden size once: hidden Kick streams keep the full size. */
@@ -620,8 +647,8 @@ export class LiveManager {
 
     const label = nextProfileId
       ? profiles.find((p) => p.id === nextProfileId)?.label ?? nextProfileId
-      : L`Isolada (Lives)`;
-    this.notify(L`Sessão das Lives alterada para ${label}.`, 'info');
+      : L`Separada dos jogos`;
+    this.notify(L`Conta usada nas lives: ${label}.`, 'info');
   }
 
   async openChannelExternal(channelId: string): Promise<void> {
@@ -650,7 +677,7 @@ export class LiveManager {
       },
       () => {
         this.notify(
-          L`Google bloqueou login novo no app — use e-mail/senha ou selecione um perfil já logado em "Sessão".`,
+          L`O Google não deixou entrar pelo app. Use e-mail e senha, ou escolha outra conta em "Conta usada nas lives".`,
           'info',
         );
       },
@@ -710,7 +737,7 @@ export class LiveManager {
       const result = await this.searchAndOpen(filterGameId);
       const others = await this.fillOthers(this.discoveredChannels, filterGameId);
       return others > 0
-        ? { ...result, openedCount: result.openedCount + others, message: `${result.message} ${L`Nas outras contas: ${others} aberta(s).`}` }
+        ? { ...result, openedCount: result.openedCount + others, message: `${result.message} ${L`Abertas nas outras contas: ${others}.`}` }
         : result;
     } finally {
       this.loadingOnline = false;
@@ -743,7 +770,7 @@ export class LiveManager {
         openedCount: 0,
         liveFoundCount: 0,
         authPrompted: [],
-        message: L`Nenhum jogo marcado para carregar lives neste perfil. Marque ao menos 1 jogo em "Jogos das lives".`,
+        message: L`Nenhum jogo marcado para carregar lives. Marque pelo menos um em "De quais jogos carregar lives".`,
       };
     }
     const scopedChannels = filterGameId
@@ -780,8 +807,8 @@ export class LiveManager {
         liveFoundCount: liveCandidates.length,
         authPrompted: [],
         message: atLimit
-          ? L`Já há ${plan.occupied.length} live(s) aberta(s), o máximo escolhido. Para abrir outra, feche uma ou aumente em "Lives ao mesmo tempo".`
-          : L`As ${plan.occupied.length} live(s) ao vivo encontradas já estão abertas.${''}`,
+          ? L`Lives abertas: ${plan.occupied.length}, o máximo escolhido. Para abrir outra, feche uma ou aumente em "Lives ao mesmo tempo".`
+          : L`As lives encontradas já estão abertas: ${plan.occupied.length}.${''}`,
       };
     }
     if (targetList.length === 0) {
@@ -862,7 +889,7 @@ export class LiveManager {
           openedCount,
           liveFoundCount: liveCandidates.length,
           authPrompted,
-          message: L`${openedCount} live(s) ao vivo aberta(s) com áudio mutado no app.${skippedHint}`,
+          message: L`Lives abertas, sem som no app: ${openedCount}.${skippedHint}`,
         };
       }
       if (alreadyOpenCount > 0) {
@@ -870,7 +897,7 @@ export class LiveManager {
           openedCount: 0,
           liveFoundCount: liveCandidates.length,
           authPrompted,
-          message: L`As ${alreadyOpenCount} live(s) ao vivo encontradas já estão abertas.${skippedHint}`,
+          message: L`As lives encontradas já estão abertas: ${alreadyOpenCount}.${skippedHint}`,
         };
       }
       return {
@@ -887,7 +914,7 @@ export class LiveManager {
       authPrompted,
       message:
         openedCount > 0
-          ? L`Nenhum parceiro ao vivo agora — abertos ${openedCount} canal(is) fixado(s).`
+          ? L`Nenhum parceiro ao vivo agora. Favoritos abertos: ${openedCount}.`
           : alreadyOpenCount > 0
             ? L`Os canais fixados já estão abertos.`
             : L`Nenhuma live aberta.`,
@@ -1056,7 +1083,7 @@ export class LiveManager {
     this.applyZoomForMode();
     this.layout();
     this.notify(
-      L`${saved.length} live(s) hibernada(s) (0 MB de RAM). Clique em Restaurar para reabrir todas.`,
+      saved.length === 1 ? L`1 live pausada. Para voltar, clique em Reabrir, na tela Lives.` : L`${saved.length} lives pausadas. Para voltar, clique em Reabrir, na tela Lives.`,
       'info',
     );
     return saved.length;
@@ -1074,7 +1101,7 @@ export class LiveManager {
       this.catalogOpen = false;
     }
     this.layout();
-    this.notify(L`${opened} live(s) restaurada(s).`, 'info');
+    this.notify(L`Lives reabertas: ${opened}.`, 'info');
     return opened;
   }
 
@@ -1598,7 +1625,7 @@ export class LiveManager {
       const bought = { at: Date.now(), account, channelId: state.channelId, bonus, cost: before - after, name: state.name };
       this.updateLivesConfig((prev) => ({ ...prev, redemptions: [...(prev.redemptions ?? []), bought].slice(-REDEMPTIONS_KEPT) }));
       const what = { xp: L`+15% XP`, capture: L`+15% Captura`, shiny: L`+15% Shiny` }[bonus];
-      const who = this.getAppConfig().profiles.find(({ id }) => id === account)?.label ?? L`Isolada (Lives)`;
+      const who = this.getAppConfig().profiles.find(({ id }) => id === account)?.label ?? L`Separada dos jogos`;
       this.notify(L`${what} resgatado na live de ${state.name} (${state.platform === 'twitch' ? 'Twitch' : 'Kick'}), na conta ${who}.`);
     } else {
       const reason = answer === 'clicked' ? 'unconfirmed' : answer;
@@ -1742,8 +1769,11 @@ export class LiveManager {
         // Closed, hibernated or moved to another session while the pages answered.
         if (this.panels.get(panel.state.channelId) !== panel) continue;
         const listed = this.discoveredChannels.find((channel) => channel.id === panel.state.channelId)?.live;
-        const live = judgeLook(seen, listed, panel.state.playerStatus === 'playing');
-        if (live === null) continue;
+        const live = judgeLook(seen, listed, panel.state.playerStatus === 'playing' || panel.state.playerStatus === 'player-muted');
+        if (live === null) {
+          if (seen.reached && Date.now() - panel.loadedAt >= UNSURE_RELOAD_MS) this.reviveIfStuck(panel);
+          continue;
+        }
         panel.state.live = live;
         if (live) {
           panel.offSince = undefined;
@@ -1771,6 +1801,8 @@ export class LiveManager {
     if (this.disposed) return;
     await this.discoverChannels(true, true).catch(() => {});
     this.startTriedAt = 0;
+    // One that ended with nothing to put in its place: another partner may have started now.
+    if (this.check.waiting.some((id) => this.panels.has(id))) this.checkSoon(0);
     await this.openAtStart();
   }
 
@@ -1795,17 +1827,49 @@ export class LiveManager {
   private reloadOnItsChannel(panel: LivePanel): void {
     const { state, view } = panel;
     state.isCrashed = false;
-    if (state.raidedTo === null) view.webContents.reload();
+    // Raided away, or on a page of the site that is not the channel's: loading that one again would keep it there.
+    if (state.raidedTo === null && parseInterceptableLiveChannelUrl(view.webContents.getURL()) !== null) view.webContents.reload();
     else void view.webContents.loadURL(this.channelOf(panel).url).catch(() => {});
   }
 
   /** A live stream that is not playing, or a page that went to another channel, is loaded again. */
   private reviveIfStuck(panel: LivePanel): void {
     const { state, view } = panel;
-    if (view.webContents.isDestroyed() || state.isLoading || this.focusedChannelId === state.channelId) return;
+    if (view.webContents.isDestroyed() || state.isLoading || this.isWatching(panel)) return;
+    // Open on the screen and paused by hand: it stays so while the person is at the PC, even in another window.
+    const byHand = this.focusedChannelId === state.channelId && state.playerStatus === 'paused' && panel.frozenLooks === 0;
+    if (byHand && state.raidedTo === null && powerMonitor.getSystemIdleTime() < AWAY_AFTER_S) return;
     const playing = state.playerStatus === 'playing' || state.playerStatus === 'player-muted';
     if (state.raidedTo === null && (playing || Date.now() - panel.loadedAt < STUCK_AFTER_MS)) return;
     this.reloadOnItsChannel(panel);
+  }
+
+  /**
+   * A page that did not open, closed or stopped answering earns nothing: it is loaded again, a few at a time,
+   * whatever the live checks are set to and even on the screen, where there is nothing to interrupt.
+   */
+  private retryFailed(): void {
+    const now = Date.now();
+    let started = 0;
+    for (const panel of this.panels.values()) {
+      const { state, view } = panel;
+      const wc = view.webContents;
+      if (started >= RETRIES_PER_LOOK) return;
+      if (wc.isDestroyed()) continue;
+      if (!state.isCrashed && now - panel.answeredAt >= (state.isLoading ? LOADING_HUNG_AFTER_MS : HUNG_AFTER_MS)) {
+        // A stuck process would not take a new page either: it has to end first, and that takes a moment.
+        // Measured: a page asked for right away goes down with it. The next look loads it.
+        panel.answeredAt = now;
+        wc.forcefullyCrashRenderer();
+        Object.assign(state, { isCrashed: true, isLoading: false, playerStatus: 'unknown' });
+        continue;
+      }
+      if (state.isLoading || (!state.isCrashed && state.errorText === null)) continue;
+      if (now - panel.loadedAt < Math.min(panel.retryMaxMs, RETRY_FIRST_MS * 2 ** panel.failedTries)) continue;
+      panel.failedTries += 1;
+      started += 1;
+      this.reloadOnItsChannel(panel);
+    }
   }
 
   /** Puts another live stream in the place of each one that ended; answers which found none. */
@@ -1854,7 +1918,10 @@ export class LiveManager {
     const free = [...this.panels.values()].filter((panel) => panel.account === account && !this.isWatching(panel));
     const full = this.openOf(account).length >= (this.slots().find(({ id }) => id === account)?.max ?? 0);
     // A favorite opened before going live holds no place either, but it only leaves when there is no other.
-    const ended = free.find((panel) => panel.offSince !== undefined) ?? (full ? free.find((panel) => panel.state.live === false) : undefined);
+    // Off in a single look is not ended yet: it keeps its place until the second one.
+    const ended =
+      free.find((panel) => panel.offSince !== undefined && Date.now() - panel.offSince >= LIVE_CONFIRM_MS * 0.75) ??
+      (full ? free.find((panel) => panel.offSince === undefined && panel.state.live === false) : undefined);
     if (!ended && full) return false;
     return ended ? this.swapPanel(ended, channel) : this.openChannelInternal(channel, account);
   }
@@ -1877,11 +1944,19 @@ export class LiveManager {
     return true;
   }
 
+  private lastMain = '';
   /** Streams of an account that was removed from the hub or turned off have no place anymore. */
   private dropOrphans(): void {
     const known = new Set(this.slots().map(({ id }) => id));
     const gone = this.openOrder.filter((id) => !known.has(this.panels.get(id)?.account ?? ''));
-    if (gone.length > 0) this.closeSome(gone);
+    if (gone.length === 0) {
+      this.lastMain = this.mainAccount;
+      return;
+    }
+    this.closeSome(gone);
+    // The main account itself was removed: the new one fills its places.
+    if (this.lastMain !== this.mainAccount && this.openOf(this.mainAccount).length === 0) this.filling = true;
+    this.lastMain = this.mainAccount;
   }
 
   private closeSome(ids: readonly string[]): void {
@@ -1925,7 +2000,10 @@ export class LiveManager {
     this.polledAt = Date.now();
     if (gap > SLEPT_AFTER_MS) {
       // The PC slept: that time earned nothing, and the network needs a moment before the first look.
-      for (const panel of this.panels.values()) panel.earnedAt += gap;
+      for (const panel of this.panels.values()) {
+        panel.earnedAt += gap;
+        panel.answeredAt += gap;
+      }
       this.checkedAt = Date.now();
       this.recheckAt = null;
       this.checkSoon(AFTER_SLEEP_MS);
@@ -1939,6 +2017,7 @@ export class LiveManager {
     void this.openAtStart();
     const due = this.checkEveryMs() > 0 && Date.now() - this.checkedAt >= this.checkEveryMs();
     if (due || (this.recheckAt !== null && Date.now() >= this.recheckAt)) void this.checkOpenLives();
+    this.retryFailed();
     let changed = false;
     await Promise.all(
       [...this.panels.values()].map(async (panel) => {
@@ -1946,39 +2025,54 @@ export class LiveManager {
         if (wc.isDestroyed() || panel.state.isCrashed) return;
         const wasAsleep = panel.state.asleep === true;
         try {
-          const look = readPlayerLook(
-            await Promise.race([wc.executeJavaScript(READ_PLAYER_JS), new Promise((resolve) => setTimeout(() => resolve(null), 1500))]),
-          );
+          const asked: Promise<unknown> = wc.executeJavaScript(READ_PLAYER_JS);
+          void asked.then(() => (panel.answeredAt = Date.now()), () => {});
+          const look = readPlayerLook(await Promise.race([asked, new Promise((resolve) => setTimeout(() => resolve(null), 1500))]));
           const seen = look?.status ?? panel.state.playerStatus;
           const videoTime = look?.time ?? null;
           const frozen = seen === 'playing' && videoTime !== null && videoTime === panel.videoTime;
-          const still = look !== null && look.status !== 'unknown' && videoTime !== null && videoTime === panel.videoTime;
+          // Two looks almost together find the same time in a video that plays.
+          const still = elapsed > pollMs / 2 && look !== null && look.status !== 'unknown' && videoTime !== null && videoTime === panel.videoTime;
+          const moved = (seen === 'playing' || seen === 'player-muted') && videoTime !== null && panel.videoTime !== null && videoTime !== panel.videoTime;
+          if (moved && panel.reloadWant?.reason === 'stopped') panel.reloadWant = undefined;
+          if (moved && Date.now() - panel.loadedAt >= RETRY_FORGET_MS) panel.failedTries = 0;
           if (!frozen) panel.frozenLooks = 0;
           else if (elapsed > pollMs / 2) panel.frozenLooks += 1;
           panel.videoTime = videoTime;
           const status = frozen && panel.frozenLooks >= FROZEN_LOOKS ? 'paused' : seen;
           if (status !== panel.state.playerStatus) {
+            // It was playing and stopped: whether it ended or got stuck is asked soon, not at the next round. A pause made on the screen is not.
+            const stopped = (status === 'paused' || status === 'unknown') && (panel.state.playerStatus === 'playing' || panel.state.playerStatus === 'player-muted');
+            if (stopped && !(panel.displayed && seen === 'paused') && Date.now() - panel.loadedAt >= STUCK_AFTER_MS) this.checkSoon(STOPPED_WAIT_MS);
             panel.state.playerStatus = status;
             changed = true;
           }
-          if (panel.state.raidedTo === null && panel.state.live !== false && (status === 'playing' || status === 'player-muted')) addLiveGain(this.log, 'watchedMs', panel.state.channelId, elapsed, Date.now());
+          if (look !== null && panel.state.raidedTo === null && panel.state.live !== false && (status === 'playing' || status === 'player-muted')) addLiveGain(this.log, 'watchedMs', panel.state.channelId, elapsed, Date.now());
           this.noteLook(panel, look, gap);
-          if (look !== null && look.others > 0) {
+          if (look !== null && panel.state.platform === 'kick') {
             panel.otherVideos = look.others;
-            if (!panel.displayed && (this.livesConfig.ecoMode ?? true)) void wc.executeJavaScript(PAUSE_KICK_EXTRAS_JS).catch(() => undefined);
+            if (look.others > 0 && !panel.displayed && (this.livesConfig.ecoMode ?? true)) void wc.executeJavaScript(PAUSE_KICK_EXTRAS_JS).catch(() => undefined);
           }
           const id = panel.state.channelId;
+          // Off the air nothing is earned: that time does not count as playing without earning.
+          if (panel.state.live === false) panel.earnedAt = Math.min(Date.now(), panel.earnedAt + elapsed);
           const earning = this.isEarning(panel);
+          const kept = this.sleepless.get(id);
+          if (kept?.why === 'video') {
+            if (!moved) kept.at = Date.now();
+            else if (Date.now() - kept.at >= SLEEP_AGAIN_MS && (this.videoStops.get(id) ?? 0) <= SLEEP_AGAIN_TIMES) this.sleepless.delete(id);
+          }
           if (sleepWasNotIt(this.sleepless.get(id), earning, Date.now())) {
             this.sleepless.delete(id);
             this.poor.add(id);
           }
           if (sleepBroke({ asleep: wasAsleep, answered: look !== null, paused: seen === 'paused', still, earning: this.poor.has(id) ? null : earning })) {
-            // Never risk the points of a stream: it stays awake, until the app closes when the video itself stopped.
+            // Never risk the points of a stream: it stays awake, see SLEEP_AGAIN_MS when the video itself stopped.
             const video = look === null || seen === 'paused' || still;
+            if (video) this.videoStops.set(id, (this.videoStops.get(id) ?? 0) + 1);
             this.sleepless.set(id, { why: video ? 'video' : 'points', at: Date.now() });
             // Waking does not start a stopped video: its page loads again, live checks or not.
-            if (seen === 'paused' || still) panel.reloadWant = { reason: 'stopped', after: Date.now() };
+            if (seen === 'paused' || still) panel.reloadWant = { reason: 'stopped', after: Date.now() + STOPPED_WAIT_MS };
           }
           this.applySleep(panel);
           await this.claimChest(panel);
@@ -2309,6 +2403,9 @@ export class LiveManager {
       earnedAt: Date.now(),
       openedAt: Date.now(),
       loadedAt: Date.now(),
+      failedTries: 0,
+      retryMaxMs: RETRY_PAGE_MAX_MS,
+      answeredAt: Date.now(),
       highLooks: 0,
       qualityFixedAt: 0,
       qualityTries: 0,
@@ -2374,6 +2471,7 @@ export class LiveManager {
       // The chest is gone because the page is, not because it was claimed.
       panel.chestClicked = false;
       panel.loadedAt = Date.now();
+      panel.answeredAt = Date.now();
       panel.reloadWant = undefined;
       panel.highLooks = 0;
       panel.frames = null;
@@ -2404,16 +2502,21 @@ export class LiveManager {
       }, 2500);
     });
     webContents.on('did-fail-load', (_event, code, description, _url, isMainFrame) => {
-      if (isMainFrame && code !== -3) update({ isLoading: false, errorText: description });
+      if (!isMainFrame || code === -3) return;
+      // Down to -199 it is the connection; past that, the site refused and is asked less often.
+      panel.retryMaxMs = code > -200 ? RETRY_NETWORK_MAX_MS : RETRY_PAGE_MAX_MS;
+      update({ isLoading: false, errorText: description, playerStatus: 'unknown' });
     });
     webContents.on('page-title-updated', (_event, title) => update({ title }));
     webContents.on('did-navigate', (_event, url) => {
-      update({ url, isCrashed: false });
+      update({ url, isCrashed: false, errorText: null });
       followChannel(url);
       const targetZoom = this.currentTargetZoom(channel.platform);
       if (!webContents.isDestroyed()) webContents.setZoomFactor(targetZoom);
     });
+    webContents.once('destroyed', () => this.pageClosedItself(panel));
     webContents.on('render-process-gone', (_event, details) => {
+      panel.retryMaxMs = RETRY_PAGE_MAX_MS;
       update({ isCrashed: true, isLoading: false, errorText: details.reason, playerStatus: 'unknown' });
     });
     webContents.on('before-input-event', (event, input) => {
@@ -2451,11 +2554,35 @@ export class LiveManager {
     if (!this.window.isDestroyed()) {
       this.window.contentView.removeChildView(panel.view);
     }
-    if (!panel.view.webContents.isDestroyed()) {
-      liveEcoBlockedWebContentsBySession.get(panel.view.webContents.session)?.delete(
-        panel.view.webContents.id,
-      );
-      panel.view.webContents.close();
+    // A page that closed itself takes view.webContents away with it.
+    const contents = panel.view.webContents as WebContents | undefined;
+    if (contents && !contents.isDestroyed()) {
+      liveEcoBlockedWebContentsBySession.get(contents.session)?.delete(contents.id);
+      contents.close();
     }
+  }
+
+  /** The page closed itself: the same channel opens again in its place, up to 3 times in 10 minutes. */
+  private pageClosedItself(panel: LivePanel): void {
+    const id = panel.state.channelId;
+    if (this.disposed || this.window.isDestroyed() || this.panels.get(id) !== panel) return;
+    const now = Date.now();
+    const recent = (this.closedItself.get(id) ?? []).filter((at) => now - at < 10 * 60_000);
+    this.closedItself.set(id, [...recent, now]);
+    if (recent.length < 3) {
+      if (this.swapPanel(panel, this.channelOf(panel))) {
+        // The same stream: what was known about it goes on, ended or not.
+        const next = this.panels.get(id)!;
+        next.seenLive = panel.seenLive;
+        next.offSince = panel.offSince;
+        next.state.live = panel.state.live;
+      }
+      this.layout();
+      return;
+    }
+    // It insists: another stream may take the place, as when the hub opens.
+    this.filling = true;
+    this.closeSome([id]);
+    this.notify(L`A live de ${panel.state.name} se fechou sozinha várias vezes e saiu da lista.`);
   }
 }

@@ -30,7 +30,7 @@ async function download(url: string): Promise<string> {
  */
 /**
  * Cores for an analysis the person asked for. While the PC is in use, 12 (the simulator then runs 6 workers
- * at low priority: about 5 minutes an account, two cores left for games and streams, João 21/12); idle for
+ * at low priority: about 5 minutes an account, two cores left for games and streams, the owner's choice); idle for
  * 5 minutes or in night mode, all of them. The answer is the same either way: the analysis counts fights, not time.
  */
 export function personAnalysisCores(idleSeconds: number, night: boolean): number {
@@ -50,7 +50,16 @@ export function leanValorCode(source: string): string {
 }
 
 /** The public code of the build on air, kept on this PC; offline, the last one that worked. */
-export async function loadValorGame(folder: string): Promise<ValorGameCode> {
+export function loadValorGame(folder: string): Promise<ValorGameCode> {
+  let now = loading.get(folder);
+  if (!now) loading.set(folder, (now = fetchValorGame(folder).finally(() => loading.delete(folder))));
+  return now;
+}
+
+/** By folder: who asks while it downloads waits for the same download. */
+const loading = new Map<string, Promise<ValorGameCode>>();
+
+async function fetchValorGame(folder: string): Promise<ValorGameCode> {
   const file = path.join(folder, 'jogo.json');
   let kept: ValorGameCode | null = null;
   try {
@@ -63,9 +72,14 @@ export async function loadValorGame(folder: string): Promise<ValorGameCode> {
     if (!live) throw new Error('build not found');
     if (kept?.build === live.build) return kept;
     const game = { build: live.build, arquivos: await Promise.all(live.urls.map(download)) };
-    await fs.promises.mkdir(folder, { recursive: true });
-    await fs.promises.writeFile(`${file}.tmp`, JSON.stringify(game), 'utf8');
-    await fs.promises.rename(`${file}.tmp`, file);
+    try {
+      await fs.promises.mkdir(folder, { recursive: true });
+      await fs.promises.writeFile(`${file}.tmp`, JSON.stringify(game), 'utf8');
+      await fs.promises.rename(`${file}.tmp`, file);
+    } catch (error) {
+      // A full disk, for example: the code is in memory, and is downloaded again next time.
+      console.error('[valoridle] game code not kept:', error);
+    }
     return game;
   } catch (error) {
     if (kept) return kept;

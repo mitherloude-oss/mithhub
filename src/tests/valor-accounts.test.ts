@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { afterEach, describe, it, mock } from 'node:test';
 import type { WebContents } from 'electron';
 import { createExclusive } from '../main/valor-actions';
+import * as lab from '../main/valor-lab';
 import { ValorIdleManager } from '../main/valoridle';
 
 const until = async (ready: () => boolean): Promise<void> => {
@@ -10,7 +11,7 @@ const until = async (ready: () => boolean): Promise<void> => {
 };
 
 /** A game page that obeys the hub's clicks; `deaf` ignores them. */
-function page(options: { deaf?: boolean; market?: unknown[]; fight?: string; needs?: string } = {}) {
+function page(options: { deaf?: boolean; market?: unknown[]; offers?: unknown[]; dia?: string; fight?: string; needs?: string } = {}) {
   const save = { party: [1], heroes: [{ id: 1, a: 0, r: 4, b: [1, 1, 1, 1, 1, 1], lv: 5, ab: [0, 1], eq: {} }], items: [], prog: { cur: 60, max: 60, auto: true }, pad: 'x'.repeat(300) };
   const pressed: unknown[] = [];
   const saved: boolean[] = [];
@@ -22,9 +23,9 @@ function page(options: { deaf?: boolean; market?: unknown[]; fight?: string; nee
     isLoadingMainFrame: () => false,
     getURL: () => 'https://valoridle.com.br/',
     executeJavaScriptInIsolatedWorld: (_world: number, [{ code }]: Array<{ code: string }>) => {
-      if (code.includes('SITE_BUILD')) return Promise.resolve({ save: JSON.stringify(save), build: 'x', market: options.market ?? [] });
+      if (code.includes('SITE_BUILD')) return Promise.resolve({ save: JSON.stringify(save), build: 'x', market: options.market ?? [], dia: options.dia });
       if (code.includes('readValorMarketPage')) return Promise.resolve({ tab: 'buy', ready: true, error: '', more: false, shown: 0, kind: '', query: '', filters: {} });
-      if (code.includes('readValorMarket')) return Promise.resolve([]);
+      if (code.includes('readValorMarket')) return Promise.resolve(options.offers ?? []);
       if (code.includes('pressValorMarket')) return Promise.resolve(true);
       if (code.includes('mode-tag')) return Promise.resolve({ tab: 'jogar', fight: options.fight ?? '', needs: options.needs ?? null, inputAt: 0 });
       // Asks the game to write the save now: changes nothing, and keeps the window the person has open.
@@ -121,6 +122,20 @@ describe('valoridle with several accounts', () => {
     assert.match(stateOf('a').error ?? '', /Nenhum anúncio/);
     assert.match(stateOf('closed').error ?? '', /Não achei o save/);
     await assert.rejects(hub.applySwaps(['a'], false), /Analise esta conta primeiro/);
+  });
+
+  it('tells the Market search the diamonds of the screen, which the save never has', async () => {
+    const offer = { id: 'x', by: 1, pot: 0, kind: 'item', name: 'Bota', r: 4, info: 'Bota', lines: ['+50 Defesa'], bars: [], price: 10, cur: 'dia', mode: 'compra', mine: false };
+    const asked: unknown[] = [];
+    mock.method(lab, 'leanValorGame', () => Promise.resolve({ build: 'x', json: '{}' }));
+    mock.method(lab, 'startValorLab', (_game: unknown, { files }: { files: Record<string, string> }) => {
+      if (files.market) asked.push((JSON.parse(files.save) as { dia?: unknown }).dia);
+      return { result: Promise.reject(new Error('enough')), stop: () => {}, cores: 2 };
+    });
+    const hub = open({ a: page({ offers: [offer], dia: '1,5K' }), b: page({ offers: [offer], dia: '' }) });
+    await hub.analyze(['a', 'b'], 'market');
+    await until(() => ['a', 'b'].every((id) => stateOf(id).status === 'idle'));
+    assert.deepEqual(asked, [1500, null]);
   });
 
   it('reads the Market in an account with nothing going on, whatever the first one is doing', async () => {

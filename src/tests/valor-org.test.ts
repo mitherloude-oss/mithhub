@@ -111,6 +111,14 @@ describe('valoridle general analysis', () => {
     assert.deepEqual([share({ vs: 'selo' }).feeds[0].from, share({ vs: 'selo' }).feeds[0].id], ['', 1]);
   });
 
+  it('says where else the hero that gives its EXP is used', () => {
+    const one = new ValorShare([account(1, [hero(1, 1, { lv: 120 }), hero(2, 2, { lv: 1 })], [], { gbt: [1], twt: [1] }), account(2, [hero(1, 1)], [])]);
+    one.settle(0, { party: [2], heroes: {} });
+    one.settle(1, { party: [1], heroes: {} });
+    const [feed] = one.account(0, one.moves(0), null, 0).feeds;
+    assert.deepEqual([feed.id, feed.uses], [1, ['team', 'guild', 'tower']]);
+  });
+
   it('tells which trades were made, and survives the disk', async () => {
     const all = accounts();
     const report = await analyzeOrg(all, lab().run, options);

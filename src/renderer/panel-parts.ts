@@ -38,13 +38,14 @@ export function group(title: string, lines: ReadonlyArray<Part>, open = false): 
 
 /** A number before and after; green when it grows, red when it falls. */
 export function compare(label: string, before: string, after: string, change: number): HTMLElement {
-  const tone = change > 0 ? 'up' : change < 0 ? 'down' : 'same';
+  // Two numbers that read the same are not a gain to show: 4,7 k → 4,7 k.
+  const tone = before === after || change === 0 ? 'same' : change > 0 ? 'up' : 'down';
   return h(
     'div',
     `pn-tile pn-tile--${tone}`,
     h('span', 'pn-tile-label', label),
     h('b', '', tone === 'same' ? after : h('span', '', h('small', '', `${before} → `), after)),
-    h('span', 'pn-tile-change', tone === 'same' ? L`sem mudança` : tone === 'up' ? L`melhora` : L`piora`),
+    h('span', 'pn-tile-change', tone === 'same' ? (change === 0 ? L`sem mudança` : L`quase igual`) : tone === 'up' ? L`melhora` : L`piora`),
   );
 }
 

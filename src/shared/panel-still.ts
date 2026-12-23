@@ -8,8 +8,14 @@
 export const STILL_AFTER_MS = 60_000;
 /** A page just loaded, or just left by a job of the hub, stays live this long. */
 export const STILL_LOAD_MS = 45_000;
-/** Each picture is taken again this often. */
-export const STILL_REFRESH_MS = 30_000;
+/**
+ * Each picture is taken again this often. Not less: the page has to be shown for it, and each time
+ * ValorIdle is shown and hidden it calls its server, at times with its whole save. A sleeping page would give a
+ * picture without that, but with the stage and the gold of when it fell asleep.
+ */
+export const STILL_REFRESH_MS = 5 * 60_000;
+/** After a picture that did not come out, the page stays live this long. */
+export const STILL_RETRY_MS = 30_000;
 /** How often the panels are looked at; at most one picture is taken each time. */
 export const STILL_TICK_MS = 5_000;
 

@@ -73,8 +73,8 @@ export class AddGameWindow {
     this.info = null;
     this.link.value = '';
     this.name.value = '';
-    const most = Math.min(4, state.config.profiles.length);
-    this.count.replaceChildren(...Array.from({ length: most }, (_, i) => new Option(i === 0 ? L`1 conta` : L`${i + 1} contas`, String(i + 1))));
+    this.count.value = '1';
+    this.offerAccounts(4);
     this.refresh();
     this.root.classList.remove('hidden');
     await this.api.setModalOpen(true);
@@ -89,6 +89,14 @@ export class AddGameWindow {
     this.run(this.api.setModalOpen(false));
   }
 
+  /** As many accounts as the hub has and the game takes; a choice that still fits is kept. */
+  private offerAccounts(limit: number): void {
+    const most = Math.max(1, Math.min(4, limit, this.state?.config.profiles.length ?? 1));
+    const chosen = Math.min(most, Number(this.count.value) || 1);
+    this.count.replaceChildren(...Array.from({ length: most }, (_, i) => new Option(i === 0 ? L`1 conta` : L`${i + 1} contas`, String(i + 1))));
+    this.count.value = String(chosen);
+  }
+
   private async inspect(turn: number): Promise<void> {
     const text = this.link.value.trim();
     if (!text) return;
@@ -97,6 +105,7 @@ export class AddGameWindow {
     if (turn !== this.asked || !this.open) return;
     this.info = info;
     if (info) this.name.value = info.name;
+    this.offerAccounts(info?.maxProfiles ?? 4);
     this.refresh(info === null);
   }
 

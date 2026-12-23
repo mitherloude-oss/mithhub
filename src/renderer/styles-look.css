@@ -30,11 +30,11 @@ body[data-game='valoridle'] {
 }
 
 :root[data-theme='light'] body[data-game='pokeidle'] {
-  --game: #d9482b;
+  --game: #d14529;
 }
 
 :root[data-theme='light'] body[data-game='valoridle'] {
-  --game: #1f7fd1;
+  --game: #1d79c7;
 }
 
 :root[data-theme='light'] body {

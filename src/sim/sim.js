@@ -32,7 +32,8 @@ function abrir(savePath) {
   // Pet de medir (pets.js): um bônus só, no tamanho de um Supremo. O jogo recusa, porque um Supremo de verdade tem mais.
   if (__ev('typeof petBad')==='function') __ev('petBad=(function(o){return function(p){return p&&p.medir?null:o(p)}})(petBad)');
   // equipe: conta também EXP, ouro e movimento, que a foto do jogo deixa de fora (pets.js).
-  globalThis.__fotos = function(ids){ return (ids||S.party).map(id=>tpSnap(heroMap.get(id),1,__eq)); };
+  // Vaga vazia do time (0 ou null) não luta, como no jogo.
+  globalThis.__fotos = function(ids){ return (ids||S.party).filter(Boolean).map(id=>tpSnap(heroMap.get(id),1,__eq)); };
   globalThis.__luta = function(A, stage, seed){
     const r = campSim(A, seed, stage);
     return r;

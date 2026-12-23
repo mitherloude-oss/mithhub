@@ -130,6 +130,8 @@ export interface ValorAnalysisResult {
   overBudget?: string[];
   /** False when the search ended before running out of changes: asking again may find more. */
   settled?: boolean;
+  /** Places of the team with nobody: the analysis only swaps, so it does not fill them. */
+  emptyPlaces?: number;
   /** Balance in diamonds and gold, and what the suggested buys cost in each. */
   balance?: string;
   /** The best use of each rare piece that is still free and what it would lose or gain there, as the tool writes it. */
@@ -544,6 +546,7 @@ export function parseValorAnalysis(text: string, finishedAt: number, seconds: nu
     carries: lines(raw.carrega),
     overBudget: lines(raw.caros),
     settled: raw.convergiu !== false,
+    emptyPlaces: num(raw.vazias),
     balance: typeof raw.saldo === 'string' && raw.saldo ? raw.saldo : undefined,
     spareItems: lines(raw.paradas),
     skipped: { items: num(dict(raw.cortes).itens), heroes: num(dict(raw.cortes).herois), copies: num(dict(raw.cortes).copias) },

@@ -55,6 +55,18 @@ export class ValorLight {
     clearInterval(this.timer);
   }
 
+  /** What is not on the disk (full, for example) is tried again at the next look, or our own choice would pass for the player's. */
+  private unsaved = false;
+
+  private save(): void {
+    try {
+      writeDataFile(this.file, JSON.stringify(Object.fromEntries(this.before)));
+      this.unsaved = false;
+    } catch {
+      this.unsaved = true;
+    }
+  }
+
   /** Night mode; it follows the "light fight" option, so an account where it is off stays untouched. */
   setNight(on: boolean): void {
     if (this.night === on) return;
@@ -63,6 +75,7 @@ export class ValorLight {
   }
 
   sync(): void {
+    if (this.unsaved) this.save();
     const enabled = this.enabled();
     if (!enabled && this.before.size === 0) return;
     for (const panel of this.panels()) {
@@ -109,7 +122,7 @@ export class ValorLight {
       const keep = rememberValorScreen(this.before.get(profileId), was, want);
       if (keep) this.before.set(profileId, keep);
       else this.before.delete(profileId);
-      writeDataFile(this.file, JSON.stringify(Object.fromEntries(this.before)));
+      this.save();
     } catch {
       // Only an economy: tried again later.
     } finally {

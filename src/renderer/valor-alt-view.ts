@@ -27,10 +27,16 @@ function trades(moves: readonly ValorAltMove[]): ValorAltMove[][] {
 
 const useName = (use: ValorAltUse): string => ({ team: L`no time`, pvp: L`no PvP`, guild: L`no Boss da Guild`, tower: L`na Torre`, preset: L`em equipe salva`, expedition: L`em expedição` })[use];
 
+/** Every team it is in. A saved team is only told when it is the only one: nearly every hero is in one. */
+export const placesOf = (uses: readonly ValorAltUse[]): string => {
+  const live = uses.filter((use) => use !== 'preset');
+  return (live.length > 0 ? live : uses).map(useName).join(', ');
+};
+
 /** One thing that leaves an account; in yellow, where it has to leave first. */
 export function moveLine({ kind, id, name, r, level, refine, wornBy, uses }: ValorAltMove): HTMLElement {
   const detail = kind === 'hero' ? L`nível ${level}` : refine > 0 ? `+${refine}` : '';
-  const first = wornBy ? L`com ${wornBy}` : uses.length > 0 ? useName(uses[0]) : '';
+  const first = wornBy ? L`com ${wornBy}` : placesOf(uses);
   return h(
     'div',
     'pn-line',
@@ -95,7 +101,7 @@ export class ValorAltView {
       h('p', 'sv-dim', this.plan === 'items' ? L`Fica com os heróis de hoje: o ganho não depende de subir nível.` : L`Pode trocar heróis do time. Um herói que chega em nível baixo precisa subir antes de render.`),
       changed.length > 0 ? notice('warn', L`Desatualizada: mudou depois da análise em ${changed.map(this.labelOf).join(', ')}. Faça de novo antes de transferir.`) : null,
       closed.length > 0 ? notice('warn', L`Não entraram nesta análise: ${closed.map(this.labelOf).join(', ')}.`) : null,
-      report.ownChanges > 0 ? notice('warn', L`${this.labelOf(main)} ainda tem ${report.ownChanges} mudanças a fazer só com o que já é dela. Use "Analisar conta" nela primeiro: o ganho abaixo já conta com isso feito.`) : null,
+      report.ownChanges > 0 ? notice('warn', L`${this.labelOf(main)} ainda tem mudanças a fazer só com o que já é dela (${report.ownChanges}). Use "Analisar conta" nela primeiro: o ganho abaixo já conta com isso feito.`) : null,
       noVip.length > 0 && count > 0 ? notice('warn', L`O jogo só deixa trocar entre contas com VIP. Sem VIP agora: ${noVip.map(this.labelOf).join(', ')}.`) : null,
       count === 0 ? notice('good', L`Nada das outras contas melhora o time de ${this.labelOf(main)}: não transfira nada.`) : null,
       ...(count > 0 ? gain : []),

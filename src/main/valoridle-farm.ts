@@ -6,6 +6,8 @@ import type { ValorGameDeps } from './valor-actions';
 import { dataFile } from './valoridle';
 
 interface Deps extends ValorGameDeps {
+  /** The routine look, without waking a sleeping page; `inspect` when not given. */
+  glance?: ValorGameDeps['inspect'];
   /** Accounts with the farm switched on. */
   enabled: () => string[];
   turnOff: (profileId: string) => void;
@@ -146,8 +148,7 @@ export class ValorFarm {
       this.deps.onChange();
     };
     try {
-      await this.deps.wake?.(profileId).catch(() => undefined);
-      const page = await this.deps.inspect(profileId);
+      const page = await (this.deps.glance ?? this.deps.inspect)(profileId);
       if (!page) return show('waiting', L`Esperando a conta abrir no hub.`);
       if (page.needs === 'human') {
         const text = L`O jogo pediu uma verificação de humano: parei tudo. Responda no jogo.`;
@@ -184,21 +185,25 @@ export class ValorFarm {
       const { action, memory, text, detail, event } = decideFarm(read, account.memory, now);
       if (action.kind !== 'stay') {
         const pressed = await this.deps
-          .runExclusive(profileId, async () => {
+          .runExclusive(profileId, async (): Promise<'done' | 'busy' | 'person'> => {
             await this.deps.wake?.(profileId).catch(() => undefined);
             // A refine or a swap may have held the turn: the person or the farm itself may be elsewhere now.
             const still = await this.deps.inspect(profileId);
-            if (this.disposed || !this.deps.enabled().includes(profileId) || !still || still.needs || still.fight) return false;
+            // Switched off and on meanwhile: another look has this account now.
+            if (this.disposed || this.accounts.get(profileId) !== account || !this.deps.enabled().includes(profileId) || !still || still.needs || still.fight) return 'busy';
+            // The simulation and the turn may have taken minutes, and the save on disk is up to 30 s old: only the touch tells.
+            if ((this.deps.now ?? Date.now)() - Math.max(still.inputAt, this.deps.inputAt?.(profileId) ?? 0) < PERSON_MS) return 'person';
             const then = readFarm((await this.deps.read(profileId)) ?? '');
-            if (then?.stage !== read.stage || then.advancing !== read.advancing) return false;
+            if (then?.stage !== read.stage || then.advancing !== read.advancing) return 'busy';
             // The person's apply or pets went first: the choice was made for the old team.
-            if (then.setup !== read.setup || (then.power !== read.power && !samePower(then.power, read.power))) return false;
+            if (then.setup !== read.setup || (then.power !== read.power && !samePower(then.power, read.power))) return 'busy';
             for (const step of valorStageActions(action.kind === 'stage' ? action.stage : null)) await this.deps.press(profileId, step);
-            return true;
+            return 'done';
           })
-          .catch(() => false);
+          .catch(() => 'busy' as const);
         // Not pressed, not decided: the next look starts from the same place.
-        if (!pressed) return show('waiting', L`Esperando outra ação desta conta terminar.`);
+        if (pressed === 'person') return show('waiting', L`Você está mexendo no jogo: espero 2 minutos sem toque.`);
+        if (pressed !== 'done') return show('waiting', L`Esperando outra ação desta conta terminar.`);
       }
       const moved = event !== null || memory.phase !== account.memory.phase || memory.stage !== account.memory.stage || memory.block !== account.memory.block;
       account.memory = memory;

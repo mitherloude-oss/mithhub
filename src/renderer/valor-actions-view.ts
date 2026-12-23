@@ -7,7 +7,7 @@ import { h } from './eco-views.js';
 import { compactNumber } from './format.js';
 import { L } from './messages.js';
 import { card, choices, group, howItWorks, notice, progress, rarityChip, risk } from './panel-parts.js';
-import { patch } from './simple-view.js';
+import { keepFolds, patch } from './simple-view.js';
 
 const GAME_ID = 'valoridle';
 
@@ -79,18 +79,27 @@ export class ValorActionsView {
   ) {}
 
   update(state: ViewerStateSnapshot, profileId: ProfileId, tool: ValorActionTool): void {
-    if (tool !== this.tool || profileId !== this.profileId) for (const view of this.accounts.values()) view.confirming = null;
+    const same = tool === this.tool && profileId === this.profileId;
+    if (!same) for (const view of this.accounts.values()) view.confirming = null;
     Object.assign(this, { state, profileId, tool });
     if (tool !== 'farm') for (const id of this.targets()) this.ask(id);
     const { jobs, farm } = state.valorActions;
     const game = state.config.games.find((g) => g.id === GAME_ID);
-    const key = [tool, profileId, this.refineTo, this.fuseTo, this.fuseKind, this.everyone, state.config.language, jobs, farm, game?.valorFarmByProfile, game?.profileIds, [...this.accounts], this.suggestions(state, profileId)];
-    patch(this.root, key, () => {
+    const key = [tool, profileId, this.refineTo, this.fuseTo, this.fuseKind, this.everyone, state.config.language, jobs, farm, game?.valorFarmByProfile, game?.profileIds, state.config.profiles.map(({ label }) => label),
+      // Only what is drawn: `asked` changes with every save, with the same numbers on screen.
+      [...this.accounts].map(([id, { plan, error, confirming }]) => [id, plan, error, confirming]),
+      this.targets().map((id) => [id, this.suggestions(state, id)?.refine, this.suggestions(state, id)?.transfers, Boolean(state.valorIdle.analyses[id]?.pets)]),
+    ];
+    const draw = (): void => patch(this.root, key, () => {
       this.footParts = [];
       const body = tool === 'refine' ? [...this.refineView(), ...this.transferView()] : tool === 'fuse' ? this.fuseView() : this.farmView();
-      this.foot.replaceChildren(...this.footParts);
+      const drawFoot = (): void => this.foot.replaceChildren(...this.footParts);
+      if (same) keepFolds(this.foot, drawFoot);
+      else drawFoot();
       return body;
     });
+    if (same) keepFolds(this.root, draw);
+    else draw();
   }
 
   private refresh(): void {
@@ -259,7 +268,7 @@ export class ValorActionsView {
         this.run(this.api.valorRefine(id, plan.refine.map(({ itemId, to }) => ({ itemId, to })), { fragments, gold }));
       }
     };
-    if (rows.length > 0) this.footParts.push(...this.confirm('refine', [], rows.length > 1 ? L`Refinar em ${rows.length} contas` : L`Refinar ${rows[0].plan.refine.length} peças`, go, true));
+    if (rows.length > 0) this.footParts.push(...this.confirm('refine', [], rows.length > 1 ? L`Refinar em ${rows.length} contas` : L`Refinar peças (${rows[0].plan.refine.length})`, go, true));
     return [
       this.everyoneButtons(),
       choices([{ value: null as number | null, label: L`Da análise` }, ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((value) => ({ value: value as number | null, label: `+${value}` }))], this.refineTo, (refineTo) => this.set({ refineTo }), L`Refinar até`),
@@ -374,7 +383,7 @@ export class ValorActionsView {
       choices(labels.map((label, i) => ({ value: i + 1, label: names.find((row) => row.rarity === i + 1)?.name ?? label })), this.fuseTo, (fuseTo) => this.set({ fuseTo }), L`Combinar até virar`),
       ...this.jobLines('fuse'),
       ...this.errors(),
-      fresh > 0 ? notice('warn', L`${fresh} novos ainda não foram analisados. Analise a conta antes, para não gastar algo bom.`) : null,
+      fresh > 0 ? notice('warn', L`Novos ainda sem análise: ${fresh}. Analise a conta antes, para não gastar algo bom.`) : null,
       blind.length > 0 ? notice('warn', L`Pets sem análise: ${blind.map((id) => this.name(id)).join(', ')}. Em "Analisar conta", use "Só pets" antes, para o hub guardar os bons.`) : null,
       ...list,
       howItWorks(

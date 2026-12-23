@@ -42,7 +42,7 @@ const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"'
 export function suggestGameName(html: string | null, url: URL): string {
   const title = html?.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]
     ?.replace(/&(#\d+|[a-z]+);/gi, (all, code: string) =>
-      code.startsWith('#') ? String.fromCodePoint(Number(code.slice(1))) : (ENTITIES[code.toLowerCase()] ?? all),
+      code.startsWith('#') ? (Number(code.slice(1)) <= 0x10ffff ? String.fromCodePoint(Number(code.slice(1))) : all) : (ENTITIES[code.toLowerCase()] ?? all),
     )
     .replace(/\s+/g, ' ')
     .trim();

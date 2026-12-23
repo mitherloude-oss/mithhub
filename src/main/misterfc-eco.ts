@@ -282,7 +282,9 @@ export class MisterFcEcoManager {
       });
 
       ws.addEventListener('close', () => {
-        if (session.socket === ws) session.socket = null;
+        // A late end of an old connection must not touch what the new one started.
+        if (session.socket !== ws) return;
+        session.socket = null;
         this.clearTimersAndPending(session);
         if (session.generation !== gen || session.disposed || !session.state.enabled) return;
         session.state.latencyMs = null;

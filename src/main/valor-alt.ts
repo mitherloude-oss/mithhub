@@ -1,7 +1,7 @@
 import { altAccount, altHurts, altKey, altMainVip, altMoves, altTeam, poolAltSave, saveWithoutMoves, type ValorAltAccount, type ValorAltPlan, type ValorAltPlanKind, type ValorAltReport, type ValorAltScore, type ValorAltSource } from '../shared/valor-alt';
 import { parseValorAnalysis } from '../shared/valoridle';
 import { parseValorSetup, saveWithSetup } from '../shared/valoridle-swaps';
-import type { ValorLabRun } from './valor-full';
+import { EMPTY, type ValorLabRun } from './valor-full';
 
 /** The bag is three times bigger than one account: more fights, still under the 25 minutes of a lab. */
 const PLAN_ARGS: Record<ValorAltPlanKind, string[]> = {
@@ -12,8 +12,6 @@ const PLAN_ARGS: Record<ValorAltPlanKind, string[]> = {
 const LOSS_ARGS = { items: ['--itens', 'todos', '--herois', 'nada', '--so', 'itens'], full: ['--itens', 'todos', '--herois', 'todos'] } as const;
 const LOSS_LIMIT = ['--lutas', '8000', '--minutos', '5', '--rapido'];
 
-const EMPTY = { arma: 0, habilidade: 0, mouse: 0, mousepad: 0, teclado: 0, idolo: 0 };
-
 type Dict = Record<string, unknown>;
 const dict = (value: unknown): Dict => (value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Dict) : {});
 const num = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
@@ -22,13 +20,16 @@ const score = (value: unknown): ValorAltScore => ({ farm: num(dict(value).farm),
 /** About 5 times what one analysis fights; past it, only the newest ones stay, or the file would grow forever. */
 const MEMORY_FIGHTS = 80_000;
 
-/** Fights of two searches in one memory. The same setup against the same stage and seed always ends the same way. */
+/**
+ * Fights of two searches in one memory. The same setup against the same stage and seed always ends the same way,
+ * but only the search knows whether the first memory still holds: when its probes failed there, it is not kept.
+ */
 export function joinMemories(first: string, second: unknown): string {
   if (typeof second !== 'string') return first;
   try {
     const [a, b] = [dict(JSON.parse(first || '{}')), dict(JSON.parse(second))];
     // Of another level they say nothing about each other.
-    if (a.v !== b.v || a.niv !== b.niv) return second;
+    if (a.v !== b.v || a.niv !== b.niv || b.herdou !== true) return second;
     const lutas = { ...dict(a.lutas), ...dict(b.lutas) };
     return Object.keys(lutas).length > MEMORY_FIGHTS ? second : JSON.stringify({ ...b, lutas });
   } catch {

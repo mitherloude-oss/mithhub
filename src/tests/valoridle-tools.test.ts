@@ -82,6 +82,10 @@ describe('valoridle swaps', () => {
   it('refuses when a hero or an item is gone', () => {
     assert.equal(valorActions(JSON.stringify({ ...save, items: save.items.slice(0, 1) }), setup), null);
     assert.equal(valorActions(JSON.stringify({ ...save, heroes: save.heroes.slice(0, 2) }), setup), null);
+    // Out on an expedition the game would empty the place instead of putting it there.
+    const away = save.heroes.map((hero) => (setup.party.includes(hero.id) && !save.party.includes(hero.id) ? { ...hero, ex: 'e1' } : hero));
+    assert.ok(away.some((hero) => 'ex' in hero));
+    assert.equal(valorActions(JSON.stringify({ ...save, heroes: away }), setup), null);
     assert.equal(parseValorSetup('{}'), null);
   });
 

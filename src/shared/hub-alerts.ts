@@ -61,7 +61,7 @@ export function currentHubAlerts(input: HubAlertInput, now: number): HubAlert[] 
     if (input.keepFalling?.includes(profileId)) add('falls', L`A equipe caiu 4 vezes em 2 horas e o hub parou de voltar. Escolha um mapa mais fraco.`);
     if (account.signedOut) add('signed-out', L`A conta saiu do login. Abra e entre de novo.`);
     if (account.sessionTaken) add('session-taken', L`A conta foi aberta em outro lugar e parou aqui.`);
-    else if (account.status === 'stopped') add('stopped', L`A caça parou.`);
+    else if (account.status === 'stopped' && !account.signedOut) add('stopped', L`A caça parou.`);
     for (const kind of ['ball', 'potion', 'revive'] as const) {
       const chosen = account.supplies.filter((supply) => supply.kind === kind && supply.selected);
       if (chosen.length === 0 || chosen.some((supply) => supply.count > 0)) continue;

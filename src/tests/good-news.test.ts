@@ -42,6 +42,28 @@ describe('good news', () => {
     assert.deepEqual(third.news.map((one) => one.message), ['Análises prontas em 2 contas, em 2 min 0 s.']);
   });
 
+  it('says nothing about what was only not read yet', () => {
+    type Poke = GoodNewsInput['pokeidle'][string];
+    type Valor = GoodNewsInput['valoridle'][string];
+    const run = (shinies: Array<number | null>, collect: Array<number | undefined>): string[] => {
+      let memory: Parameters<typeof goodNews>[0] = null;
+      const said: string[] = [];
+      shinies.forEach((shiniesCaught, look) => {
+        const one = goodNews(memory, {
+          pokeidle: { p: { session: shiniesCaught === null ? null : { shiniesCaught } } as unknown as Poke },
+          valoridle: { v: { frontier: 10, stuck: null, toCollect: collect[look] } as unknown as Valor },
+          analyses: {},
+        });
+        memory = one.memory;
+        said.push(...one.news.map(({ message }) => message));
+      });
+      return said;
+    };
+    assert.deepEqual(run([null, 3, null, 3], [undefined, 2, undefined, 2]), []);
+    assert.deepEqual(run([3, null, 4], [0, undefined, 0]), ['Shiny capturado! 4 nesta sessão.']);
+    assert.equal(run([0, 0], [0, 1]).length, 1);
+  });
+
   it('starts every kind on', () => {
     assert.equal(goodNewsOn(undefined, 'shiny'), true);
     assert.equal(goodNewsOn({ shiny: false }, 'shiny'), false);

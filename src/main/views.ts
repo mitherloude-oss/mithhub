@@ -1,4 +1,4 @@
-import { app, BaseWindow, BrowserWindow, dialog, net, screen, WebContentsView, type Rectangle, type WebContents } from 'electron';
+import { app, BaseWindow, BrowserWindow, dialog, net, powerMonitor, screen, WebContentsView, type Rectangle, type WebContents } from 'electron';
 import {
   GAME_NOTIFICATION_OBSERVER_SCRIPT,
   parseGameNotificationConsoleMessage,
@@ -29,6 +29,7 @@ import { PopupManager, restrictWebNavigation } from './popups';
 import {
   getProfileSession,
   isGoogleEmbeddedRejectionUrl,
+  noteTouch,
 } from './sessions';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -46,7 +47,7 @@ import {
   WAKE_SETTLE_MS,
   wakeDeadline,
 } from '../shared/page-sleep';
-import { STILL_LOAD_MS, STILL_TICK_MS, stillPlan } from '../shared/panel-still';
+import { STILL_LOAD_MS, STILL_RETRY_MS, STILL_TICK_MS, stillPlan } from '../shared/panel-still';
 
 interface Panel {
   view: WebContentsView;
@@ -398,6 +399,7 @@ export class PanelManager {
     this.placePanel(panel);
     return () => {
       panel.controlled = false;
+      panel.liveUntil = Math.max(panel.liveUntil, Date.now() + STILL_LOAD_MS);
       const { gameId, profileId } = panel.state;
       if (!this.window.isDestroyed() && this.panels.get(this.key(gameId, profileId)) === panel) {
         this.placePanel(panel, releaseParking);
@@ -513,6 +515,8 @@ export class PanelManager {
         if (!windowResized && (bounds.width !== panel.bounds.width || bounds.height !== panel.bounds.height)) {
           this.revealAfterDrawing(panel, bounds.width, bounds.height);
         }
+        // The old picture would be stretched until the next one.
+        if (bounds.width !== panel.bounds.width || bounds.height !== panel.bounds.height) this.dropPicture(panel);
         panel.bounds = bounds;
         const fit = game ? fitZoomFor(game, panel.state.profileId, bounds.width, bounds.height) : null;
         if (fit !== null && fit !== panel.state.zoomFactor && !panel.view.webContents.isDestroyed()) this.applyZoom(panel, fit);
@@ -648,25 +652,35 @@ export class PanelManager {
     if (plan.live.length > 0) this.onStateChange();
     if (plan.take === null) return;
     this.takingPicture = true;
+    let taken = false;
     try {
-      await this.takePicture(plan.take);
+      taken = await this.takePicture(plan.take);
     } catch {
-      // A page going away, or one that did not draw: it stays as it is until the next look.
+      // A page going away, or one that did not draw.
     } finally {
       this.takingPicture = false;
     }
+    if (taken || this.window.isDestroyed()) return;
+    const panel = this.panels.get(plan.take);
+    if (!panel) return;
+    // Refused, empty, or in use meanwhile: live for a while, and the turn goes to the others.
+    panel.liveUntil = Math.max(panel.liveUntil, Date.now() + STILL_RETRY_MS);
+    const had = this.dropPicture(panel);
+    this.placePanel(panel);
+    if (had) this.onStateChange();
   }
 
-  /** Shows the page, takes its picture, lets the screen draw it and only then hides the page behind it. */
-  private async takePicture(id: string): Promise<void> {
+  /** Shows the page, takes its picture, lets the screen draw it and only then hides the page behind it; says whether it did. */
+  private async takePicture(id: string): Promise<boolean> {
     const panel = this.panels.get(id);
-    if (!panel) return;
+    if (!panel) return false;
     const contents = panel.view.webContents;
     const askedAt = Date.now();
     const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
     const stillFits = (): boolean =>
       !this.window.isDestroyed() && this.panels.get(id) === panel && !contents.isDestroyed() && panel.displayed && !panel.controlled &&
-      !panel.keepAwake && !panel.reveal && !panel.state.isLoading && this.config.valorStill !== false && (this.inputAt.get(id) ?? 0) < askedAt;
+      !panel.keepAwake && !panel.reveal && !panel.state.isLoading && this.config.valorStill !== false && (this.inputAt.get(id) ?? 0) < askedAt &&
+      Date.now() >= panel.liveUntil;
     if (panel.state.stillAt !== undefined) {
       // Awake and drawn while still behind its old picture, so nothing blinks.
       this.setAsleep(panel, false);
@@ -675,22 +689,14 @@ export class PanelManager {
       await pause(PICTURE_HUD_MS);
     }
     const image = stillFits() ? await Promise.race([contents.capturePage(), pause(PICTURE_LIMIT_MS).then(() => null)]) : null;
-    if (!image || image.isEmpty() || !stillFits()) {
-      if (this.panels.get(id) === panel && !this.window.isDestroyed()) {
-        if (this.dropPicture(panel)) this.onStateChange();
-        this.placePanel(panel);
-      }
-      return;
-    }
+    if (!image || image.isEmpty() || !stillFits()) return false;
     panel.picture = `data:image/jpeg;base64,${image.toJPEG(PICTURE_QUALITY).toString('base64')}`;
     panel.state.stillAt = Date.now();
     this.onStateChange();
     await pause(PICTURE_SHOW_MS);
-    if (stillFits()) this.placePanel(panel);
-    else if (this.panels.get(id) === panel && !this.window.isDestroyed()) {
-      if (this.dropPicture(panel)) this.onStateChange();
-      this.placePanel(panel);
-    }
+    if (!stillFits()) return false;
+    this.placePanel(panel);
+    return true;
   }
 
   /** For diagnostics: whether the page is sleeping now. */
@@ -729,9 +735,12 @@ export class PanelManager {
     if (!contents || contents.isDestroyed() || !this.shortcutPages.has(key)) return;
     void contents
       .executeJavaScriptInIsolatedWorld(1001, [{
-        code: `(() => { const u = new URL(location.href); if (!u.searchParams.has('hunt')) return; u.searchParams.delete('hunt'); history.replaceState(history.state, '', u); })()`,
+        code: `(() => { if (!location.protocol.startsWith('http')) return false; const u = new URL(location.href); if (!u.searchParams.has('hunt')) return true; u.searchParams.delete('hunt'); history.replaceState(history.state, '', u); return true; })()`,
       }])
-      .then(() => this.shortcutPages.delete(key))
+      // On an error page the address is not the game's: the next reload still has to open the plain one.
+      .then((done) => {
+        if (done === true) this.shortcutPages.delete(key);
+      })
       .catch(() => {});
   }
 
@@ -764,7 +773,8 @@ export class PanelManager {
   /** A page opened through the hunt shortcut goes back to the plain address on its next reload. */
   private reloadView(key: string, panel: { view: { webContents: Electron.WebContents } }): void {
     const game = this.config.games.find(({ id }) => key.startsWith(`${id}:`));
-    if (this.shortcutPages.delete(key) && game) void panel.view.webContents.loadURL(game.url).catch(() => {});
+    // A page that closed itself left a blank one, with nothing to load again.
+    if ((this.shortcutPages.delete(key) || !panel.view.webContents.getURL()) && game) void panel.view.webContents.loadURL(game.url).catch(() => {});
     else panel.view.webContents.reload();
   }
 
@@ -918,9 +928,9 @@ export class PanelManager {
 
     const isFarmRicochet = game.id === 'farmricochet';
     const detail = isFarmRicochet
-      ? L`O Google bloqueia "Fazer Login com o Google" dentro de apps Electron — isso é política oficial do próprio Google, não problema de segurança do MithHub.\n\n` +
+      ? L`O Google bloqueia "Fazer Login com o Google" dentro de programas como este — isso é política oficial do próprio Google, não problema de segurança do MithHub.\n\n` +
         L`O ${game.name} usa Google ou Ronin Wallet. Clique em "Abrir no Chrome/Edge" para rodar o ${profile.label} em uma janela limpa e isolada do Chrome/Edge oficial do seu PC, onde o login Google e a Ronin Wallet funcionam nativamente.`
-      : L`O Google bloqueia "Continuar com Google" dentro de apps Electron — isso é política oficial do próprio Google, não problema de segurança do MithHub.\n\n` +
+      : L`O Google bloqueia "Continuar com Google" dentro de programas como este — isso é política oficial do próprio Google, não problema de segurança do MithHub.\n\n` +
         L`• Se o ${game.name} oferecer login por E-mail/Senha ou Discord, você pode entrar normalmente aqui dentro.\n` +
         L`• Se preferir usar Conta Google, clique em "Abrir no Chrome/Edge" para rodar o ${profile.label} em uma janela limpa e isolada do Chrome/Edge oficial do seu PC.`;
 
@@ -1086,6 +1096,7 @@ export class PanelManager {
   }
 
   private applyZoom(panel: Panel, zoomFactor: number): void {
+    if (zoomFactor !== panel.state.zoomFactor) this.dropPicture(panel);
     panel.view.webContents.setZoomFactor(zoomFactor);
     panel.state.zoomFactor = zoomFactor;
   }
@@ -1175,17 +1186,16 @@ export class PanelManager {
   /** Puts the page to sleep or wakes it as its place asks; only for a panel already placed. */
   private syncSleep(panel: Panel): void {
     const contents = panel.view.webContents;
-    if (contents.isDestroyed()) return;
+    // A page that closes itself is taken from its view a moment before 'destroyed' is told.
+    if (contents?.isDestroyed() !== false) return;
     if (!this.shouldSleep(panel)) {
       this.setAsleep(panel, false);
     } else if (!panel.asleep) {
       try {
+        // This alone tells the page it is hidden. Showing and hiding it here told it twice more, and
+        // ValorIdle answers each one with a request to its server.
         contents.setBackgroundThrottling(true);
         panel.asleep = true;
-        // Already hidden, the page only hears it when hidden again: shown and hidden in the same task,
-        // so nothing is drawn in between.
-        panel.view.setVisible(true);
-        panel.view.setVisible(false);
       } catch {
         // A page going away: nothing to save.
       }
@@ -1195,7 +1205,7 @@ export class PanelManager {
 
   private setAsleep(panel: Panel, asleep: boolean): void {
     const contents = panel.view.webContents;
-    if (panel.asleep === asleep || contents.isDestroyed()) return;
+    if (panel.asleep === asleep || contents?.isDestroyed() !== false) return;
     try {
       contents.setBackgroundThrottling(asleep);
       panel.asleep = asleep;
@@ -1252,7 +1262,7 @@ export class PanelManager {
     drawnAt(panel.view.webContents, width, height).then(show, show);
   }
 
-  private createPanel(game: GameConfig, profile: ProfileConfig, previous?: PanelRuntimeState): void {
+  private createPanel(game: GameConfig, profile: ProfileConfig, previous?: PanelRuntimeState, closedItself = false): void {
     const key = this.key(game.id, profile.id);
     const view = new WebContentsView({
       webPreferences: {
@@ -1269,8 +1279,8 @@ export class PanelManager {
       profileId: profile.id,
       title: game.name,
       url: game.url,
-      isLoading: true,
-      isCrashed: false,
+      isLoading: !closedItself,
+      isCrashed: closedItself,
       errorText: null,
       isMuted: previous?.isMuted ?? false,
       zoomFactor: previous?.zoomFactor ?? savedZoomFor(game, profile.id),
@@ -1309,7 +1319,7 @@ export class PanelManager {
       profile.partition,
       (hasPopup) => update({ hasPopup }),
       this.onGameLiveChannelLink
-        ? (channel) => this.onGameLiveChannelLink!(game.id, channel)
+        ? (channel) => !this.justAsked(game.id, profile.id) || this.onGameLiveChannelLink!(game.id, channel)
         : undefined,
       () => this.handleGameGoogleBlocked(game, profile),
     );
@@ -1359,6 +1369,7 @@ export class PanelManager {
         body: parsed.body,
       });
     });
+    webContents.once('destroyed', () => this.pageClosedItself(key, panel));
     webContents.on('render-process-gone', (_event, details) => {
       // The next process gets its priority again.
       panel.priority = undefined;
@@ -1393,6 +1404,7 @@ export class PanelManager {
     webContents.on('input-event', (_event, input) => {
       if (input.type === 'mouseDown' || input.type === 'mouseWheel' || input.type === 'rawKeyDown' || input.type === 'keyDown') {
         this.inputAt.set(this.key(game.id, profile.id), Date.now());
+        if (input.type !== 'mouseWheel') noteTouch(webContents);
       }
     });
     webContents.on('before-input-event', (event, input) => {
@@ -1429,6 +1441,7 @@ export class PanelManager {
     });
 
     this.onPanelCreated?.(game.id, webContents, profile.id);
+    if (closedItself) return;
     void this.firstAddress(game, webContents).then((url) => (webContents.isDestroyed() ? undefined : webContents.loadURL(url))).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== 'ERR_ABORTED' && !state.isCrashed && state.errorText === null) {
         update({ isLoading: false, errorText: error.message });
@@ -1497,6 +1510,32 @@ export class PanelManager {
     } else if (!this.window.isDestroyed()) {
       this.window.contentView.removeChildView(panel.view);
     }
-    if (!panel.view.webContents.isDestroyed()) panel.view.webContents.close();
+    // A page that closed itself takes view.webContents away with it.
+    const contents = panel.view.webContents as WebContents | undefined;
+    if (contents && !contents.isDestroyed()) contents.close();
+  }
+
+  /**
+   * The page closed itself (window.close()). A blank page keeps its place, shown as crashed, because
+   * everything here goes through view.webContents; the crash timers open the game again.
+   */
+  private pageClosedItself(key: string, panel: Panel): void {
+    // removePanel forgets the panel before closing it: here only when nobody asked.
+    if (this.window.isDestroyed() || this.panels.get(key) !== panel) return;
+    const { gameId, profileId } = panel.state;
+    const game = this.config.games.find(({ id }) => id === gameId);
+    const profile = this.config.profiles.find(({ id }) => id === profileId);
+    this.removePanel(key, panel);
+    if (!game || !profile) return;
+    this.createPanel(game, profile, panel.state, true);
+    this.scheduleCrashAutoRecover(gameId, profileId);
+    this.layout();
+  }
+
+  /** Only a click opens a stream: a script alone would pass the limit and take the points of the others. */
+  private justAsked(gameId: string, profileId: string): boolean {
+    if (Date.now() - this.lastInputAt(gameId, profileId) <= 5_000) return true;
+    // A click inside a frame of another site may not reach the page's input-event.
+    return this.window.isFocused() && this.isDisplayed(gameId, profileId) && powerMonitor.getSystemIdleTime() <= 2;
   }
 }

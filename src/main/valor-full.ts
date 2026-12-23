@@ -12,12 +12,16 @@ type Dict = Record<string, unknown>;
 const dict = (value: unknown): Dict => (value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Dict) : {});
 const list = (value: unknown): Dict[] => (Array.isArray(value) ? value.map(dict) : []);
 
-/** The team as one text, to tell whether anything changed. */
+/** Every place of a hero, empty. A place that ended empty is said as empty: left out, the fights would put back the piece it has today. */
+export const EMPTY = { arma: 0, habilidade: 0, mouse: 0, mousepad: 0, teclado: 0, idolo: 0 };
+
+/** The team of a save, with the empty places told. */
 function teamOf(save: string): ValorSetup {
   const all = setupOfSave(save);
   if (!all) throw new Error('save not whole');
-  return { party: all.party, heroes: Object.fromEntries(all.party.filter(Boolean).map((id) => [id, all.heroes[id] ?? {}])) };
+  return { party: all.party, heroes: Object.fromEntries(all.party.filter(Boolean).map((id) => [id, { ...all.heroes[id], eq: { ...EMPTY, ...all.heroes[id]?.eq } }])) };
 }
+/** The team as one text, to tell whether anything changed. */
 function keyOf(save: string): string {
   const { party, heroes } = teamOf(save);
   return JSON.stringify(party.map((id) => [id, heroes[id]?.ab, Object.entries(heroes[id]?.eq ?? {}).sort(), heroes[id]?.pt]));
