@@ -107,6 +107,22 @@ describe('the whole team at once', () => {
     }
   });
 
+  it('dresses the team again only with the pieces it may use', () => {
+    const next = random();
+    const search = engine(next);
+    search.aprender(Array.from({ length: 150 }, () => sampleOf(search.perto(today, 0), next)));
+    const all = new Set<number>(ids.flat());
+    const first = search.vestirSo(today, all) as Team;
+    whole(first);
+    const gone = [first.eq[2][SLOTS[0]], first.eq[3][SLOTS[1]]];
+    const without = search.vestirSo(today, new Set([...all].filter((id) => !gone.includes(id)))) as Team;
+    whole(without);
+    assert.ok(!without.time.some((id) => Object.values(without.eq[id]).some((piece) => gone.includes(piece))));
+    assert.ok(search.prever(without) <= search.prever(first) + 1e-9);
+    // Four pieces left for five heroes.
+    assert.equal(search.vestirSo(today, new Set([...all].filter((id) => !ids[0].slice(4).includes(id)))), null);
+  });
+
   it('measures each copy of a character, never puts two in a team, and does not trust the rarest', () => {
     const next = random(11);
     // 9 is another copy of hero 2, and 10 of hero 6: the first fights much worse, the second a bit better.

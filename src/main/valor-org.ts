@@ -1,5 +1,5 @@
 import type { ValorAltScore } from '../shared/valor-alt';
-import { ValorShare, type ValorOrgAccount, type ValorOrgReport, type ValorOrgSource } from '../shared/valor-org';
+import { ValorShare, type ValorOrgAccount, type ValorOrgReport, type ValorOrgSource, type ValorThrift } from '../shared/valor-org';
 import { parseValorSetup, setupOfSave, type ValorSetup } from '../shared/valoridle-swaps';
 import { EMPTY, type ValorLabRun } from './valor-full';
 
@@ -16,6 +16,12 @@ const scores = (raw: Dict): ValorOrgAccount['score'] => {
   const today = dict(raw.agora);
   return { stage: num(raw.push), before: score(today.hoje ?? raw.hoje), after: score(today.depois ?? raw.depois), leveled: { before: score(raw.hoje), after: score(raw.depois) } };
 };
+
+/** What the search left out to spare trades. */
+export function thriftOf(raw: unknown): ValorThrift | null {
+  const { trocas, pecas } = dict(dict(raw).economia);
+  return num(trocas) > 0 ? { trades: num(trocas), pieces: num(pecas) } : null;
+}
 
 /** Only the team of a save, as the search would answer it. */
 function teamOf(save: string): ValorSetup | null {
@@ -37,6 +43,7 @@ export async function analyzeOrg(
   const what = options.heroes ? ['--itens', 'todos', '--herois', 'todos'] : ['--itens', 'todos', '--herois', 'nada', '--so', 'itens'];
   const share = new ValorShare(sources, options.heroes);
   const measured: Array<ValorOrgAccount['score']> = [];
+  const thrift: Array<ValorThrift | null> = [];
   /** One account that cannot be fought does not throw away the answer of the others, unless the person stopped. */
   const attempt = async <T>(step: string, work: () => Promise<T>): Promise<T | null> => {
     try {
@@ -51,13 +58,14 @@ export async function analyzeOrg(
     const pool = share.pool(at);
     const lost = share.lost(at).length > 0;
     const text = await attempt(`account ${at + 1} not searched`, () =>
-      run('triagem.js', [...what, ...(at === 0 ? [...MAIN_LIMIT, '--memoria', 'memoria'] : NEXT_LIMIT)], { save: pool, ...(at === 0 ? { memoria: options.memory } : {}) }),
+      run('triagem.js', [...what, '--trocas', 'trocas', ...(at === 0 ? [...MAIN_LIMIT, '--memoria', 'memoria'] : NEXT_LIMIT)], { save: pool, trocas: share.price(at), ...(at === 0 ? { memoria: options.memory } : {}) }),
     );
     const found = text === null ? null : parseValorSetup(text);
     // Without an answer the account keeps the team it has, with the places that emptied already filled.
     const team = found ?? teamOf(pool);
     if (!team || (at === 0 && !found)) throw new Error('no team in the result');
     share.settle(at, team);
+    thrift.push(found && thriftOf(JSON.parse(text!)));
     if (found && !lost) {
       measured.push(scores(dict(JSON.parse(text!))));
       continue;
@@ -69,5 +77,5 @@ export async function analyzeOrg(
     measured.push(seen === null ? null : scores(dict(JSON.parse(seen))));
   }
   const moves = share.moves(began);
-  return { heroes: options.heroes, finishedAt: clock(), seconds: Math.round((clock() - began) / 1000), accounts: sources.map((_, at) => share.account(at, moves, measured[at], began)), moves };
+  return { heroes: options.heroes, finishedAt: clock(), seconds: Math.round((clock() - began) / 1000), accounts: sources.map((_, at) => ({ ...share.account(at, moves, measured[at], began), thrift: thrift[at] })), moves };
 }

@@ -26,10 +26,10 @@ import {
   type ValorTiming,
 } from '../shared/valoridle';
 import { altChanged, altGives, altReserved, parseKeptAlts, type ValorAltReport, type ValorAltSource } from '../shared/valor-alt';
-import { orgGone, parseKeptOrg, type ValorOrgReports, type ValorOrgSource } from '../shared/valor-org';
+import { orgGone, orgHolds, orgPassing, parseKeptOrg, type ValorOrgReports, type ValorOrgSource } from '../shared/valor-org';
 import { analyzeAlt, joinMemories } from './valor-alt';
 import { analyzeOrg } from './valor-org';
-import { placeInPage, readValorTrade, type ValorTradePage, type ValorTradePlaced, type ValorTradePut, type ValorTradeRun } from '../shared/valor-trade';
+import { placeInPage, readValorTrade, tradeChoices, type ValorTradePage, type ValorTradePlaced, type ValorTradePut, type ValorTradeRun } from '../shared/valor-trade';
 import type { TradeButton } from './valor-trade';
 import { usualPrice, valorWorth } from '../shared/valor-worth';
 import { readValorMarket, useValorData, valorContext, valorDataBuild, valorSlotName, type ValorCopyReport, type ValorMarketRow } from '../shared/valoridle-export';
@@ -188,6 +188,12 @@ function nickOf(save: string): string {
 /** Every account organized in one go, with or without heroes. */
 const isOrg = (kind: ValorAnalysisKind): boolean => kind === 'org' || kind === 'orgItems';
 
+/** The trades planned again: what is left, or where it is, changed. */
+function withTrades(state: ValorAnalysisState): ValorAnalysisState {
+  const plan = (report: ValorOrgReports['items']): ValorAnalysisState['orgTrades']['items'] => (report ? tradeChoices(report, state.orgGone, state.orgAway) : []);
+  return { ...state, orgTrades: { items: plan(state.org.items), heroes: plan(state.org.heroes) } };
+}
+
 /** Looks at the ValorIdle panels already open in the hub and runs the local analysis tool on request. */
 export class ValorIdleManager {
   private readonly panels = new Map<string, WebContents>();
@@ -230,6 +236,8 @@ export class ValorIdleManager {
   private disposed = false;
   /** By account: the team its last analysis chose, and the setup to go back to after applying it. */
   private readonly wanted = new Map<string, ValorSetup>();
+  /** What the general analysis still counts on in each account. */
+  private readonly orgHeld = new Map<string, { item: number[]; hero: number[] }>();
   private readonly before = new Map<string, ValorSetup>();
   /** `runExclusive` for what looks at the screen or presses: the page stays awake and live from start to end. */
   readonly onPage: RunExclusive = (profileId, work) =>
@@ -293,7 +301,7 @@ export class ValorIdleManager {
     for (const [id, alt] of parseKeptAlts(this.altsFile ? readDataFile(this.altsFile) : undefined)) this.analyses.set(id, { ...emptyValorAnalysis(), alt });
     this.orgFile = options.stagesFile === null ? null : dataFile('valoridle-organizar.json');
     const org = parseKeptOrg(this.orgFile ? readDataFile(this.orgFile) : undefined);
-    if (org) this.analyses.set(org.profileId, { ...this.stateOf(org.profileId), org: org.reports });
+    if (org) this.analyses.set(org.profileId, withTrades({ ...this.stateOf(org.profileId), org: org.reports }));
     this.interval = setInterval(() => void this.poll(), POLL_INTERVAL_MS);
   }
 
@@ -743,7 +751,7 @@ export class ValorIdleManager {
         const report = await analyzeOrg(everyone, fight, { heroes: kind === 'org', memory, stopped: () => stopped || this.disposed });
         const org: ValorOrgReports = { ...this.stateOf(profileId).org, [report.heroes ? 'heroes' : 'items']: report };
         this.keepOrg(profileId, org);
-        return { org };
+        return { org, orgTrades: withTrades({ ...this.stateOf(profileId), org }).orgTrades };
       } else if (kind === 'items' || kind === 'heroes') {
         // The same memory as the whole analysis: what one fought, the others do not fight again.
         text = await fight('triagem.js', [...options[kind], ...low, '--memoria', 'memoria'], { save, memoria: memory });
@@ -829,15 +837,25 @@ export class ValorIdleManager {
     return found;
   }
 
+  /** A trade was made: the accounts are read again before anything else touches what arrived. */
+  traded(profileId: string, save: string): void {
+    if (this.watchOrg(profileId, save) && !this.disposed) this.onStateChange();
+  }
+
   /** Trades of the general analysis that the person already made. */
   private watchOrg(profileId: string, save: string): boolean {
     let changed = false;
+    this.orgHeld.delete(profileId);
     for (const [main, state] of this.analyses) {
       const reports = [state.org.items, state.org.heroes].flatMap((report) => report ?? []);
       if (reports.length === 0) continue;
       const orgNow = [...state.orgGone.filter((key) => !key.startsWith(`${profileId} `)), ...new Set(reports.flatMap((report) => orgGone(report, profileId, save)))].sort();
-      if (orgNow.join() === state.orgGone.join()) continue;
-      this.analyses.set(main, { ...state, orgGone: orgNow });
+      const passing = reports.flatMap((report) => orgPassing(report, profileId, save));
+      const awayNow = Object.fromEntries([...Object.entries(state.orgAway).filter(([, at]) => at !== profileId), ...passing.map((key) => [key, profileId] as const)].sort(([a], [b]) => (a < b ? -1 : 1)));
+      const held = reports.map((report) => orgHolds(report, profileId, save, Date.now()));
+      this.orgHeld.set(profileId, { item: held.flatMap(({ item }) => item), hero: held.flatMap(({ hero }) => hero) });
+      if (orgNow.join() === state.orgGone.join() && JSON.stringify(awayNow) === JSON.stringify(state.orgAway)) continue;
+      this.analyses.set(main, withTrades({ ...state, orgGone: orgNow, orgAway: awayNow }));
       changed = true;
     }
     return changed;
@@ -1134,14 +1152,14 @@ export class ValorIdleManager {
     return page?.fight && page.hidden ? this.inspect(profileId) : page;
   }
 
-  /** Items the last analysis puts on or refines: combining leaves them alone. */
+  /** Items the last analysis puts on or refines, or that the general one counts on: combining leaves them alone. */
   keepIds(profileId: string): number[] {
-    return valorKeepIds(this.wanted.get(profileId) ?? null, this.stateOf(profileId).result?.refine);
+    return [...valorKeepIds(this.wanted.get(profileId) ?? null, this.stateOf(profileId).result?.refine), ...(this.orgHeld.get(profileId)?.item ?? [])];
   }
 
   /** Heroes of the team the last analysis chose: never consumed by a transfer. */
   keepHeroes(profileId: string): number[] {
-    return (this.wanted.get(profileId)?.party ?? []).filter(Boolean);
+    return [...(this.wanted.get(profileId)?.party ?? []).filter(Boolean), ...(this.orgHeld.get(profileId)?.hero ?? [])];
   }
 
   /** Pets the last analyses chose, for any goal: combining leaves them alone. */

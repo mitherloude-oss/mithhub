@@ -1,23 +1,15 @@
 import { heroUses } from './valor-alt';
 import { orgKey, type ValorOrgMove, type ValorOrgReport, type ValorOrgSetup } from './valor-org';
+import { firstKey, planTrades, straightTrades, tradeCost, type ValorTradeBatch, type ValorTradeMove } from './valor-trade-plan';
 import { keepDressed, type ValorSetup } from './valoridle-swaps';
 
-/** The game takes up to 4 objects of each side in one trade. */
-export const TRADE_MAX = 4;
 /** Mythic. */
 const TOP_RARITY = 5;
 
-/** One trade between two accounts, already with what each side gives. */
-export interface ValorTradeBatch {
-  a: string;
-  b: string;
-  aGives: ValorOrgMove[];
-  bGives: ValorOrgMove[];
-}
-
 /**
- * What to do: only the trades that bring something to the main account, all that make the teams, the
- * leftovers (Mythic and better, or every one), or only putting the teams on.
+ * What to do: only the trades that bring something to the main account's team, all that make the teams, the
+ * teams and the leftovers (Mythic and better, or every one), or only putting the teams on. Each one holds
+ * the ones before it: planned together, teams and leftovers share the same trades.
  */
 export const VALOR_TRADE_STEPS = ['main', 'team', 'spareTop', 'spare', 'apply'] as const;
 export type ValorTradeStep = (typeof VALOR_TRADE_STEPS)[number];
@@ -117,33 +109,84 @@ export const nickOf = (saveText: string): string => {
 };
 export const sameNick = (a: string, b: string): boolean => a !== '' && a.trim().toLowerCase() === b.trim().toLowerCase();
 
-/** Heroes first, then the rarest: the same order the screen lists them in. */
-const byWeight = (a: ValorOrgMove, b: ValorOrgMove): number => Number(b.kind === 'hero') - Number(a.kind === 'hero') || b.r - a.r;
-
-/** The trades still to make, in the order of the screen. */
-export function tradeBatches(report: ValorOrgReport, gone: readonly string[], step: ValorTradeStep): ValorTradeBatch[] {
-  if (step === 'apply') return [];
-  // Each trade costs a diamond to both: what the main account sends back only rides along with what it receives.
-  if (step === 'main') return tradeBatches(report, gone, 'team').filter(({ a, bGives }) => a === report.accounts[0]?.profileId && bGives.length > 0);
-  const done = new Set(gone);
-  const spare = step !== 'team';
-  const left = report.moves.filter((move) => move.spare === spare && (step !== 'spareTop' || move.r >= TOP_RARITY) && !done.has(orgKey(move)));
-  const order = report.accounts.map(({ profileId }) => profileId);
-  return order.flatMap((a, i) =>
-    order.slice(i + 1).flatMap((b) => {
-      const go = left.filter(({ from, to }) => from === a && to === b).sort(byWeight);
-      const back = left.filter(({ from, to }) => from === b && to === a).sort(byWeight);
-      const part = (list: ValorOrgMove[], at: number): ValorOrgMove[] => list.slice(at * TRADE_MAX, (at + 1) * TRADE_MAX);
-      return Array.from({ length: Math.ceil(Math.max(go.length, back.length) / TRADE_MAX) }, (_, at) => ({ a, b, aGives: part(go, at), bGives: part(back, at) }));
-    }),
-  );
+/** The moves still to make, each from the account it is in now: a round that stopped halfway may have left a piece in the account it only passes through. */
+function movesLeft(report: ValorOrgReport, gone: readonly string[], away: Readonly<Record<string, string>>): ValorTradeMove[] {
+  const moved = new Set(gone);
+  return report.moves.flatMap((move): ValorTradeMove[] => {
+    const key = orgKey(move);
+    if (!moved.has(key)) return [move];
+    const here = away[key];
+    return here && here !== move.to ? [{ ...move, from: here, origin: move.from }] : [];
+  });
 }
 
-/** Diamonds by account: the game takes one from each side of a trade. */
-export function tradeCost(batches: readonly ValorTradeBatch[]): Record<string, number> {
-  const cost: Record<string, number> = {};
-  for (const { a, b } of batches) for (const id of [a, b]) cost[id] = (cost[id] ?? 0) + 1;
-  return cost;
+/** What each step has to take, and what may ride along when a trade still has room. */
+function wantedBy(report: ValorOrgReport, left: readonly ValorTradeMove[], step: ValorTradeStep): { must: ValorTradeMove[]; extra: ValorTradeMove[] } {
+  const main = report.accounts[0]?.profileId;
+  const isMust = ({ spare, to, r }: ValorTradeMove): boolean => (step === 'main' ? !spare && to === main : !spare || step === 'spare' || (step === 'spareTop' && r >= TOP_RARITY));
+  const must = left.filter(isMust);
+  // A leftover that rides along is not worth a full bag. The count of the report is the one after every move.
+  const bag = report.accounts[0]?.bag;
+  const room = { item: Infinity, hero: Infinity };
+  if (bag) {
+    const spares = (kind: 'item' | 'hero'): number => report.moves.filter((move) => move.spare && move.kind === kind).length;
+    if (bag.itemsMax > 0) room.item = bag.itemsMax - bag.items + spares('item');
+    if (bag.heroesMax > 0) room.hero = bag.heroesMax - bag.heroes + spares('hero');
+  }
+  for (const { spare, kind } of must) if (spare) room[kind] -= 1;
+  const extra = left.filter((move) => !isMust(move)).sort((a, b) => b.r - a.r).filter(({ spare, kind }) => !spare || (room[kind] -= 1) >= 0);
+  return { must, extra };
+}
+
+/** The trades still to make, in the order they have to be made. */
+export function tradeBatches(report: ValorOrgReport, gone: readonly string[], step: ValorTradeStep, away: Readonly<Record<string, string>> = {}): ValorTradeBatch[] {
+  if (step === 'apply') return [];
+  const { must, extra } = wantedBy(report, movesLeft(report, gone, away), step);
+  return planTrades(report.accounts.map(({ profileId }) => profileId), must, extra);
+}
+
+/** An object of a trade, told by its place in the moves of the report. */
+export interface ValorTradeRef extends Pick<ValorTradeMove, 'then' | 'origin'> {
+  move: number;
+}
+
+/** One thing the person can ask for, already planned: the screen shows it and the hub makes the same one. */
+export interface ValorTradeChoice {
+  step: ValorTradeStep;
+  /** Diamonds each account pays, in the order of the accounts. */
+  cost: Array<[string, number]>;
+  /** Trades it does not make, compared with sending each object straight to its account. */
+  saved: number;
+  /** Leftovers that go for free in the room left. */
+  rides: number;
+  trades: Array<{ a: string; b: string; aGives: ValorTradeRef[]; bGives: ValorTradeRef[] }>;
+}
+
+/** Every step that still has something to trade. One that costs the same as the next, which does more, is left out. */
+export function tradeChoices(report: ValorOrgReport, gone: readonly string[], away: Readonly<Record<string, string>> = {}): ValorTradeChoice[] {
+  const left = movesLeft(report, gone, away);
+  const order = report.accounts.map(({ profileId }) => profileId);
+  const at = new Map(report.moves.map((move, i) => [firstKey(move), i]));
+  let size = 0;
+  const made = VALOR_TRADE_STEPS.filter((step) => step !== 'apply').flatMap((step): ValorTradeChoice[] => {
+    const { must, extra } = wantedBy(report, left, step);
+    if (must.length === size) return [];
+    size = must.length;
+    const batches = planTrades(order, must, extra);
+    const cost = tradeCost(batches);
+    const refs = (moves: readonly ValorTradeMove[]): ValorTradeRef[] => moves.map((move) => ({ move: at.get(firstKey(move))!, ...(move.then ? { then: move.then } : {}), ...(move.origin ? { origin: move.origin } : {}) }));
+    const taken = new Set(must);
+    return [
+      {
+        step,
+        cost: order.flatMap((id): Array<[string, number]> => (cost[id] ? [[id, cost[id]]] : [])),
+        saved: Math.max(0, straightTrades(must) - batches.length),
+        rides: batches.flatMap(({ aGives, bGives }) => [...aGives, ...bGives]).filter((move) => move.spare && !taken.has(move) && !move.then && !move.origin).length,
+        trades: batches.map(({ a, b, aGives, bGives }) => ({ a, b, aGives: refs(aGives), bGives: refs(bGives) })),
+      },
+    ];
+  });
+  return made.filter((choice, i) => choice.trades.length > 0 && choice.trades.length !== made[i + 1]?.trades.length);
 }
 
 type Dict = Record<string, unknown>;

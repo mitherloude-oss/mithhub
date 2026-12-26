@@ -4,32 +4,37 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { createExclusive } from '../main/valor-actions';
 import { ValorTrades, type TradeButton } from '../main/valor-trade';
-import { ValorShare, type ValorOrgReport } from '../shared/valor-org';
-import { placeInPage, setupToday, tradeBatches, tradeCost, type ValorTradePage, type ValorTradePut, type ValorTradeRun } from '../shared/valor-trade';
+import { orgGone, orgHolds, orgPassing, ValorShare, type ValorOrgReport } from '../shared/valor-org';
+import { placeInPage, setupToday, tradeBatches, tradeChoices, type ValorTradePage, type ValorTradePut, type ValorTradeRun } from '../shared/valor-trade';
+import { firstKey, planTrades, straightTrades, tradeCost, type ValorTradeMove } from '../shared/valor-trade-plan';
 import type { ValorAction } from '../shared/valoridle-swaps';
 
 type Raw = Record<string, any>;
 const hero = (id: number, eq: Raw = {}): Raw => ({ id, a: id, r: 5, lv: 90, ab: [0, 1], eq, c: { o: `h${id}` } });
 const item = (id: number, o: string, eq = 0): Raw => ({ id, nm: 'n', s: 'arma', r: 5, eq, c: { o } });
 
-/** Two accounts of a pretend game with its trade: only `confirm` and `cancel`, the person's, close one. */
-function game(options: { refuse?: string; stranger?: boolean } = {}) {
-  const saves: Record<string, Raw> = {
+/** Accounts of a pretend game with its trade, one at a time: only `confirm` and `cancel`, the person's, close it. */
+function game(options: { refuse?: string; stranger?: boolean; saves?: Record<string, Raw> } = {}) {
+  const saves: Record<string, Raw> = options.saves ?? {
     p1: { v: 1, vipEnd: 9e15, party: [1], prog: { max: 1 }, set: {}, pets: {}, heroes: [hero(1, { arma: 10 })], items: [item(10, 'a', 1), item(11, 'b')] },
     p2: { v: 1, vipEnd: 9e15, party: [1], prog: { max: 1 }, set: {}, pets: {}, heroes: [hero(1, { arma: 10 })], items: [item(10, 'c', 1)] },
   };
-  saves.p2.heroes[0].c.o = 'h1b';
-  for (const id of ['p1', 'p2']) saves[id].prof = { nick: `nick-${id}` };
-  let trade: { id: string; p1: Raw[]; p2: Raw[] } | null = null;
-  const said: Record<string, string> = { p1: '', p2: '' };
+  if (!options.saves) saves.p2.heroes[0].c.o = 'h1b';
+  const ids = Object.keys(saves);
+  for (const id of ids) saves[id].prof = { nick: `nick-${id}` };
+  let trade: { id: string; sides: [string, string]; gives: Record<string, Raw[]> } | null = null;
+  const otherOf = (id: string): string | null => (trade?.sides.includes(id) ? trade.sides.find((one) => one !== id)! : null);
+  const said: Record<string, string> = Object.fromEntries(ids.map((id) => [id, '']));
   const pressed: string[] = [];
   const shown = new Set<string>();
   const chats = new Set<string>();
+  let fresh = 500;
   const close = (swap: boolean): void => {
     const t = trade!;
     trade = null;
     shown.clear();
-    for (const [side, other] of [['p1', 'p2'], ['p2', 'p1']]) for (const thing of t[side as 'p1' | 'p2']) saves[swap ? other : side].items.push({ ...thing, id: 500 + saves[swap ? other : side].items.length, eq: 0 });
+    const [a, b] = t.sides;
+    for (const [side, other] of [[a, b], [b, a]]) for (const thing of t.gives[side]) saves[swap ? other : side].items.push({ ...thing, id: (fresh += 1), eq: 0 });
   };
   const deps = {
     read: async (id: string) => JSON.stringify(saves[id]).padEnd(300),
@@ -47,15 +52,15 @@ function game(options: { refuse?: string; stranger?: boolean } = {}) {
       }
     },
     look: async (id: string): Promise<ValorTradePage> => {
-      const [mine, theirs] = id === 'p1' ? ['p1', 'p2'] as const : ['p2', 'p1'] as const;
-      const t = trade && shown.has(id) ? trade : null;
+      const theirs = otherOf(id);
+      const t = trade && theirs && shown.has(id) ? trade : null;
       const chat = chats.has(id);
       return {
         chat,
         listed: chat,
-        friends: chat ? [{ u: theirs, n: `nick-${theirs}` }] : [],
-        open: chat && trade ? [{ id: trade.id, n: `nick-${theirs}` }] : [],
-        trade: t ? { n: `nick-${theirs}`, mine: t[mine].map((x) => x.c.o), theirs: t[theirs].map((x) => x.c.o) } : null,
+        friends: chat ? ids.filter((one) => one !== id).map((one) => ({ u: one, n: `nick-${one}` })) : [],
+        open: chat && trade && theirs ? [{ id: trade.id, n: `nick-${theirs}` }] : [],
+        trade: t ? { n: `nick-${theirs}`, mine: t.gives[id].map((x) => x.c.o), theirs: t.gives[theirs!].map((x) => x.c.o) } : null,
         refused: false,
         said: said[id],
       };
@@ -67,18 +72,18 @@ function game(options: { refuse?: string; stranger?: boolean } = {}) {
       else if (button.act === 'chatTab' || button.act === 'trBack') return;
       else if (button.act === 'trOpenU') {
         if (options.refuse) return void (said[id] = options.refuse);
-        trade ??= { id: 't1', p1: [], p2: [] };
+        trade ??= { id: 't1', sides: [id, button.u], gives: { [id]: [], [button.u]: [] } };
         shown.add(id);
       } else if (button.act === 'trShow') shown.add(id);
     },
     put: async (id: string, put: ValorTradePut, go: () => void) => {
       go();
       if (options.stranger) return 'other' as const;
-      assert.deepEqual([put.trade, put.nick], [trade!.id, id === 'p1' ? 'nick-p2' : 'nick-p1']);
+      assert.deepEqual([put.trade, put.nick], [trade!.id, `nick-${otherOf(id)}`]);
       pressed.push(`${id} trPut`);
       const at = saves[id].items.findIndex((one: Raw) => one.id === put.id);
       assert.equal(saves[id].items[at].eq, 0, 'the game refuses what is worn');
-      trade![id as 'p1' | 'p2'].push(...saves[id].items.splice(at, 1));
+      trade!.gives[id].push(...saves[id].items.splice(at, 1));
       return 'done' as const;
     },
   };
@@ -106,7 +111,7 @@ describe('valoridle trades', () => {
     const trades = start(made, (run) => {
       if (seen.at(-1) !== run.status) seen.push(run.status);
       if (run.status === 'confirm') {
-        assert.deepEqual([made.open()!.p1.map((x) => x.c.o), made.open()!.p2.map((x) => x.c.o)], [['b'], ['c']]);
+        assert.deepEqual([made.open()!.gives.p1.map((x) => x.c.o), made.open()!.gives.p2.map((x) => x.c.o)], [['b'], ['c']]);
         setImmediate(made.confirm);
       }
     });
@@ -205,7 +210,88 @@ describe('valoridle trades', () => {
     assert.deepEqual(main.map(({ b, aGives, bGives }) => [b, aGives.length, bGives.length]), [['p3', 2, 4], ['p3', 0, 1]]);
     assert.deepEqual(tradeCost(main), { p1: 2, p3: 2 });
     assert.deepEqual(tradeCost(tradeBatches(report, [], 'team')), { p1: 3, p2: 2, p3: 3 });
-    assert.deepEqual(tradeBatches(report, [], 'spareTop').map(({ bGives }) => bGives.map(({ id }) => id)), [[10]]);
+    // The Mythic leftover needs its trade, with the teams; the Legendary one only uses the room left in it.
+    assert.deepEqual(tradeBatches(report, [], 'spareTop').flatMap(({ bGives }) => bGives.filter(({ spare }) => spare).map(({ id }) => id)), [10, 11]);
+    assert.equal(tradeBatches(report, [], 'spareTop').length, tradeBatches(report, [], 'team').length);
+  });
+
+  /** Every object really is where the trade takes it from, no side gives more than four, and all of `must` arrives. */
+  const follow = (moves: readonly ValorTradeMove[], batches: ReturnType<typeof planTrades>): void => {
+    const at = new Map(moves.map((move) => [firstKey(move), move.from]));
+    for (const { a, b, aGives, bGives } of batches)
+      for (const [from, to, gives] of [[a, b, aGives], [b, a, bGives]] as const) {
+        assert.ok(gives.length <= 4);
+        for (const move of gives) assert.equal(at.get(firstKey(move)), from, 'the piece is not there yet');
+        for (const move of gives) at.set(firstKey(move), to);
+      }
+    for (const move of moves) assert.equal(at.get(firstKey(move)), move.to);
+  };
+  const thing = (from: string, to: string, id: number, extra: Raw = {}): ValorTradeMove => ({ kind: 'item', id, name: String(id), from, to, r: 5, level: 0, refine: 0, wornBy: '', uses: [], spare: false, mark: `m${id}`, ...extra });
+
+  it('lets a piece pass through another account instead of making a trade only for it', () => {
+    const moves = [...[1, 2, 3].map((id) => thing('p1', 'p2', id)), ...[4, 5, 6].map((id) => thing('p2', 'p3', id)), thing('p1', 'p3', 7)];
+    const batches = planTrades(['p1', 'p2', 'p3'], moves);
+    assert.deepEqual([batches.length, straightTrades(moves)], [2, 3]);
+    follow(moves, batches);
+    assert.deepEqual(batches.map(({ a, b }) => `${a} ${b}`), ['p1 p2', 'p2 p3']);
+    // Heroes, and pieces without the mark of the game, only go straight.
+    for (const extra of [{ kind: 'hero' as const }, { mark: '' }]) assert.equal(planTrades(['p1', 'p2', 'p3'], moves.map((move) => ({ ...move, ...extra }))).length, 3);
+  });
+
+  it('never costs more than going straight, and always arrives', () => {
+    let seed = 7;
+    const dice = (n: number): number => Math.floor((seed = (seed * 1103515245 + 12345) % 2147483648) / 65_536) % n;
+    let spared = 0;
+    for (let round = 0; round < 150; round += 1) {
+      const order = ['p1', 'p2', 'p3', 'p4', 'p5'].slice(0, 2 + dice(4));
+      const moves = Array.from({ length: 1 + dice(45) }, (_, id) => {
+        const from = dice(order.length);
+        return thing(order[from], order[(from + 1 + dice(order.length - 1)) % order.length], id, { kind: dice(5) === 0 ? 'hero' : 'item', r: 4 + dice(3), spare: dice(2) === 0 });
+      });
+      const batches = planTrades(order, moves);
+      follow(moves, batches);
+      spared += straightTrades(moves) - batches.length;
+      assert.ok(batches.length <= straightTrades(moves));
+    }
+    assert.ok(spared > 100, `only ${spared} trades spared`);
+  });
+
+  it('takes leftovers along for free, but not into a full bag, and plans them with the teams', () => {
+    const moves = [thing('p2', 'p1', 1), ...[2, 3, 4, 5].map((id) => thing('p2', 'p1', id, { spare: true, r: id === 2 ? 5 : 4 }))];
+    const report = (itemsMax: number): ValorOrgReport => ({ accounts: [{ profileId: 'p1', bag: { items: 105, itemsMax, heroes: 1, heroesMax: 9 } }, { profileId: 'p2' }], moves }) as unknown as ValorOrgReport;
+    const [team, all, ...rest] = tradeChoices(report(200), []);
+    assert.deepEqual([team.step, team.trades.length, team.rides, all.step, all.trades.length, rest.length], ['spareTop', 1, 2, 'spare', 2, 0]);
+    assert.deepEqual(all.cost, [['p1', 2], ['p2', 2]]);
+    // 105 is the bag with the four leftovers: only one more fits in 102.
+    assert.deepEqual(tradeBatches(report(102), [], 'team').map(({ bGives }) => bGives.map(({ id }) => id)), [[1, 2]]);
+    assert.deepEqual(tradeChoices(report(200), moves.map(({ from, id }) => `${from} item:${id}`)), []);
+  });
+
+  it('passes a piece on in the second trade, and goes on from where a stopped round left it', async () => {
+    const account = (n: number, items: Raw[]): Raw => ({ v: 1, vipEnd: 9e15, party: [1], prog: { max: 1 }, set: {}, pets: {}, heroes: [{ ...hero(1), c: { o: `h${n}` } }], items });
+    const saves = { p1: account(1, [1, 2, 3, 7].map((id) => item(id, `m${id}`))), p2: account(2, [4, 5, 6].map((id) => item(id, `m${id}`))), p3: account(3, []) };
+    const moves = [...[1, 2, 3].map((id) => thing('p1', 'p2', id)), ...[4, 5, 6].map((id) => thing('p2', 'p3', id)), thing('p1', 'p3', 7)];
+    const accounts = ['p1', 'p2', 'p3'].map((profileId) => ({ profileId, setup: { party: [], heroes: {} } }));
+    const report = { heroes: false, finishedAt: 1, seconds: 1, accounts, moves } as unknown as ValorOrgReport;
+    const made = game({ saves });
+    const marks = (id: string): string[] => made.saves[id].items.map((one: Raw) => one.c.o).sort();
+    let confirmed = 0;
+    const first: ValorTrades = start(made, (run) => run.status === 'confirm' && (confirmed += 1) === 1 ? void setImmediate(made.confirm) : run.status === 'confirm' && setImmediate(made.cancel));
+    await first.start(report, [], 'team');
+    assert.match(first.snapshot?.error ?? '', /cancelada/);
+    assert.deepEqual([marks('p2'), marks('p3')], [['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7'], []]);
+    // The hub reads the accounts again: 7 left the first one and waits in the second.
+    const text = (id: string): string => JSON.stringify(made.saves[id]);
+    const gone = ['p1', 'p2', 'p3'].flatMap((id) => orgGone(report, id, text(id)));
+    assert.deepEqual([orgPassing(report, 'p2', text('p2')), orgPassing(report, 'p3', text('p3'))], [['p1 item:7'], []]);
+    assert.deepEqual(orgHolds(report, 'p2', text('p2'), 2).item.map((id) => made.saves.p2.items.find((one: Raw) => one.id === id).c.o), ['m7']);
+    assert.deepEqual(orgHolds(report, 'p2', text('p2'), 9e9).item, []);
+    assert.deepEqual(gone, ['p1 item:1', 'p1 item:2', 'p1 item:3', 'p1 item:7']);
+    let trades = 0;
+    const again = start(made, (run) => run.status === 'confirm' && (trades += 1) > 0 && setImmediate(made.confirm));
+    await again.start(report, gone, 'team', { 'p1 item:7': 'p2' });
+    assert.equal(trades, 1);
+    assert.deepEqual([marks('p1'), marks('p2'), marks('p3')], [[], ['m1', 'm2', 'm3'], ['m4', 'm5', 'm6', 'm7']]);
   });
 
   it('groups up to four each way and leaves out what already left', () => {

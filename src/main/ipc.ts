@@ -366,7 +366,7 @@ export function registerIpc(
     requireValid(report, L`Analise esta conta primeiro.`);
     requireValid(!valor.trades.busy, L`Espere as trocas terminarem.`);
     // Runs on its own: the person confirms each trade meanwhile, and the state tells how it goes.
-    void valor.trades.start(report, kept.orgGone, known);
+    void valor.trades.start(report, kept.orgGone, known, kept.orgAway);
   });
   state(IPC_CHANNELS.valorTradeStop, () => valor.trades.stop());
   handle(IPC_CHANNELS.valorCopy, (profileId) => valorIdle.copyContext(valorProfile(profileId)));

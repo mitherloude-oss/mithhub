@@ -1,6 +1,7 @@
 import { altAccount, altHurts, altKey, altMainVip, altMoves, altTeam, poolAltSave, saveWithoutMoves, type ValorAltAccount, type ValorAltPlan, type ValorAltPlanKind, type ValorAltReport, type ValorAltScore, type ValorAltSource } from '../shared/valor-alt';
 import { parseValorAnalysis } from '../shared/valoridle';
 import { parseValorSetup, saveWithSetup } from '../shared/valoridle-swaps';
+import { tradePrice } from '../shared/valor-org';
 import { EMPTY, type ValorLabRun } from './valor-full';
 
 /** The bag is three times bigger than one account: more fights, still under the 25 minutes of a lab. */
@@ -73,7 +74,7 @@ export async function analyzeAlt(
   };
   const plan = async (kind: ValorAltPlanKind): Promise<ValorAltPlan> => {
     const began = clock();
-    const text = await run('triagem.js', [...PLAN_ARGS[kind], '--memoria', 'memoria'], { save: pool, memoria: fought });
+    const text = await run('triagem.js', [...PLAN_ARGS[kind], '--trocas', 'trocas', '--memoria', 'memoria'], { save: pool, trocas: tradePrice(), memoria: fought });
     fought = joinMemories(fought, dict(JSON.parse(text)).memoria);
     const team = parseValorSetup(text);
     const result = parseValorAnalysis(text, clock(), Math.round((clock() - began) / 1000), pool);

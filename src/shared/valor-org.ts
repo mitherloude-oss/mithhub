@@ -1,4 +1,4 @@
-import { altKey, BLOCK, hasVip, heroUses, itemUses, MIN_RARITY, saveWithoutMoves, tradable, type ValorAltMove, type ValorAltScore } from './valor-alt';
+import { altKey, BLOCK, hasVip, heroUses, itemUses, MIN_RARITY, RESERVE_MS, saveWithoutMoves, tradable, TRADE_MAX, type ValorAltMove, type ValorAltScore } from './valor-alt';
 import { heroTotalXp, levelWith } from './valoridle-actions';
 import { valorAbilityNames, valorHeroName, valorItemName, valorSlotName } from './valoridle-export';
 import { VALOR_RULES } from './valoridle-rules-data';
@@ -81,8 +81,16 @@ export interface ValorOrgAccount {
   /** What the game does not let out: it only competed for a place in its own account. */
   held: number;
   feeds: ValorOrgFeed[];
+  /** Trades it does without, and how many pieces of the others were left out for it. Older answers have none. */
+  thrift?: ValorThrift | null;
   /** The final team, to put on after the trades. Older answers have none. */
   setup?: ValorOrgSetup;
+}
+
+/** Pieces of other accounts that added too little for the diamonds of a trade. */
+export interface ValorThrift {
+  trades: number;
+  pieces: number;
 }
 
 export interface ValorOrgReport {
@@ -96,6 +104,8 @@ export interface ValorOrgReport {
 
 /** Below this many levels of difference the EXP of another hero is not worth a transfer. */
 const LOW_LEVEL = 10;
+/** Levels that a giver from another account has to add to be worth its place in a trade. */
+const NEAR_LEVELS = 3;
 /** The game does not let a Divine hero be the one that is spent. */
 const DIVINE = 7;
 /** The transfers sold in the game's shop. */
@@ -109,6 +119,9 @@ export interface ValorOrgReports {
 
 /** Legendary: from here up, what nobody uses goes to the main account. */
 const SPARE_RARITY = 4;
+
+/** For the search (`--trocas`): the block of numbers of each account, and the free places by account, both from the pool. */
+export const tradePrice = (free: ReadonlyMap<number, number> = new Map()): string => JSON.stringify({ bloco: BLOCK, vagas: Object.fromEntries([...free].map(([at, count]) => [at + 1, count])) });
 
 type Dict = Record<string, unknown>;
 const dict = (value: unknown): Dict => (value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Dict) : {});
@@ -173,6 +186,15 @@ export class ValorShare {
     return this.withThings(save, free);
   }
 
+  /**
+   * What the search has to know of the price: how the things of the others are told apart, and how many of each
+   * one still come for free, in the room of the trades that already take something of this account away.
+   */
+  price(at: number): string {
+    const taken = (by: number): number => this.things.filter((thing) => thing.at === at && this.owner.get(thing) === by).length;
+    return tradePrice(new Map(this.sources.flatMap((_, by): Array<[number, number]> => (by === at ? [] : [[by, TRADE_MAX * Math.ceil(taken(by) / TRADE_MAX)]]))));
+  }
+
   /** The save of today with what the final team brings in: both teams can fight from it. */
   today(at: number): string {
     return this.withThings(dict(JSON.parse(this.sources[at].save)), this.things.filter((thing) => thing.at !== at && this.owner.get(thing) === at));
@@ -194,6 +216,7 @@ export class ValorShare {
     if (this.feeding) return this.feeding;
     const feeding = new Map<Thing, { at: number; hero: Thing }>();
     const level = (thing: Thing): number => num(thing.raw.lv);
+    const reach = (donor: Thing, hero: Thing): number => levelWith(hero.raw, Math.floor(heroTotalXp(donor.raw) * VALOR_RULES.transfer.xp50));
     const free = this.things.filter((thing) => thing.kind === 'hero' && !this.owner.has(thing) && !thing.apart && !thing.raw.lk && num(thing.raw.r) < DIVINE);
     for (const at of this.sources.keys()) {
       const team = this.things.filter((thing) => thing.kind === 'hero' && this.owner.get(thing) === at);
@@ -201,9 +224,9 @@ export class ValorShare {
       for (const hero of team.filter((one) => goal - level(one) >= LOW_LEVEL).sort((a, b) => level(a) - level(b))) {
         const donor = free
           .filter((one) => !feeding.has(one) && num(one.raw.r) <= num(hero.raw.r) && (one.at === at ? !(one.raw.vs && num(one.raw.vl) > now) : tradable(one.raw)))
-          // At the same EXP, one that is already there: it saves a trade.
-          .sort((a, b) => heroTotalXp(b.raw) - heroTotalXp(a.raw) || Number(b.at === at) - Number(a.at === at))[0];
-        if (donor && levelWith(hero.raw, Math.floor(heroTotalXp(donor.raw) * VALOR_RULES.transfer.xp50)) - level(hero) >= LOW_LEVEL) feeding.set(donor, { at, hero });
+          // One that is already there saves a trade: it only loses to one that takes the hero clearly further.
+          .sort((a, b) => reach(b, hero) + NEAR_LEVELS * Number(b.at === at) - reach(a, hero) - NEAR_LEVELS * Number(a.at === at) || heroTotalXp(b.raw) - heroTotalXp(a.raw))[0];
+        if (donor && reach(donor, hero) - level(hero) >= LOW_LEVEL) feeding.set(donor, { at, hero });
       }
     }
     return (this.feeding = feeding);
@@ -311,8 +334,35 @@ export function orgGone(report: ValorOrgReport, profileId: string, text: string)
   const mine = report.moves.filter(({ from }) => from === profileId);
   if (mine.length === 0) return [];
   const save = dict(JSON.parse(text));
-  const there = new Set([...list(save.heroes).map(({ id }) => altKey('hero', id)), ...list(save.items).map(({ id }) => altKey('item', id))]);
-  return mine.filter(({ kind, id }) => !there.has(altKey(kind, id))).map(orgKey);
+  // By the mark: what comes back from a cancelled trade has another number.
+  const there = new Set((['hero', 'item'] as const).flatMap((kind) => list(kind === 'hero' ? save.heroes : save.items).flatMap((thing) => [altKey(kind, thing.id), `${kind} ${markOf(thing)}`])));
+  return mine.filter(({ kind, id, mark }) => !there.has(mark ? `${kind} ${mark}` : altKey(kind, id))).map(orgKey);
+}
+
+/** Things of the report that are in this account only on their way to another: the round stopped before the trade that takes them on. */
+export function orgPassing(report: ValorOrgReport, profileId: string, text: string): string[] {
+  const moves = report.moves.filter(({ from, to, mark }) => mark && from !== profileId && to !== profileId);
+  if (moves.length === 0) return [];
+  const save = dict(JSON.parse(text));
+  const here = { hero: new Set(list(save.heroes).map(markOf)), item: new Set(list(save.items).map(markOf)) };
+  return moves.filter(({ kind, mark }) => here[kind].has(mark!)).map(orgKey);
+}
+
+/** What the answer still counts on in this account, by its number there: combining and extracting leave it alone while the answer is new. */
+export function orgHolds(report: ValorOrgReport, profileId: string, text: string, now: number): { item: number[]; hero: number[] } {
+  if (now - report.finishedAt > RESERVE_MS) return { item: [], hero: [] };
+  const save = dict(JSON.parse(text));
+  const passing = new Set(orgPassing(report, profileId, text));
+  const wanted = { item: new Set<string>(), hero: new Set<string>() };
+  for (const { kind, mark, from, id } of report.moves) if (passing.has(orgKey({ from, kind, id }))) wanted[kind].add(`o:${mark}`);
+  for (const account of report.accounts) {
+    // Without a mark the number only means something in its own account.
+    const mine = (ref: string): boolean => ref.startsWith('o:') || (account.profileId === profileId && ref !== '');
+    for (const ref of account.setup?.party ?? []) if (mine(ref)) wanted.hero.add(ref);
+    for (const { eq } of Object.values(account.setup?.heroes ?? {})) for (const ref of Object.values(eq)) if (mine(ref)) wanted.item.add(ref);
+  }
+  const of = (kind: Kind, things: unknown): number[] => list(things).filter((thing) => wanted[kind].has(markOf(thing) ? `o:${markOf(thing)}` : `i:${num(thing.id)}`)).map((thing) => num(thing.id));
+  return { item: of('item', save.items), hero: of('hero', save.heroes) };
 }
 
 function wholeOrg(report: unknown): ValorOrgReport | null {

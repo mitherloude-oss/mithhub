@@ -9,7 +9,9 @@ const B = 100_000_000;
 type Raw = Record<string, unknown>;
 const hero = (id: number, a: number, extra: Raw = {}): Raw => ({ id, a, r: 5, lv: 90, ab: [0, 1], eq: {}, c, ...extra });
 const item = (id: number, r: number, extra: Raw = {}): Raw => ({ id, nm: 'n', s: 'arma', r, eq: 0, c, ...extra });
-const account = (n: number, heroes: Raw[], items: Raw[], extra: Raw = {}): ValorOrgSource => ({ profileId: `p${n}`, label: `Conta ${n}`, save: JSON.stringify({ vipEnd: 5000, invCap: 200, heroCap: 200, party: [1], heroes, items, ...extra }) });
+/** The game's mark of each thing is only its own, in every account. */
+const marked = (n: number, kind: string, things: Raw[]): Raw[] => things.map((thing) => ({ ...thing, c: { o: `${kind}${n}-${thing.id}` } }));
+const account = (n: number, heroes: Raw[], items: Raw[], extra: Raw = {}): ValorOrgSource => ({ profileId: `p${n}`, label: `Conta ${n}`, save: JSON.stringify({ vipEnd: 5000, invCap: 200, heroCap: 200, party: [1], heroes: marked(n, 'h', heroes), items: marked(n, 'i', items), ...extra }) });
 
 /** Three accounts with the same numbers inside, as real ones have. */
 const accounts = (): ValorOrgSource[] => [
@@ -92,10 +94,25 @@ describe('valoridle general analysis', () => {
     await assert.rejects(analyzeOrg(accounts(), lab((call) => call === 'search 2').run, { ...options, stopped: () => true }), /timeout/);
   });
 
+  it('tells the search what a trade costs: room in one that already takes something away is free', async () => {
+    const asked: unknown[] = [];
+    const { run } = lab();
+    const all = accounts();
+    all[0] = account(1, [hero(1, 1, { eq: { arma: 10 } })], [item(10, 4, { eq: 1 })]);
+    const report = await analyzeOrg(all, async (entry, args, files) => {
+      if (files.trocas) asked.push(JSON.parse(files.trocas).vagas);
+      const text = await run(entry, args, files);
+      return files.trocas && asked.length === 1 ? JSON.stringify({ ...JSON.parse(text), economia: { trocas: 1, pecas: 2 } }) : text;
+    }, options);
+    // 1 takes a piece of 2, so four of 1 may go back in the same trade.
+    assert.deepEqual(asked, [{ 2: 0, 3: 0 }, { 1: 4, 3: 0 }, { 1: 0, 2: 0 }]);
+    assert.deepEqual(report.accounts.map(({ thrift }) => thrift), [{ trades: 1, pieces: 2 }, null, null]);
+  });
+
   it('says who gives EXP to a hero that arrives low: the strongest one left over that the game accepts', () => {
     const low = hero(5, 5, { lv: 1 });
     const share = (extra: Raw): ReturnType<ValorShare['account']> & { sent: string[] } => {
-      const one = new ValorShare([account(1, [hero(1, 1)], [], { cons: { xp50: 1 } }), account(2, [hero(1, 1), low], []), account(3, [hero(1, 1), hero(6, 6, { lv: 120, r: 6 }), hero(7, 7, { lv: 100, r: 3, ...extra }), hero(8, 8, { lv: 60 })], [])]);
+      const one = new ValorShare([account(1, [hero(1, 1)], [], { cons: { xp50: 1 } }), account(2, [hero(1, 1), low], []), account(3, [hero(1, 1), hero(6, 6, { lv: 120, r: 6 }), hero(7, 7, { lv: 115, r: 3, ...extra }), hero(8, 8, { lv: 60 })], [])]);
       one.settle(0, { party: [2 * B + 5], heroes: {} });
       one.settle(1, { party: [1], heroes: {} });
       one.settle(2, { party: [1], heroes: {} });
@@ -107,6 +124,8 @@ describe('valoridle general analysis', () => {
     assert.deepEqual([feed.from, feed.id, feed.to, feed.options.map(({ percent, owned }) => [percent, owned])], ['p3', 7, 5, [[20, 0], [50, 1], [80, 0]]]);
     assert.ok(feed.options[0].level > 1 && feed.options[2].level > feed.options[1].level);
     assert.deepEqual(share({}).sent.filter((line) => line.includes('hero 7')), ['p3>p1 hero 7']);
+    // Only a little stronger than one that is already there: not worth its place in a trade.
+    assert.deepEqual([share({ lv: 92 }).feeds[0].from, share({ lv: 92 }).feeds[0].id], ['', 1]);
     // Sealed, it cannot leave its account: the hero that the main one stopped using is the next strongest.
     assert.deepEqual([share({ vs: 'selo' }).feeds[0].from, share({ vs: 'selo' }).feeds[0].id], ['', 1]);
   });

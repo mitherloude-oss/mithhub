@@ -1,5 +1,5 @@
 import type { ValorOrgReports } from './valor-org';
-import type { ValorTradeRun } from './valor-trade';
+import type { ValorTradeChoice, ValorTradeRun } from './valor-trade';
 import { altStock, type ValorAltGives, type ValorAltReport } from './valor-alt';
 import type { ValorWorth } from './valor-worth';
 import { bestChestStage, chestPowerLimit, chestStillDrops, isValorBoss } from './valor-stages';
@@ -289,6 +289,10 @@ export interface ValorAnalysisState {
   org: ValorOrgReports;
   /** Things of those answers that already left their account, by `orgKey`. */
   orgGone: string[];
+  /** Of those, the ones that stopped halfway, and the account each one is in. */
+  orgAway: Record<string, string>;
+  /** What the person can ask to be traded, already planned with the fewest diamonds. */
+  orgTrades: { items: ValorTradeChoice[]; heroes: ValorTradeChoice[] };
   /** Simulated chance of the team of today against the boss of the frontier. */
   boss: { stage: number; wins: number } | null;
   swaps: ValorSwapState;
@@ -324,6 +328,8 @@ export function emptyValorAnalysis(): ValorAnalysisState {
     altChanged: [],
     org: { items: null, heroes: null },
     orgGone: [],
+    orgAway: {},
+    orgTrades: { items: [], heroes: [] },
     boss: null,
     swaps: { status: 'idle', left: 0, total: 0, canUndo: false, error: null },
     moving: null,

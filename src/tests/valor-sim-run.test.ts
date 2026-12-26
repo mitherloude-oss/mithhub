@@ -103,6 +103,19 @@ describe('valoridle simulator, whole runs', () => {
     assert.ok(pieces.includes(20) && new Set(pieces).size === pieces.length, pieces.join());
   });
 
+  it('leaves out a piece of another account that would open a trade for almost nothing', async () => {
+    const block = 100_000_000;
+    const bring = async (atk: number, free: Record<string, number>): Promise<[boolean, unknown]> => {
+      const items = [...[20, 21, 22, 23, 24].map((id) => simItem(id, 'arma', 5, 90, { rf: 3 })), simItem(block + 30, 'arma', 5, atk, { rf: 3 })];
+      const args = ['--itens', 'todos', '--herois', 'nada', '--so', 'itens', '--lutas', '6000', '--esforco', '0.1', '--rapido', '--trocas', 'trocas'];
+      const { estado, economia } = await runSim('triagem.js', args, { save: JSON.stringify(simSave({ items })), trocas: JSON.stringify({ bloco: block, vagas: free }) });
+      return [Object.values<{ eq: { arma: number } }>(estado.heroes).some(({ eq }) => eq.arma > block), economia];
+    };
+    // Worth almost the same as what the account has; the same piece in a trade that is already paid; and one that is worth it.
+    const [little, paid, much] = await Promise.all([bring(92, {}), bring(92, { 1: 4 }), bring(400, {})]);
+    assert.deepEqual([little, paid, much], [[false, { trocas: 1, pecas: 1 }], [true, null], [true, null]]);
+  });
+
   it('never puts in the team a hero that is out on an expedition, and still tests the free copy', async () => {
     const save = simSave({ heroes: [simHero(6, 6, 6, { ex: 'e1' }), simHero(7, 6, 5)] });
     const { answer } = await run(save);

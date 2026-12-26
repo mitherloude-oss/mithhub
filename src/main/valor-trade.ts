@@ -1,7 +1,8 @@
 import { hasVip } from '../shared/valor-alt';
 import { L } from '../shared/messages';
 import type { ValorOrgMove, ValorOrgReport } from '../shared/valor-org';
-import { nickOf, numberOf, sameNick, setupToday, thingToGive, tradeBatches, type ValorTradeBatch, type ValorTradePage, type ValorTradePlaced, type ValorTradePut, type ValorTradeRun, type ValorTradeStep } from '../shared/valor-trade';
+import { nickOf, numberOf, sameNick, setupToday, thingToGive, tradeBatches, type ValorTradePage, type ValorTradePlaced, type ValorTradePut, type ValorTradeRun, type ValorTradeStep } from '../shared/valor-trade';
+import type { ValorTradeBatch, ValorTradeMove } from '../shared/valor-trade-plan';
 import type { ValorAction } from '../shared/valoridle-swaps';
 import type { ValorGameDeps } from './valor-actions';
 import { applyValorSetup, assertValorReady, freshValorSave } from './valor-apply';
@@ -16,6 +17,8 @@ interface Deps extends Pick<ValorGameDeps, 'read' | 'press' | 'inspect' | 'wait'
   put: (profileId: string, put: ValorTradePut, go: () => void) => Promise<ValorTradePlaced>;
   labelOf: (profileId: string) => string;
   onChange: (run: ValorTradeRun) => void;
+  /** A trade was confirmed: how each account is after it. */
+  traded?: (profileId: string, save: string) => void;
   now?: () => number;
 }
 
@@ -53,10 +56,10 @@ export class ValorTrades {
   }
 
   /** One round. It never throws: what went wrong is in the state, where the person is looking. */
-  async start(report: ValorOrgReport, gone: readonly string[], step: ValorTradeStep): Promise<void> {
+  async start(report: ValorOrgReport, gone: readonly string[], step: ValorTradeStep, away: Readonly<Record<string, string>> = {}): Promise<void> {
     if (this.busy) return;
     this.stopping = false;
-    const batches = tradeBatches(report, gone, step);
+    const batches = tradeBatches(report, gone, step, away);
     this.run = { step, heroes: report.heroes, status: 'placing', at: 0, total: batches.length, a: '', b: '', error: null };
     this.tell({});
     try {
@@ -65,7 +68,9 @@ export class ValorTrades {
         // Always in the order of the profiles: two rounds can never hold each other.
         await this.deps.runExclusive(batch.a, () => this.deps.runExclusive(batch.b, () => this.trade(batch)));
       }
-      if (step === 'main' || step === 'team' || step === 'apply') await this.dress(report, step === 'main');
+      // Only leftovers were traded: the teams are as the person left them.
+      const teams = batches.some(({ aGives, bGives }) => [...aGives, ...bGives].some(({ spare }) => !spare));
+      if (teams || step === 'main' || step === 'team' || step === 'apply') await this.dress(report, step === 'main');
       this.tell({ status: 'done' });
     } catch (error) {
       this.tell({ status: 'stopped', error: error instanceof Stopped ? null : error instanceof Error ? error.message : String(error) });
@@ -129,7 +134,7 @@ export class ValorTrades {
       saves.set(id, save);
     }
     const [nickA, nickB] = [nickOf(saves.get(a)!), nickOf(saves.get(b)!)];
-    const plan = (from: string, to: string, moves: readonly ValorOrgMove[]) => ({
+    const plan = (from: string, to: string, moves: readonly ValorTradeMove[]) => ({
       from,
       to,
       gives: moves.flatMap((move) => {
@@ -227,7 +232,10 @@ export class ValorTrades {
         if (text) saves.set(id, text);
       }
       if (saves.size < ids.length) continue;
-      if (all.every(({ to, kind, mark }) => numberOf(saves.get(to)!, kind, mark) !== null)) return;
+      if (all.every(({ to, kind, mark }) => numberOf(saves.get(to)!, kind, mark) !== null)) {
+        for (const [id, save] of saves) this.deps.traded?.(id, save);
+        return;
+      }
       if (all.every(({ from, kind, mark }) => numberOf(saves.get(from)!, kind, mark) !== null)) throw new Error(L`A troca foi cancelada: tudo voltou para o dono. Parei aqui.`);
     }
     throw new Error(L`Esperei 15 minutos e a troca não foi confirmada. Ela continua aberta no jogo: confirme ou cancele, e depois continue daqui.`);

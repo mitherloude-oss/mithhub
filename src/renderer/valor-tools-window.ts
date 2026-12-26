@@ -8,6 +8,7 @@ import { card, choices, compare, group, howItWorks, notice, progress, readStep, 
 import { keepFolds, patch } from './simple-view.js';
 import type { IconName } from './icons.js';
 import type { ValorPlan } from '../shared/valoridle-actions.js';
+import type { ValorTradeStep } from '../shared/valor-trade.js';
 import type { ValorPart } from '../shared/valoridle-swaps.js';
 import { ValorAltView, type AltDonor } from './valor-alt-view.js';
 import { orgView } from './valor-org-view.js';
@@ -101,6 +102,8 @@ export class ValorToolsWindow {
   private altMain: ProfileId | null = null;
   /** Every account in one go, or one of them in detail. */
   private altMode: 'org' | 'alt' = 'org';
+  /** Which trades of "Organizar todas" are on the screen; the cheapest ones until the person picks others. */
+  private tradeStep: ValorTradeStep | null = null;
   /** Heroes arrive with their level: only items is what pays today. */
   private orgHeroes = false;
   private part: ValorPart = 'all';
@@ -249,7 +252,7 @@ export class ValorToolsWindow {
     const own = analysis && this.shows(analysis.kind) ? analysis : null;
     const said = this.tool === 'copy' ? copied.split('\n')[0] : own?.status === 'queued' ? L`Na fila…` : own?.status === 'running' ? L`Analisando…` : own ? (own.error ?? (own.timing[own.kind]?.finishedAt ? L`Pronto` : '')) : '';
     if (this.said.textContent !== said) this.said.textContent = said;
-    const drawBody = (): void => patch(this.body, [this.tool, this.scope, this.market.mode, this.alt.plan, this.altMode, this.orgHeroes, this.tool === 'alt' ? [Object.keys(state.valorIdle.profiles), state.valorIdle.trading] : null, pid, this.confirming.has(`${pid}:xp`), this.confirming.has(`${pid}:boss`), analysis, save?.stages, save?.chestStage, save?.frontier, save?.power, save?.stage, save?.advancing, save?.stuck, copied, Boolean(save), language, this.farms(pid), this.farmOff.has(pid), ...(this.tool === 'market' ? [save?.gold, state.valorIdle.readingMarket, [...this.market.seen]] : [])], () => [
+    const drawBody = (): void => patch(this.body, [this.tool, this.scope, this.market.mode, this.alt.plan, this.altMode, this.orgHeroes, this.tool === 'alt' ? [Object.keys(state.valorIdle.profiles), state.valorIdle.trading, this.tradeStep] : null, pid, this.confirming.has(`${pid}:xp`), this.confirming.has(`${pid}:boss`), analysis, save?.stages, save?.chestStage, save?.frontier, save?.power, save?.stage, save?.advancing, save?.stuck, copied, Boolean(save), language, this.farms(pid), this.farmOff.has(pid), ...(this.tool === 'market' ? [save?.gold, state.valorIdle.readingMarket, [...this.market.seen]] : [])], () => [
       ...(this.tool === 'copy' ? copied.split('\n').filter(Boolean).map((line, i) => h('p', i === 0 ? 'vt-strong' : '', line)) : this.result(save, analysis)),
     ]);
     // The same tool and account: what was opened there stays open when a number changes.
@@ -703,6 +706,12 @@ export class ValorToolsWindow {
         const made = card(L`Última análise`, new Date(org.finishedAt).toLocaleString(lang(), { dateStyle: 'short', timeStyle: 'short' }), h('p', 'sv-dim', L`Vale para as contas como estavam nessa hora.`));
         return [...out, made, ...orgView(org, analysis.orgGone, closed, (id) => this.labelOf(id), {
           run: this.state?.valorIdle.trading ?? null,
+          choices: analysis.orgTrades[org.heroes ? 'heroes' : 'items'],
+          step: this.tradeStep,
+          pick: (step) => {
+            this.tradeStep = step;
+            this.refresh();
+          },
           start: (step) => pid && this.run(this.api.valorTrade(pid, org.heroes, step)),
           stop: () => this.run(this.api.valorTradeStop()),
         })];

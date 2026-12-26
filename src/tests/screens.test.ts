@@ -256,7 +256,7 @@ describe('the panels beside ValorIdle', () => {
     const feed = { to: 2, toName: 'Nyx', level: 1, from: '', id: 1, name: 'Rey', r: 5, donorLevel: 120, uses: ['team', 'guild', 'tower', 'preset'], options: [{ percent: 50, level: 80, owned: 1 }] };
     const text = (feeds: object[]): string => {
       const account = { profileId: 'p1', vip: true, team: [], score: null, level: 120, bag: { items: 0, itemsMax: 0, heroes: 0, heroesMax: 0 }, held: 0, feeds };
-      return orgView({ heroes: true, finishedAt: 1, seconds: 1, accounts: [account], moves: [] }, [], [], String, { run: null, start: () => {}, stop: () => {} }).map((el: FakeElement | null) => el?.textContent ?? '').join(' ');
+      return orgView({ heroes: true, finishedAt: 1, seconds: 1, accounts: [account], moves: [] }, [], [], String, { run: null, choices: [], step: null, pick: () => {}, start: () => {}, stop: () => {} }).map((el: FakeElement | null) => el?.textContent ?? '').join(' ');
     };
     assert.match(text([feed]), /Rey também está no Boss da Guild, na Torre:/);
     // Answers from before this version do not say, and a hero only of the map team needs no warning.
@@ -265,6 +265,17 @@ describe('the panels beside ValorIdle', () => {
     assert.match(line(['team', 'guild', 'preset']), /no time, no Boss da Guild$/);
     assert.match(line(['preset']), /em equipe salva$/);
     assert.match(line([]), /livre$/);
+  });
+
+  it('tells what the trades cost, and where a piece only passes through', async () => {
+    const { orgView } = await screen('valor-org-view');
+    const account = (profileId: string, thrift: object | null) => ({ profileId, vip: true, team: [], score: null, level: 120, bag: { items: 0, itemsMax: 0, heroes: 0, heroesMax: 0 }, held: 0, feeds: [], thrift });
+    const move = (id: number, from: string, to: string, spare = false) => ({ kind: 'item', id, name: `Peça ${id}`, from, to, r: 5, level: 0, refine: 0, wornBy: '', uses: [], spare, mark: `m${id}` });
+    const report = { heroes: false, finishedAt: 1, seconds: 1, accounts: [account('A', null), account('B', { trades: 2, pieces: 3 }), account('C', null)], moves: [move(1, 'A', 'C'), move(2, 'B', 'A', true)] };
+    const trades = [{ a: 'A', b: 'B', aGives: [{ move: 0, then: 'C' }], bGives: [{ move: 1 }] }, { a: 'B', b: 'C', aGives: [{ move: 0, origin: 'A' }], bGives: [] }];
+    const choices = [{ step: 'team', cost: [['A', 1], ['B', 2], ['C', 1]], saved: 1, rides: 1, trades }];
+    const text = orgView(report, [], [], String, { run: null, choices, step: 'main', pick: () => {}, start: () => {}, stop: () => {} }).map((el: FakeElement | null) => el?.textContent ?? '').join(' ');
+    for (const said of [/2 trocas💎 4/, /A💎 1B💎 2C💎 1/, /Já economiza 2 diamantes/, /1 sobra vai no espaço vazio/, /Montar 2 trocas/, /Peça 1.*depois segue para C/, /Peça 1.*veio de A/, /Poupou 2 trocas: 3 peças/]) assert.match(text, said);
   });
 
   it('calls "almost the same" two numbers that read the same', async () => {

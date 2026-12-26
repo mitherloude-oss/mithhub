@@ -5,7 +5,7 @@ import { L } from './messages.js';
 import { card, choices, compare, notice, RARITIES, rarityChip, risk, tiles } from './panel-parts.js';
 
 /** The game takes up to 4 objects of each side in one trade. */
-export const TRADE_MAX = 4;
+const TRADE_MAX = 4;
 export const short = (value: number): string => compactNumber(value, document.documentElement.lang || 'pt-BR');
 export const percent = (value: number): string => `${Math.round(value * 100)}%`;
 export const points = (from: number, to: number): number => Math.round(to * 100) - Math.round(from * 100);
@@ -33,15 +33,15 @@ export const placesOf = (uses: readonly ValorAltUse[]): string => {
   return (live.length > 0 ? live : uses).map(useName).join(', ');
 };
 
-/** One thing that leaves an account; in yellow, where it has to leave first. */
-export function moveLine({ kind, id, name, r, level, refine, wornBy, uses }: ValorAltMove): HTMLElement {
+/** One thing that leaves an account; in yellow, where it has to leave first. `way` is told when it passes through a third account. */
+export function moveLine({ kind, id, name, r, level, refine, wornBy, uses }: ValorAltMove, way = ''): HTMLElement {
   const detail = kind === 'hero' ? L`nível ${level}` : refine > 0 ? `+${refine}` : '';
   const first = wornBy ? L`com ${wornBy}` : placesOf(uses);
   return h(
     'div',
     'pn-line',
     h('span', 'pn-thing', h('b', '', name), ' ', rarityChip(r, RARITIES[r] ?? String(r)), h('small', '', ` #${id}${detail ? ` · ${detail}` : ''}`)),
-    first ? h('span', 'sv-text--warn', first) : h('span', 'sv-dim', L`livre`),
+    way ? h('span', 'sv-dim', way) : first ? h('span', 'sv-text--warn', first) : h('span', 'sv-dim', L`livre`),
   );
 }
 
@@ -109,6 +109,7 @@ export class ValorAltView {
       ...(count > 0
         ? [
             risk(L`Transferir não tem desfazer: para voltar, só com outra troca.`, L`Nada é transferido por aqui: a troca é você quem faz, em Amigos, no jogo. Os termos do ValorIdle proíbem usar várias contas para ganhar vantagem e só citam negócio entre contas da mesma casa no Mercado. Na dúvida, pergunte ao suporte do jogo antes.`),
+            h('p', 'sv-dim', L`Cada troca leva até 4 peças de cada lado e custa 1 diamante de cada conta.`),
             h('h3', 'pn-title', L`Depois de transferir, em ${this.labelOf(main)}`),
             ...changes,
           ]
@@ -122,7 +123,7 @@ export class ValorAltView {
     return card(
       this.labelOf(profileId),
       groups.length === 1 ? L`1 troca` : L`${groups.length} trocas`,
-      ...groups.map((group, i) => h('div', 'pn-lines', h('span', 'pn-label', L`Troca ${i + 1}`), ...group.map(moveLine))),
+      ...groups.map((group, i) => h('div', 'pn-lines', h('span', 'pn-label', L`Troca ${i + 1}`), ...group.map((move) => moveLine(move)))),
       loss
         ? tiles(compare(L`XP/min dela`, short(loss.before.farm), short(loss.after.farm), loss.after.farm - loss.before.farm), compare(L`Chefe ${loss.stage}`, percent(loss.before.boss), percent(loss.after.boss), points(loss.before.boss, loss.after.boss)))
         : used.length === 0

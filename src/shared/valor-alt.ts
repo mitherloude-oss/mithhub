@@ -77,6 +77,8 @@ export interface ValorAltReport {
 
 /** Numbers of the objects of another account start here, one block for each account. */
 export const BLOCK = 100_000_000;
+/** The game takes up to 4 objects of each side in one trade. */
+export const TRADE_MAX = 4;
 /** Epic: the same floor as every other analysis. */
 export const MIN_RARITY = 3;
 
@@ -253,7 +255,7 @@ export function altAccount(source: ValorAltSource, moves: ValorAltMove[], now: n
 export const altMainVip = (save: string, now: number): boolean => hasVip(dict(JSON.parse(save)), now);
 
 /** After this an analysis no longer holds anything back: the person did not go for it. */
-const RESERVE_MS = 3 * 24 * 3_600_000;
+export const RESERVE_MS = 3 * 24 * 3_600_000;
 
 /** What an account waits for from another: nobody below it may take it first. */
 export function altReserved(report: ValorAltReport | null, donor: string, now: number): string[] {

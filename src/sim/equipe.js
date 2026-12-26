@@ -116,6 +116,12 @@ function criarEquipe({ herois, pool, at, conj, sorteio, tamanho = 5, fixas = {} 
     },
     /** Quanto a conta espera do time (só serve para comparar um com outro). */
     prever: x => { const f = tracos(x); return GERAL[0] * M[0].prever(f) + GERAL[1] * M[1].prever(f); },
+    /** O time x com as peças repartidas de novo, só entre as que pode; null quando falta peça para alguém. */
+    vestirSo({ time, ab }, pode) {
+      const T = tabelas(GERAL, 0); T.peca = T.peca.map(h => h.map((l, s) => l.map((v, k) => (pode.has(pool[SLOTS[s]][k]) ? v : -1e6))));
+      const { e } = vestir(T, time.map(id => herois.indexOf(por.get(id)))), id = (q, s) => (e[q][s] >= 0 ? pool[SLOTS[s]][e[q][s]] : 0);
+      return time.some((_, q) => SLOTS.some((_, s) => id(q, s) && !pode.has(id(q, s)))) ? null : { time, ab, eq: Object.fromEntries(time.map((h, q) => [h, Object.fromEntries(SLOTS.map((s, k) => [s, id(q, k)]))])) };
+    },
     /** Quanto vale cada atributo naquele herói, já somando farm e chefe. */
     peso: (id, k) => M.reduce((t, m, q) => t + GERAL[q] * ((m.peso[`${por.get(id).a} ${k}`] || 0) + (m.peso[`${por.get(id).fn} ${k}`] || 0)), 0),
     /** As `n` melhores trocas de uma coisa só no time x: uma peça (quem a usava fica com a que sai) ou uma dupla de habilidades. */

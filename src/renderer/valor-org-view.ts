@@ -1,69 +1,42 @@
 import type { ValorOrgAccount, ValorOrgFeed, ValorOrgHero, ValorOrgMove, ValorOrgReport } from '../shared/valor-org.js';
 import { h } from './eco-views.js';
 import { L } from './messages.js';
-import { card, compare, group, howItWorks, notice, progress, RARITIES, rarityChip, risk, tiles } from './panel-parts.js';
-import type { ValorTradeRun, ValorTradeStep } from '../shared/valor-trade.js';
-import { moveLine, percent, placesOf, points, short, TRADE_MAX } from './valor-alt-view.js';
+import { card, choices, compare, group, howItWorks, notice, progress, RARITIES, rarityChip, risk, tiles } from './panel-parts.js';
+import type { ValorTradeChoice, ValorTradeRef, ValorTradeRun, ValorTradeStep } from '../shared/valor-trade.js';
+import { moveLine, percent, placesOf, points, short } from './valor-alt-view.js';
 
 /** A hero this far below the level of the team is told as one to level up. */
 const LOW_LEVEL = 10;
 
 const keyOf = ({ from, kind, id }: ValorOrgMove): string => `${from} ${kind}:${id}`;
 
-/** Heroes first, then the rarest: what matters most if the person stops halfway. */
-const byWeight = (a: ValorOrgMove, b: ValorOrgMove): number => Number(b.kind === 'hero') - Number(a.kind === 'hero') || b.r - a.r;
-
-interface Pair {
-  a: string;
-  b: string;
-  trades: Array<{ a: ValorOrgMove[]; b: ValorOrgMove[] }>;
-}
-
-/** The game takes up to 4 objects of each side, so one trade can carry both ways. */
-function pairs(order: readonly string[], moves: readonly ValorOrgMove[]): Pair[] {
-  return order.flatMap((a, i) =>
-    order.slice(i + 1).flatMap((b) => {
-      const go = moves.filter(({ from, to }) => from === a && to === b).sort(byWeight);
-      const back = moves.filter(({ from, to }) => from === b && to === a).sort(byWeight);
-      const count = Math.ceil(Math.max(go.length, back.length) / TRADE_MAX);
-      return count === 0 ? [] : [{ a, b, trades: Array.from({ length: count }, (_, at) => ({ a: go.slice(at * TRADE_MAX, (at + 1) * TRADE_MAX), b: back.slice(at * TRADE_MAX, (at + 1) * TRADE_MAX) })) }];
-    }),
-  );
-}
-
 /** What the person can ask of the trades, and how the round goes. */
 export interface TradeControls {
   run: ValorTradeRun | null;
+  /** Each thing that can be asked, already planned with the fewest diamonds; and the one on the screen. */
+  choices: readonly ValorTradeChoice[];
+  step: ValorTradeStep | null;
+  pick: (step: ValorTradeStep) => void;
   start: (step: ValorTradeStep) => void;
   stop: () => void;
 }
 
 const isGoing = (run: ValorTradeRun | null): boolean => run !== null && run.status !== 'done' && run.status !== 'stopped';
 
-const STEP_NAMES: Partial<Record<ValorTradeStep, () => string>> = {
-  main: () => L`Só a conta principal`,
-  team: () => L`Times de todas as contas`,
-  spareTop: () => L`Sobras Míticas ou melhores`,
-  spare: () => L`Todas as sobras`,
-};
-
-/** The trades each choice would make, and what each account pays. The same grouping of `tradeBatches`. */
-function choices(report: ValorOrgReport, team: readonly Pair[], spare: readonly Pair[]): Array<{ step: ValorTradeStep; count: number; cost: Array<readonly [string, number]> }> {
-  const main = report.accounts[0]?.profileId;
-  const all = (list: readonly Pair[]) => list.flatMap((pair) => pair.trades.map((trade) => ({ a: pair.a, b: pair.b, aGives: trade.a, bGives: trade.b })));
-  const order = report.accounts.map(({ profileId }) => profileId);
-  const top = all(pairs(order, all(spare).flatMap(({ aGives, bGives }) => [...aGives, ...bGives]).filter(({ r }) => r >= 5)));
-  const rows = (step: ValorTradeStep, list: ReturnType<typeof all>) => ({
-    step,
-    count: list.length,
-    cost: report.accounts.map(({ profileId }) => [profileId, list.filter(({ a, b }) => a === profileId || b === profileId).length] as const).filter(([, diamonds]) => diamonds > 0),
-  });
-  const made = [rows('main', all(team).filter(({ a, bGives }) => a === main && bGives.length > 0)), rows('team', all(team)), rows('spareTop', top), rows('spare', all(spare))];
-  return made.filter(({ step, count }, i) => count > 0 && !((step === 'main' || step === 'spareTop') && count === made[i + 1].count));
+/** `teams`: there is still something to trade for a team, so the leftovers go along with it. */
+function stepName(step: ValorTradeStep, teams: boolean): string {
+  if (step === 'main') return L`Conta principal`;
+  if (step === 'team') return L`Todos os times`;
+  if (step === 'spareTop') return teams ? L`Times + sobras Míticas` : L`Sobras Míticas ou melhores`;
+  return teams ? L`Times + todas as sobras` : L`Todas as sobras`;
 }
 
+/** The one the person picked, while it still has something to trade. */
+const chosenOf = ({ choices: all, step }: TradeControls): ValorTradeChoice | null => all.find((one) => one.step === step) ?? all[0] ?? null;
+
 /** The round of trades: the hub places the things, the person confirms in the game. */
-function tradeCard({ run, start, stop }: TradeControls, heroes: boolean, left: ReadonlyArray<{ step: ValorTradeStep; count: number; cost: ReadonlyArray<readonly [string, number]> }>, labelOf: (id: string) => string): HTMLElement {
+function tradeCard(controls: TradeControls, { heroes, moves }: ValorOrgReport, labelOf: (id: string) => string): HTMLElement {
+  const { run, start, stop, pick } = controls;
   const button = (text: string, look: string, press: () => void): HTMLElement => {
     const one = h('button', `btn ${look} btn-sm`, text) as HTMLButtonElement;
     one.type = 'button';
@@ -86,25 +59,37 @@ function tradeCard({ run, start, stop }: TradeControls, heroes: boolean, left: R
     );
   }
   const last = run !== null && run.heroes === heroes ? run : null;
+  const chosen = chosenOf(controls);
+  const teams = controls.choices.some(({ trades }) => trades.some(({ aGives, bGives }) => [...aGives, ...bGives].some(({ move }) => !moves[move].spare)));
   return card(
     L`Montar as trocas`,
     null,
-    last?.error ? notice('warn', last.error) : last?.status === 'done' ? notice('good', last.step === 'spare' || last.step === 'spareTop' ? L`Pronto: as sobras foram enviadas.` : L`Pronto: os times estão montados.`) : last?.status === 'stopped' ? notice('warn', L`Parei onde você pediu. Dá para continuar daqui.`) : null,
+    last?.error ? notice('warn', last.error) : last?.status === 'done' ? notice('good', last.step === 'apply' ? L`Pronto: os times estão montados.` : L`Pronto: as trocas foram feitas.`) : last?.status === 'stopped' ? notice('warn', L`Parei onde você pediu. Dá para continuar daqui.`) : null,
     h('p', 'sv-dim', L`Eu solto as peças, abro a troca e coloco tudo. Você só confere e confirma nas duas contas, no jogo. No fim, equipo os times.`),
-    left.length > 0 ? h('p', 'sv-dim', L`Cada troca leva até 4 peças de cada lado e custa 1 diamante de cada conta.`) : null,
-    ...left.map(({ step, count, cost }, i) =>
-      h(
-        'div',
-        'vt-buttons',
-        button(`${STEP_NAMES[step]?.() ?? ''}: ${count === 1 ? L`1 troca` : L`${count} trocas`}`, i === 0 ? 'btn-primary' : 'btn-secondary', () => start(step)),
-        h('small', 'sv-dim', `💎 ${cost.map(([id, diamonds]) => `${labelOf(id)}: ${diamonds}`).join(' · ')}`),
-      ),
+    controls.choices.length > 1 && chosen ? choices(controls.choices.map(({ step }) => ({ value: step, label: stepName(step, teams) })), chosen.step, pick, L`O que trocar`) : null,
+    chosen ? costOf(chosen, labelOf) : null,
+    h(
+      'div',
+      'vt-buttons',
+      chosen ? button(chosen.trades.length === 1 ? L`Montar 1 troca` : L`Montar ${chosen.trades.length} trocas`, 'btn-primary', () => start(chosen.step)) : null,
+      button(last || chosen ? L`Equipar com o que já chegou` : L`Equipar os times`, 'btn-secondary', () => start('apply')),
     ),
-    h('div', 'vt-buttons', button(last || left.some(({ step }) => step === 'team') ? L`Equipar com o que já chegou` : L`Equipar os times`, 'btn-secondary', () => start('apply'))),
   );
 }
 
-const countOf = (list: readonly Pair[]): number => list.reduce((sum, { trades }) => sum + trades.length, 0);
+/** What the trades cost to each account, and what was spared. */
+function costOf({ trades, cost, saved, rides }: ValorTradeChoice, labelOf: (id: string) => string): HTMLElement {
+  const spent = cost.reduce((sum, [, diamonds]) => sum + diamonds, 0);
+  return h(
+    'div',
+    'pn-lines',
+    h('div', 'pn-line', h('b', '', trades.length === 1 ? L`1 troca` : L`${trades.length} trocas`), h('b', '', `💎 ${spent}`)),
+    ...cost.map(([id, diamonds]) => h('div', 'pn-line', h('span', '', labelOf(id)), h('span', 'sv-dim', `💎 ${diamonds}`))),
+    saved > 0 ? notice('good', L`Já economiza ${2 * saved} diamantes: peças passam por outra conta para encher as trocas.`) : null,
+    rides > 0 ? h('p', 'sv-dim', rides === 1 ? L`1 sobra vai no espaço vazio de uma troca, sem custo.` : L`${rides} sobras vão no espaço vazio das trocas, sem custo.`) : null,
+    h('p', 'sv-dim', L`Cada troca leva até 4 peças de cada lado e custa 1 diamante de cada conta.`),
+  );
+}
 
 /** Every account organized in one go: how each one ends, the trades that take it there and what is left over. */
 export function orgView(report: ValorOrgReport, gone: readonly string[], closed: readonly string[], labelOf: (id: string) => string, trades: TradeControls): Array<HTMLElement | null> {
@@ -112,10 +97,11 @@ export function orgView(report: ValorOrgReport, gone: readonly string[], closed:
   const asked = new Set(report.moves.map(keyOf));
   const done = new Set(gone.filter((key) => asked.has(key)));
   const main = report.accounts[0].profileId;
-  const order = report.accounts.map(({ profileId }) => profileId);
-  const left = report.moves.filter((move) => !done.has(keyOf(move)));
-  const team = pairs(order, left.filter(({ spare }) => !spare));
-  const spare = pairs(order, left.filter((move) => move.spare));
+  const chosen = chosenOf(trades);
+  const left = (chosen?.trades ?? []).flatMap(({ aGives, bGives }) => [...aGives, ...bGives]).filter(({ then }) => !then).map(({ move }) => report.moves[move]);
+  const isSpare = ({ aGives, bGives }: ValorTradeChoice['trades'][number]): boolean => [...aGives, ...bGives].every(({ move }) => report.moves[move].spare);
+  const steps = (chosen?.trades ?? []).map((trade, i) => ({ spare: isSpare(trade), card: tradeLines(trade, i + 1, report.moves, labelOf) }));
+  const [forTeams, onlySpare] = [steps.filter(({ spare }) => !spare), steps.filter(({ spare }) => spare)];
   const noVip = report.accounts.filter(({ vip }) => !vip).map(({ profileId }) => labelOf(profileId));
   const total = report.moves.length;
   const refined = left.filter((move) => move.spare && move.kind === 'item' && move.refine > 0).length;
@@ -124,25 +110,25 @@ export function orgView(report: ValorOrgReport, gone: readonly string[], closed:
     closed.length > 0 ? notice('warn', L`Não entraram nesta análise: ${closed.map(labelOf).join(', ')}.`) : null,
     noVip.length > 0 && total > 0 ? notice('warn', L`O jogo só deixa trocar entre contas com VIP. Sem VIP agora: ${noVip.join(', ')}.`) : null,
     total === 0 ? notice('good', L`As contas já estão bem divididas: não há nada para trocar.`) : null,
-    total > 0 ? tradeCard(trades, report.heroes, choices(report, team, spare), labelOf) : null,
+    total > 0 ? tradeCard(trades, report, labelOf) : null,
     total > 0 ? balance(report) : null,
     h('h3', 'pn-title', L`Como cada conta fica`),
     ...report.accounts.map((account, at) => accountCard(account, at, report.moves, labelOf)),
     ...(total === 0
       ? []
       : [
-          h('h3', 'pn-title', L`Trocas para montar os times`, h('span', 'pn-count', String(countOf(team)))),
+          h('h3', 'pn-title', L`Trocas, na ordem de fazer`, h('span', 'pn-count', String(steps.length))),
           done.size > 0 ? card(L`Já saíram da conta de origem`, `${done.size}/${total}`, progress(done.size, total)) : null,
           inUse ? h('p', 'sv-dim', L`O que está em amarelo precisa sair do herói ou da equipe antes de transferir.`) : null,
-          ...(team.length === 0 ? [notice('good', L`Nenhuma troca pendente para os times.`)] : team.map((pair) => pairCard(pair, labelOf))),
-          ...(spare.length === 0
-            ? []
-            : [
-                h('h3', 'pn-title', L`Sobras para ${labelOf(main)}`, h('span', 'pn-count', String(left.filter((move) => move.spare).length))),
-                h('p', 'sv-dim', L`Lendário ou melhor que nenhum time usa. Junte tudo em uma conta para combinar: a garantia conta só os erros daquela conta. Antes, veja no Mercado se algo vale mais vendido.`),
+          steps.length === 0 ? notice('good', L`Nenhuma troca pendente.`) : null,
+          ...forTeams.map(({ card: one }) => one),
+          ...(left.some(({ spare }) => spare)
+            ? [
+                group(L`Trocas só com sobras`, onlySpare.map(({ card: one }) => one)),
+                h('p', 'sv-dim', L`Sobra é Lendário ou melhor que nenhum time usa. Junte tudo em ${labelOf(main)} para combinar: a garantia conta só os erros daquela conta. Antes, veja no Mercado se algo vale mais vendido.`),
                 refined > 0 ? notice('warn', L`${refined} dessas sobras são itens refinados: o "Combinar todos" do jogo pula os refinados.`) : null,
-                ...spare.map((pair) => pairCard(pair, labelOf)),
-              ]),
+              ]
+            : []),
           risk(L`Transferir não tem desfazer: para voltar, só com outra troca.`, L`O app só coloca as peças: quem confirma cada troca é você, no jogo. Os termos do ValorIdle proíbem robôs e várias contas para ganhar vantagem, e a punição pode chegar ao fechamento da conta. Na dúvida, pergunte ao suporte do jogo antes.`),
         ]),
     howItWorks(
@@ -150,6 +136,7 @@ export function orgView(report: ValorOrgReport, gone: readonly string[], closed:
       L`O que tem Selo de Valor, está bloqueado ou sem certificado não muda de conta: só disputa vaga no time da própria conta.`,
       L`O que uma conta usa só no PvP, na Torre ou em expedição não conta como sobra.`,
       L`O ganho de cada conta inclui o que ela já podia melhorar sozinha.`,
+      L`Para gastar menos diamantes, a peça que rende pouco fica de fora quando abriria uma troca só para ela, e uma peça pode passar por outra conta até chegar. Siga a ordem da lista.`,
     ),
   ];
 }
@@ -176,7 +163,7 @@ function balance({ accounts, heroes }: ValorOrgReport): HTMLElement | null {
   );
 }
 
-function accountCard({ profileId, team, score, level, bag, held, feeds }: ValorOrgAccount, at: number, moves: readonly ValorOrgMove[], labelOf: (id: string) => string): HTMLElement {
+function accountCard({ profileId, team, score, level, bag, held, feeds, thrift }: ValorOrgAccount, at: number, moves: readonly ValorOrgMove[], labelOf: (id: string) => string): HTMLElement {
   const low = team.filter((hero) => hero.fresh && level - hero.level >= LOW_LEVEL);
   const receives = moves.filter(({ to }) => to === profileId).length;
   const sends = moves.filter(({ from }) => from === profileId).length;
@@ -192,6 +179,7 @@ function accountCard({ profileId, team, score, level, bag, held, feeds }: ValorO
       : notice('warn', L`Não consegui medir o antes e depois desta conta.`),
     h('p', 'sv-dim', L`Recebe ${receives} e envia ${sends}. Ficam presos nela ${held}, por Selo de Valor, bloqueio ou falta de certificado.`),
     low.length > 0 ? notice('warn', L`Precisa subir de nível para render tudo: ${low.map((hero) => `${hero.name} (${hero.level})`).join(', ')}. O time de hoje está no ${level}.`) : null,
+    thrift ? h('p', 'sv-dim', thrift.trades === 1 ? L`Poupou 1 troca: ${thrift.pieces} peças das outras contas rendiam pouco para o que custam.` : L`Poupou ${thrift.trades} trocas: ${thrift.pieces} peças das outras contas rendiam pouco para o que custam.`) : null,
     ...feeds.map((feed) => feedNote(feed, labelOf)),
     score && low.length > 0 ? h('span', 'pn-label', L`Com todos no mesmo nível`) : null,
     score && low.length > 0 ? both(score.leveled, score.stage) : null,
@@ -225,11 +213,9 @@ function heroLines({ name, r, level, id, from, fresh, abilities, pieces }: Valor
   );
 }
 
-function pairCard({ a, b, trades }: Pair, labelOf: (id: string) => string): HTMLElement {
-  const side = (id: string, moves: readonly ValorOrgMove[]): Array<HTMLElement | null> => (moves.length === 0 ? [] : [h('span', 'pn-label', L`${labelOf(id)} envia`), ...moves.map(moveLine)]);
-  return card(
-    `${labelOf(a)} ⇄ ${labelOf(b)}`,
-    trades.length === 1 ? L`1 troca` : L`${trades.length} trocas`,
-    ...trades.map((trade, i) => h('div', 'pn-lines', trades.length > 1 ? h('b', '', L`Troca ${i + 1}`) : null, ...side(a, trade.a), ...side(b, trade.b))),
-  );
+/** One trade: what each side gives, and what only passes through on its way to a third account. */
+function tradeLines({ a, b, aGives, bGives }: ValorTradeChoice['trades'][number], at: number, moves: readonly ValorOrgMove[], labelOf: (id: string) => string): HTMLElement {
+  const line = ({ move, then, origin }: ValorTradeRef): HTMLElement => moveLine(moves[move], then ? L`depois segue para ${labelOf(then)}` : origin ? L`veio de ${labelOf(origin)}` : '');
+  const side = (id: string, list: readonly ValorTradeRef[]): Array<HTMLElement | null> => (list.length === 0 ? [] : [h('span', 'pn-label', L`${labelOf(id)} envia`), ...list.map(line)]);
+  return card(`${labelOf(a)} ⇄ ${labelOf(b)}`, L`Troca ${at}`, h('div', 'pn-lines', ...side(a, aGives), ...side(b, bGives)));
 }

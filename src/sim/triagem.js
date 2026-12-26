@@ -24,6 +24,8 @@ const CORTES = !args.includes('--sem-cortes');
 const UM_POR_VEZ = args.includes('--um-por-vez');
 // --rapido: só o time escolhido e os placares. Sem peças paradas, duelos nem explicações: para medir quanto uma conta perde na ALT.
 const RAPIDO = args.includes('--rapido');
+// --trocas arquivo: parte do save é de outras contas (o número da peça diz de qual) e trazê-la custa diamante. { bloco, vagas: { conta: lugares já pagos } }
+const TROCAS = opt('trocas') ? JSON.parse(fs.readFileSync(opt('trocas'), 'utf8')) : null;
 const SO = opt('so', ''), TIMES = opt('times') ? JSON.parse(fs.readFileSync(opt('times'), 'utf8')) : null;
 // Orçamento em LUTAS, não em relógio: passado dele, a busca para de procurar mais e fica com o melhor que já confirmou.
 // Com relógio, a resposta mudava com o PC ocupado (a mesma régua deu a Couraça #7522 em 503 s e a #7381 em 831 s).
@@ -606,13 +608,45 @@ let atual = null;
     }
     if (!entrou) break;
   }
+  // Cada troca entre contas leva até 4 peças e custa 1 diamante de cada uma. Uma peça só pode abrir uma troca inteira: as que menos
+  // fazem falta dão lugar às da própria conta enquanto isso poupar uma troca e o time perder menos que o mínimo por troca.
+  let economia = null;
+  if (TROCAS && !TIMES && feitas.length && equipe) {
+    const MINIMO = 0.02, DUVIDA = 0.02 /* erro da conta ao comparar dois times parecidos */, contaDe = i => Math.floor(i / TROCAS.bloco), pagas = c => +(TROCAS.vagas || {})[c] || 0;
+    const pecasDe = st => st.party.flatMap(p => Object.values(st.heroes[p].eq)).filter(Boolean), vindas = st => { const n = new Map(); for (const i of [...st.party, ...pecasDe(st)]) if (contaDe(i)) n.set(contaDe(i), (n.get(contaDe(i)) || 0) + 1); return n; };
+    const trocasDe = st => [...vindas(st)].reduce((t, [c, n]) => t + Math.ceil(Math.max(0, n - pagas(c)) / 4), 0), minhas = [...new Set([...itens, ...Object.values(DE_HOJE).flatMap(h => Object.values(h.eq))])].filter(i => i && !contaDe(i));
+    // As lutas e a conta juntas, cada uma pelo que se pode confiar nela.
+    const vale = c => { const e = Math.max(c.r.ep, 1e-3) ** -2, m = DUVIDA ** -2; return (c.r.g * e + c.m * m) / (e + m); };
+    const antes = trocasDe(atual.st), tinha = pecasDe(atual.st).filter(contaDe).length; console.log(`  economia: ${antes} trocas para trazer ${[...vindas(atual.st)].map(([c, n]) => `${n} da conta ${c + 1}`).join(', ') || 'nada'} (${seg()})`);
+    for (let volta = 1; volta <= 12 && trocasDe(atual.st) && comFolga(); volta++) {
+      const st0 = atual.st, x0 = xDe(st0), base = equipe.prever(x0), usadas = pecasDe(st0), ops = [], iguais = new Set();
+      for (const [c, n] of vindas(st0)) {
+        const falta = n - pagas(c), k = (falta - 1) % 4 + 1, dela = usadas.filter(i => contaDe(i) === c); if (falta <= 0 || dela.length < k) continue;
+        // Sai a que menos falta faz, uma por vez, com o resto repartido de novo.
+        let pode = new Set([...minhas, ...usadas]), x = null; const sai = [];
+        for (let t = 0; t < k; t++) { let melhor = null;
+          for (const i of dela) if (pode.has(i)) { const sem = new Set(pode); sem.delete(i); const z = equipe.vestirSo(x0, sem), v = z ? equipe.prever(z) : -Infinity; if (z && (!melhor || v > melhor.v)) melhor = { i, sem, z, v }; }
+          if (!melhor) { x = null; break; } pode = melhor.sem; x = melhor.z; sai.push(melhor.i); }
+        if (!x) continue;
+        // O mesmo, mexendo só nos espaços que ficaram vazios: o time que já provou que ganha muda o mínimo.
+        const y = JSON.parse(JSON.stringify(x0)); for (const i of sai) { const s = I.get(i).s, p = y.time.find(q => y.eq[q][s] === i), livre = minhas.filter(j => I.get(j).s === s && !y.time.some(q => y.eq[q][s] === j)); const v = livre.map(j => { const z = JSON.parse(JSON.stringify(y)); z.eq[p][s] = j; return { z, v: equipe.prever(z) }; }).sort((a, b) => b.v - a.v)[0]; if (v) y.eq = v.z.eq; }
+        for (const z of [x, y]) { const st = comEq(st0, z.eq), chave = JSON.stringify(setup(st)); if (iguais.has(chave) || trocasDe(st) >= trocasDe(st0)) continue; iguais.add(chave); ops.push(novo(st, `sem ${sai.map(nomeI).join(', ')}`, { m: equipe.prever(xDe(st)) - base })); }
+      }
+      if (!ops.length) break;
+      const b = 8000009 + 1000003 * volta, prova = async (v, N) => { await Promise.all([atual, ...v].map(c => ate(c, N, b))); for (const c of v) c.r = ganho(c, atual, b); return v.sort((p, q) => vale(q) - vale(p)); };
+      const top = (await prova(ops, [12, 96, 48])).filter(c => vale(c) > -2 * MINIMO).slice(0, 2); for (const c of ops) console.log(`    ${pct(vale(c))} (lutas ${pct(c.r.g)} ± ${(c.r.ep * 100).toFixed(1)}, conta ${pct(c.m)}) ${c.d}`);
+      const [c] = top.length ? await prova(top, [40, 480, 240]) : []; if (!c || vale(c) <= -MINIMO) { if (c) console.log(`  economia: a próxima troca vale ${pct(-vale(c))}, fica (${seg()})`); break; }
+      console.log(`  POUPA 1 troca: ${c.d} (${pct(vale(c))}; lutas ${pct(c.r.g)} ± ${(c.r.ep * 100).toFixed(1)}) (${seg()})`); atual = novo(c.st, 'com menos trocas');
+    }
+    if (trocasDe(atual.st) < antes) economia = { trocas: antes - trocasDe(atual.st), pecas: tinha - pecasDe(atual.st).filter(contaDe).length };
+  }
   // O conjunto todo precisa ganhar do time de hoje com folga: trocas de 1% que se somavam por sorte faziam cada análise pedir
   // mudanças de novo (o dono, 22/12). Espaço vazio que ganhou peça sempre vale.
   if (!MERCADO && !TIMES && feitas.length) {
     const ref = novo(inicial(), 'hoje'), vazio = ref.st.party.some(p => SLOTS.some(s => !ref.st.heroes[p].eq[s] && (atual.st.heroes[p] || { eq: {} }).eq[s])), N = [20, 240, 96];
     await Promise.all([ate(ref, N, 7000003), ate(atual, N, 7000003)]); const r = ganho(atual, ref, 7000003);
     console.log(`  conjunto: ${pct(r.g)} ± ${(r.ep * 100).toFixed(1)}`);
-    if (!vazio && r.g <= Math.max(0.02, 2 * r.ep)) { console.log('  ganho pequeno demais: fica o time de hoje'); atual = ref; feitas.length = 0; paradas.length = 0; }
+    if (!vazio && r.g <= Math.max(0.02, 2 * r.ep)) { console.log('  ganho pequeno demais: fica o time de hoje'); economia = null; atual = ref; feitas.length = 0; paradas.length = 0; }
   }
   const ini = novo(inicial(), 'hoje'); await Promise.all([ate(ini, CONF, 77), ate(atual, CONF, 77)]);
   // Quem carrega o time no chefe: parte do dano e da cura (com escudo) de cada herói do time sugerido. Só explica, não escolhe.
@@ -670,7 +704,7 @@ let atual = null;
   const somaDe = cur => compras.filter(x => x.cur === cur).reduce((t, x) => t + x.price, 0), fmt = n => n.toLocaleString('pt-BR');
   const saldo = MERCADO ? `${S.dia === null ? `Não consegui ler os diamantes. Você tem ${fmt(SALDO.gold)} de ouro.` : `Você tem ${fmt(SALDO.dia)} diamantes e ${fmt(SALDO.gold)} de ouro.`} As compras sugeridas somam ${fmt(somaDe('dia'))} diamantes e ${fmt(somaDe('gold'))} de ouro.` : '';
   const mem = MEMORIA && !SEM_CACHE ? await memoriaTexto() : null;
-  const texto = JSON.stringify({ saldo, caros, carrega, duelos, agora, refino, explica, paradas, cortes: { testados: herois.length, pecas: itens.size, itens: fraco.i.length, herois: fraco.h.length, copias: fora.size }, hoje: placar(ini), depois: placar(atual), passos, compras, fora: fora2, save: ORIG, nivel: NIV, farm: FARM, push: PUSH, push2: PUSH2, trocas: feitas.map(f => f.d), vazias: S.party.filter(p => !p).length, estado: { ...atual.st, vagas: undefined, party: S.party.map((_, k) => atual.st.party[atual.st.vagas.indexOf(k)] || 0) }, ranking: [...visto.values()].map(c => ({ id: c.iid || c.hid, d: c.d, ...c.r })), ...(mem ? { memoria: mem } : {}) }, null, 1);
+  const texto = JSON.stringify({ saldo, caros, economia, carrega, duelos, agora, refino, explica, paradas, cortes: { testados: herois.length, pecas: itens.size, itens: fraco.i.length, herois: fraco.h.length, copias: fora.size }, hoje: placar(ini), depois: placar(atual), passos, compras, fora: fora2, save: ORIG, nivel: NIV, farm: FARM, push: PUSH, push2: PUSH2, trocas: feitas.map(f => f.d), vazias: S.party.filter(p => !p).length, estado: { ...atual.st, vagas: undefined, party: S.party.map((_, k) => atual.st.party[atual.st.vagas.indexOf(k)] || 0) }, ranking: [...visto.values()].map(c => ({ id: c.iid || c.hid, d: c.d, ...c.r })), ...(mem ? { memoria: mem } : {}) }, null, 1);
   fs.writeFileSync(opt('saida'), texto);
   console.log(`\n${lutas} lutas em ${seg()}`);
   process.exit(0);

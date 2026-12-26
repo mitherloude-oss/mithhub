@@ -300,6 +300,7 @@ export function createMainWindow(): BaseWindow {
     tap: (profileId, button) => valorIdle.tapTrade(profileId, button),
     put: (profileId, put, go) => valorIdle.putInTrade(profileId, put, go),
     labelOf: (profileId) => panels.currentConfig.profiles.find(({ id }) => id === profileId)?.label ?? profileId,
+    traded: (profileId, save) => valorIdle.traded(profileId, save),
     onChange: (run) => {
       valorIdle.trading = run;
       emitState();
