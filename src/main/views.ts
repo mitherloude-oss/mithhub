@@ -172,7 +172,8 @@ export class PanelManager {
   private panelRects: PanelRect[] = [];
   private layoutWidth = -1;
   private layoutHeight = -1;
-  private night = false;
+  /** Games in Ultra Eco. */
+  private night: ReadonlySet<string> = new Set();
 
   constructor(
     private readonly window: BaseWindow,
@@ -705,21 +706,21 @@ export class PanelManager {
   }
 
   /**
-   * Night mode: hidden game pages run below normal priority, panels parked for the control bridge go
-   * back to the window, and ValorIdle also reduces its motion. Off, everything goes back.
+   * Ultra Eco of the games in `gameIds`: their hidden pages run below normal priority, their panels parked for the
+   * control bridge go back to the window, and ValorIdle also reduces its motion. Out of it, everything goes back.
    */
-  setNight(on: boolean): void {
-    if (this.night === on) return;
-    this.night = on;
+  setNight(gameIds: ReadonlySet<string>): void {
+    if (this.night.size === gameIds.size && [...gameIds].every((id) => this.night.has(id))) return;
+    this.night = gameIds;
     for (const panel of this.panels.values()) {
-      if (on && panel.parking && !panel.controlled) {
+      if (gameIds.has(panel.state.gameId) && panel.parking && !panel.controlled) {
         clearTimeout(panel.parkingTimer);
         panel.parkingTimer = undefined;
         this.placePanel(panel, true);
       }
       this.applyPriority(panel);
     }
-    this.valorLight.setNight(on);
+    this.valorLight.setNight(gameIds.has('valoridle'));
   }
 
   /** Space kept free at the right of the games for the hub's side panel. */
@@ -1225,11 +1226,11 @@ export class PanelManager {
     }, wait + 50);
   }
 
-  /** Below normal only while night mode is on and the page is hidden; the PID changes with the process. */
+  /** Below normal only while the game is in Ultra Eco and the page is hidden; the PID changes with the process. */
   private applyPriority(panel: Panel): void {
     const contents = panel.view.webContents;
     if (contents.isDestroyed() || contents.isCrashed()) return;
-    const low = pageLowPriority({ night: this.night, gameId: panel.state.gameId, displayed: this.onScreen(panel), controlled: panel.controlled });
+    const low = pageLowPriority({ night: this.night.has(panel.state.gameId), gameId: panel.state.gameId, displayed: this.onScreen(panel), controlled: panel.controlled });
     let pid = 0;
     try {
       pid = contents.getOSProcessId();

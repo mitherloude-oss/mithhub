@@ -30,6 +30,7 @@ import { CatalogView } from './catalog-view.js';
 import { describeAccount } from './account-line.js';
 import { PanelStills } from './panel-stills.js';
 import { SimpleView } from './simple-view.js';
+import { ecoLevelOf, hasEcoLevels, sharedEcoLevel } from './economy.js';
 import { EconomyPanel } from './economy-panel.js';
 import { confirmRenamed, openRenameField } from './profile-rename.js';
 import { autoXpAccounts, BestMapWindow } from './best-map-window.js';
@@ -729,13 +730,14 @@ class IdleViewerController {
     this.btnViewGames.className = 'view-seg-btn';
     this.btnViewGames.addEventListener('click', () => {
       const state = this.state;
-      if (state && (state.summaryActive || state.config.ultraEco)) this.runAction(this.api.setEcoLevel('off'));
+      if (state && (state.summaryActive || ecoLevelOf(state.config, state.activeGameId) === 'ultra')) this.runAction(this.api.setEcoLevel('off'));
     });
     this.btnGameSummary.className = 'view-seg-btn';
     this.btnUltraEco.type = 'button';
     this.btnUltraEco.className = 'view-seg-btn';
     this.btnUltraEco.addEventListener('click', () => {
-      if (this.state && !(this.state.config.ultraEco && this.state.summaryActive)) this.runAction(this.api.setEcoLevel('ultra'));
+      const state = this.state;
+      if (state && !(state.summaryActive && ecoLevelOf(state.config, state.activeGameId) === 'ultra')) this.runAction(this.api.setEcoLevel('ultra'));
     });
     seg.append(this.btnViewGames, this.btnGameSummary, this.btnUltraEco);
     this.viewSegEl = seg;
@@ -1596,7 +1598,7 @@ class IdleViewerController {
 
     this.btnGameSummary.addEventListener('click', () => {
       const state = this.state;
-      if (!state || (state.summaryActive && !state.config.ultraEco)) return;
+      if (!state || (state.summaryActive && ecoLevelOf(state.config, state.activeGameId) === 'eco')) return;
       this.runAction(this.api.setEcoLevel('eco'));
     });
 
@@ -2374,8 +2376,8 @@ class IdleViewerController {
     const activeTheme = nextState.config.theme === 'light' ? 'light' : 'dark';
     document.documentElement.dataset.theme = activeTheme;
     document.documentElement.dataset.palette = nextState.config.palette ?? 'black';
-    const ultra = nextState.config.ultraEco === true;
-    // Ultra Eco: no movement on screen, whatever the choice for the entrance movements.
+    // Ultra Eco of the game on screen, or of every game in the other tabs: nothing moves, whatever the choice for the entrance movements.
+    const ultra = (isGamesSection ? ecoLevelOf(nextState.config, nextState.activeGameId) : sharedEcoLevel(nextState.config)) === 'ultra';
     document.documentElement.dataset.motion = nextState.config.funAnimations === false || ultra ? 'off' : 'on';
     document.body.classList.toggle('ultra-eco', ultra);
 
@@ -2853,10 +2855,11 @@ class IdleViewerController {
     this.btnViewGames.textContent = L`Jogos`;
     this.btnGameSummary.textContent = L`Eco`;
     this.btnUltraEco.textContent = L`Ultra Eco`;
-    this.btnUltraEco.title = L`O nível mais leve: só os números, tudo lê e desenha menos, e o PokeIdle liga a ULTRA Economia dele depois de 2 minutos, recarregando uma conta por vez. Ao sair, volta como estava.`;
-    this.btnGameSummary.title = L`Mostra só os resultados e para de desenhar os jogos. No PokeIdle, liga a ULTRA Economia do jogo depois de 2 minutos, recarregando uma conta por vez. Ao sair, volta como estava.`;
+    this.btnUltraEco.title = L`O nível mais leve, só para este jogo: os números, sem animações e com leituras mais espaçadas. No PokeIdle, liga a ULTRA Economia do jogo depois de 2 minutos, recarregando uma conta por vez. Ao sair, volta como estava.`;
+    this.btnGameSummary.title = L`Só para este jogo: mostra os resultados e para de desenhar as contas. No PokeIdle, liga a ULTRA Economia do jogo depois de 2 minutos, recarregando uma conta por vez. Ao sair, volta como estava.`;
+    this.btnUltraEco.classList.toggle('hidden', !hasEcoLevels(activeGame));
     this.btnViewGames.setAttribute('aria-pressed', String(!state.summaryActive));
-    const ultra = state.config.ultraEco === true;
+    const ultra = ecoLevelOf(state.config, state.activeGameId) === 'ultra';
     this.btnGameSummary.setAttribute('aria-pressed', String(state.summaryActive && !ultra));
     this.btnUltraEco.setAttribute('aria-pressed', String(state.summaryActive && ultra));
     this.btnAccounts.textContent = L`Contas`;

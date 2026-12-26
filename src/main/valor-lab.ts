@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import { session, WebContentsView, type Session } from 'electron';
 import { parseValorBuild, VALOR_SITE } from '../shared/valoridle';
 
-const SOURCES = ['boot.js', 'motor.js', 'sim.js', 'trab.js', 'triagem.js', 'distribuir.js', 'fases.js', 'pets.js', 'mercado-tela.js', 'dados.js'];
+const SOURCES = ['boot.js', 'motor.js', 'sim.js', 'trab.js', 'triagem.js', 'distribuir.js', 'fases.js', 'pets.js', 'refino.js', 'mercado-tela.js', 'dados.js'];
 const DOWNLOAD_TIMEOUT_MS = 60_000;
 const MAX_FILE_CHARS = 8_000_000;
 /** Measured: what each of the simulator's workers takes. */
@@ -111,7 +111,7 @@ export async function leanValorGame(folder: string, build: string | null): Promi
 }
 
 export interface ValorLabJob {
-  entry: 'triagem.js' | 'pets.js' | 'fases.js' | 'dados.js';
+  entry: 'triagem.js' | 'pets.js' | 'refino.js' | 'fases.js' | 'dados.js';
   args: string[];
   files: Record<string, string>;
   /** Fewer cores than the PC has: one worker for every two. */

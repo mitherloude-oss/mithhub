@@ -3,24 +3,27 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { applyRefineAndFarm, createExclusive, ValorActions } from '../main/valor-actions';
-import { chestFull, chestPlan, fusePlan, fusePool, heroTotalXp, levelWith, parseValorSave, refineCost, transferPlans, valorKeepIds, xpToNext } from '../shared/valoridle-actions';
+import { bestRefineCosts, chestFull, chestPlan, extractPool, fusePlan, fusePool, heroTotalXp, levelWith, parseValorSave, refineCost, transferPlans, valorKeepIds, xpToNext, type ValorOpenOrder } from '../shared/valoridle-actions';
 import { bossPower, farmStageOf } from '../shared/valoridle-farm';
+import { parseValorRefine } from '../shared/valoridle';
 import { readValorPage } from '../shared/valoridle-jobs';
 import { VALOR_RULES } from '../shared/valoridle-rules-data';
 import { filterValorSetup, spendInPage, valorActions, type ValorAction, type ValorSetup, type ValorSpend } from '../shared/valoridle-swaps';
 
-type Item = { id: number; s: string; r: number; nm: string; eq: number; lk?: boolean; pn?: number; nw?: boolean; rf?: number; rfF?: number; st?: Record<string, number> };
+type Item = { id: number; s: string; r: number; nm: string; eq: number; lk?: boolean; pn?: number; nw?: boolean; rf?: number; rfF?: number; rfG?: number; vs?: string; st?: Record<string, number> };
 type Hero = { id: number; a: number; r: number; lv: number; xp: number; txp: number; ab: number[]; eq: Record<string, number>; pt?: string; lk?: boolean };
 interface World { heroes: Hero[]; items: Item[]; party: number[]; gold: number; frag: number; cons: Record<string, number>; vipEnd: number; pets: Record<string, object>; presets: unknown[]; fgLog?: object[]; chests?: Record<'branco' | 'azul' | 'dourado' | 'vermelho', number>; dchests?: object[]; invCap?: number; heroCap?: number }
 
 const item = (id: number, r: number, extra: Partial<Item> = {}): Item => ({ id, s: 'arma', r, nm: 'Arco e Flecha', eq: 0, ...extra });
 const hero = (id: number, lv: number, extra: Partial<Hero> = {}): Hero => ({ id, a: id % 14, r: 2, lv, xp: 0, txp: 0, ab: [0, 1], eq: {}, ...extra });
 const world = (extra: Partial<World> = {}): World => ({ heroes: [hero(1, 50, { eq: { arma: 101 }, pt: 'p1' }), hero(2, 40, { eq: { arma: 102 } }), hero(3, 1)], items: [item(101, 4, { eq: 1 }), item(102, 4, { eq: 2 }), item(103, 4)], party: [1, 2], gold: 1e6, frag: 500, cons: { xp20: 1, xp80: 1 }, vipEnd: 0, pets: { p1: {}, p2: {} }, presets: [], ...extra });
+const both = (to: number) => ({ gear: to, pets: to });
+const chests = (to: number, combine: ValorOpenOrder['combine']): ValorOpenOrder => ({ open: 'chests', goals: both(to), combine, items: [], heroes: [], pets: [] });
 const text = (save: World): string => JSON.stringify(save);
 const parsed = (save: World) => parseValorSave(text(save))!;
 
 /** The Forge and the transfer of the game, as its code does them, for a save kept here. */
-function game(saves: Record<string, World>, options: { fail?: boolean; mute?: boolean; delay?: number; wanted?: number[]; drop?: Item; fights?: number; onWait?: () => void; onRead?: () => void; answers?: string; slowMs?: number; /** What comes out of each chest, and how many the server still gives. */ loot?: () => Partial<Item>; quota?: number; refuses?: string } = {}) {
+function game(saves: Record<string, World>, options: { fail?: boolean; mute?: boolean; delay?: number; wanted?: number[]; drop?: Item; fights?: number; onWait?: () => void; onRead?: () => void; answers?: string; slowMs?: number; /** What comes out of each chest, and how many the server still gives. */ loot?: () => Partial<Item>; quota?: number; refuses?: string; /** The server does not extract. */ keeps?: boolean; /** The Pets tab of each account; `most` pets fit, `shut` is a server that opens nothing. */ eggs?: Record<string, { common: number; ready: number; waiting: number; most: number; shut?: boolean }> } = {}) {
   const log: string[] = [];
   const picks: Record<string, { sel: number; r: number; pick: number[] }> = {};
   let clock = 0;
@@ -35,6 +38,7 @@ function game(saves: Record<string, World>, options: { fail?: boolean; mute?: bo
     const ui = (picks[id] ??= { sel: 0, r: 0, pick: [] });
     log.push(`${id}:${action.act}`);
     await new Promise((resolve) => setTimeout(resolve, options.delay ?? 0));
+    if (action.act === 'tab') tabs[id] = String(action.tab);
     if (options.mute) return;
     if (action.act === 'fgGo') ui.sel = Number(action.id);
     if (action.act === 'fgRefine') {
@@ -95,6 +99,17 @@ function game(saves: Record<string, World>, options: { fail?: boolean; mute?: bo
       to.txp += amount;
     }
   };
+  const tabs: Record<string, string> = {};
+  const room = (id: string): number => Math.max(0, options.eggs![id].most - Object.keys(saves[id].pets).length);
+  /** Up to 10 common ones per click, the hatched ones one by one, as in the game. */
+  const eggs = (id: string, what: 'common' | 'ready' | 'waiting'): void => {
+    const one = options.eggs![id];
+    log.push(`${id}:${what}`);
+    if (one.shut) return;
+    const count = what === 'common' ? Math.min(10, one.common, room(id)) : 1;
+    one[what] -= count;
+    if (what !== 'waiting') for (let i = 0; i < count; i += 1) saves[id].pets[`egg${next++}`] = { sp: 'lume', r: 0, ln: [], ...(next % 9 === 0 ? { br: 1 } : {}) };
+  };
   const actions = new ValorActions({
     read: async (id) => (options.onRead?.(), saves[id] ? text(saves[id]) : null),
     press,
@@ -102,12 +117,19 @@ function game(saves: Record<string, World>, options: { fail?: boolean; mute?: bo
       go();
       if (options.answers) return log.push(`${id}:${options.answers}`), options.answers as 'other';
       if (order.kind === 'chests') await press(id, { act: 'openAllVip' });
+      else if (order.kind === 'eggs') eggs(id, order.what);
       else if (order.kind === 'transfer') await press(id, { act: 'xferDo', id: order.to, src: order.from, k: order.item, sure: 1 });
       else if (order.kind === 'refine' && options.slowMs) {
         if (working) return log.push(`${id}:busy`), 'busy';
         working = { at: clock + options.slowMs, end: async () => { for (const act of ['fgGo', 'fgRefine'] as const) await press(id, { act, id: order.id }); } };
       } else if (order.kind === 'refine') for (const act of ['fgGo', 'fgRefine'] as const) await press(id, { act, id: order.id });
-      else {
+      else if (order.kind === 'extract') {
+        const at = saves[id].items.findIndex((one) => one.id === order.id);
+        log.push(`${id}:extract:${order.id}:${order.level}:${order.fragments}`);
+        if (options.keeps) return 'done';
+        saves[id].frag += order.fragments;
+        saves[id].items.splice(at, 1);
+      } else {
         const [pick, one, all] = order.what === 'pet' ? (['fgPetPick', 'fgPetFuse', 'fgPetFuseAll'] as const) : (['fgPick', 'fgFuse', 'fgFuseAll'] as const);
         await press(id, { act: 'fgR', v: order.rarity });
         if (!order.all) for (const piece of order.ids) await press(id, { act: pick, id: piece });
@@ -115,7 +137,7 @@ function game(saves: Record<string, World>, options: { fail?: boolean; mute?: bo
       }
       return 'done';
     },
-    inspect: async () => ({ tab: 'itens', fight: (options.fights ?? 0) > 0 && (options.fights! -= 1) >= 0 ? 'Masmorra' : '', needs, inputAt: 0, chests: said }),
+    inspect: async (id) => ({ ...(options.eggs?.[id] ? { eggsLeft: options.eggs[id].common + options.eggs[id].ready, eggs: tabs[id] === 'pets' ? { ...options.eggs[id], room: room(id), busy: false } : null } : {}), tab: 'itens', fight: (options.fights ?? 0) > 0 && (options.fights! -= 1) >= 0 ? 'Masmorra' : '', needs, inputAt: 0, chests: said }),
     runExclusive: createExclusive(),
     keep: () => [205],
     keepHeroes: () => options.wanted ?? [],
@@ -218,7 +240,7 @@ describe('combine', () => {
   it('runs four accounts at once, each with its own state', async () => {
     const saves = { a: bag(), b: bag(), c: bag(), d: { ...bag(), items: [] } };
     const { actions, log } = game(saves, { delay: 1 });
-    await Promise.all(Object.keys(saves).map((id) => actions.fuse(id, 3, ALL)));
+    await Promise.all(Object.keys(saves).map((id) => actions.fuse(id, both(3), ALL)));
     assert.deepEqual(Object.values(actions.snapshot).map((job) => job.status), ['done', 'done', 'done', 'stopped']);
     for (const id of ['a', 'b', 'c'] as const) {
       const left = saves[id].items.map((one) => one.id);
@@ -235,7 +257,7 @@ describe('combine', () => {
     const shown = fusePlan(parsed(save), 1, new Set([205])).items;
     assert.deepEqual([shown.length, shown[0].name, shown[0].rarity], [10, 'Arco do Andarilho', 0]);
     const { actions } = game({ a: save }, { drop: item(900, 0) });
-    await actions.fuse('a', 1, [201, 202, 203, 204, 101, 301]);
+    await actions.fuse('a', both(1), [201, 202, 203, 204, 101, 301]);
     assert.equal(actions.snapshot.a.status, 'done');
     assert.deepEqual(save.items.filter((one) => one.id < 1000).map((one) => one.id), [101, 205, 206, 207, 208, 209, 210, 211, 212, 301, 302, 303, 304, 401, 900]);
   });
@@ -245,7 +267,7 @@ describe('combine', () => {
     const wanted = free();
     wanted.items.push(item(205, 0));
     const { actions, log } = game({ a: free(), b: wanted });
-    await Promise.all(['a', 'b'].map((id) => actions.fuse(id, 3, ALL)));
+    await Promise.all(['a', 'b'].map((id) => actions.fuse(id, both(3), ALL)));
     const count = (act: string): number => log.filter((line) => line === act).length;
     assert.deepEqual([actions.snapshot.a.status, actions.snapshot.b.status], ['done', 'done']);
     assert.ok(count('a:fgFuseAll') >= 3 && count('a:fgFuse') <= 3, log.filter((line) => line.startsWith('a')).join());
@@ -263,7 +285,7 @@ describe('combine', () => {
     const saves = { a: kennel(9e15, held), b: kennel(9e15, {}) };
     const { actions, log } = game(saves);
     const all = Array.from({ length: 9 }, (_, i) => `k${i}`);
-    await Promise.all((['a', 'b'] as const).map((id) => actions.fuse(id, 1, [], [], all)));
+    await Promise.all((['a', 'b'] as const).map((id) => actions.fuse(id, { gear: 6, pets: 1 }, [], [], all)));
     assert.deepEqual([actions.snapshot.a.status, actions.snapshot.b.status], ['done', 'done']);
     for (const key of ['p1', ...Object.keys(held)]) assert.ok(key in saves.a.pets, key);
     assert.ok('p1' in saves.b.pets && log.includes('b:fgPetFuseAll') && !log.includes('a:fgPetFuseAll'));
@@ -273,7 +295,7 @@ describe('combine', () => {
 
   it('holds only the account that is busy', async () => {
     const { actions } = game({ a: bag(), b: bag() }, { delay: 2 });
-    const first = actions.fuse('a', 3, ALL);
+    const first = actions.fuse('a', both(3), ALL);
     await assert.rejects(actions.refine('a', [{ itemId: 101, to: 1 }], { fragments: 10, gold: 6000 }));
     await actions.refine('b', [{ itemId: 101, to: 1 }], { fragments: 10, gold: 6000 });
     assert.equal(actions.snapshot.b.status, 'done');
@@ -318,9 +340,70 @@ describe('experience transfer', () => {
   });
 });
 
+describe('extract', () => {
+  const idle = (): World => world({
+    presets: [{ eq: { arma: 908 } }],
+    items: [
+      item(101, 4, { eq: 1, rf: 3, rfF: 60, rfG: 42_000 }), item(102, 4, { eq: 2 }), item(205, 3, { rf: 3, rfF: 60, rfG: 17_500 }),
+      item(901, 3, { rf: 3, rfF: 60, rfG: 17_500 }), item(902, 5, { rf: 4, rfF: 141, rfG: 9_001 }), item(903, 0, { rfF: 90, rfG: 11 }),
+      item(904, 3), item(905, 3, { rf: 3, rfF: 60, lk: true }), item(906, 3, { rf: 3, rfF: 60, pn: 1 }), item(907, 3, { rf: 3, rfF: 60, vs: 'x' }), item(908, 3, { rf: 3, rfF: 60 }), item(909, 3, { rf: 3, rfF: 60, nm: 'Presa da Hidra' }),
+    ],
+  });
+
+  it('offers only refined pieces nobody uses, with half of what was spent on them', () => {
+    const rows = extractPool(parsed(idle()), new Set([205]));
+    assert.deepEqual(rows.map(({ itemId, level, fragments, gold }) => [itemId, level, fragments, gold]), [[903, 0, 45, 5], [901, 3, 30, 8750], [902, 4, 70, 4500]]);
+  });
+
+  it('destroys only what was confirmed, still idle and at the same level', async () => {
+    const save = idle();
+    const { actions, log } = game({ a: save });
+    await actions.extract('a', [{ itemId: 901, level: 3 }, { itemId: 902, level: 3 }, { itemId: 205, level: 3 }, { itemId: 101, level: 3 }]);
+    assert.deepEqual([actions.snapshot.a.status, actions.snapshot.a.done, save.frag], ['done', 1, 530]);
+    assert.deepEqual(log.filter((line) => line.includes('extract')), ['a:extract:901:3:30']);
+    assert.ok([101, 205, 902].every((id) => save.items.some((one) => one.id === id)) && !save.items.some((one) => one.id === 901));
+    await actions.extract('a', [{ itemId: 101, level: 3 }]);
+    assert.match(actions.snapshot.a.error ?? '', /Nada para extrair/);
+  });
+
+  it('stops at the first one the game does not confirm, and leaves out the one put on meanwhile', async () => {
+    const both = [{ itemId: 901, level: 3 }, { itemId: 902, level: 4 }];
+    const held = game({ a: idle() }, { keeps: true });
+    await held.actions.extract('a', both);
+    assert.match(held.actions.snapshot.a.error ?? '', /não confirmou a extração/);
+    assert.equal(held.log.filter((line) => line.includes('extract')).length, 1);
+    const save = idle();
+    const worn = game({ a: save }, { onWait: () => void (save.items.find((one) => one.id === 902)!.eq = 1) });
+    await worn.actions.extract('a', both);
+    assert.deepEqual([worn.actions.snapshot.a.status, save.items.some((one) => one.id === 902)], ['done', true]);
+    assert.match(worn.actions.snapshot.a.lines.join(), /ficou de fora/);
+  });
+});
+
+describe('refine analysis', () => {
+  it('fights in the same isolated place as the other analyses', () => {
+    const lab = readFileSync(path.join(__dirname, '..', '..', 'src', 'main', 'valor-lab.ts'), 'utf8');
+    assert.match(lab, /SOURCES = \[[^\]]*'refino\.js'/);
+  });
+
+  it('asks the price to +6 of each piece of the team, and reads what each one pays', () => {
+    const save = world({ party: [1, 2] });
+    save.items[0].rf = 6;
+    save.items[1].rf = 3;
+    const { fragments, costs } = bestRefineCosts(text(save))!;
+    assert.deepEqual([fragments, Object.keys(costs)], [500, ['102']]);
+    assert.equal(costs[102], refineCost(4, 3, 6).likelyFragments);
+    const out = { fase: 9, chefe: 19, pecas: [{ id: 102, ganho: 0.04, margem: 0.01 }, { id: 999, ganho: 1, margem: 0 }], juntas: { ids: [102], ganho: 0.05, margem: 0.01, xp: [10, 12], vit: [0.5, 0.6], dano: [0.8, 0.9] } };
+    const report = parseValorRefine(JSON.stringify(out), text(save))!;
+    assert.deepEqual(report.pieces.map(({ itemId, rarity, from, gain, margin }) => [itemId, rarity, from, gain, margin]), [[102, 4, 3, 0.04, 0.01]]);
+    assert.deepEqual(report.together?.wins, [0.5, 0.6]);
+    assert.equal(parseValorRefine('{', text(save)), null);
+  });
+});
+
 describe('clicks that spend', () => {
   /** The Forge of the game as its screen shows it: one choice for everybody. */
-  function forge(more: { eats?: number; disabled?: boolean; needs?: string; label?: string } = {}) {
+  function forge(more: { eats?: number; disabled?: boolean; needs?: string; label?: string; side?: Record<string, string> } = {}) {
     const ui = { tab: 'refino', kind: 'item', r: 0, sel: 0, pick: [] as string[] };
     const pool: Record<string, string[]> = { item: ['1', '2', '3', '4', '5'], hero: ['11', '12', '13', '14'], pet: ['a', 'b', 'c', 'd'] };
     const pressed: string[] = [];
@@ -330,6 +413,8 @@ describe('clicks that spend', () => {
       if (what === '[data-act="fgKind"].on') return [el(ui.kind)];
       if (what === '[data-act="fgR"].on') return [el(String(ui.r))];
       if (what === '[data-act="fgSel"].on') return ui.sel ? [el(String(ui.sel))] : [];
+      if (what === '[data-act="fgTab"].on') return [el(ui.tab)];
+      if (what.startsWith('.fg-side ')) return [{ textContent: (more.side ?? { h3: 'Arco +3', '.fg-cost b': '+30' })[what.slice(9)] ?? '' }];
       if (what === '.fg-pick [data-id]') return ui.pick.map(el);
       if (what === '.fg-grid.wide [data-id]') return pool[ui.kind].map(el);
       return [el('')];
@@ -342,8 +427,9 @@ describe('clicks that spend', () => {
       if (act === 'fgKind') Object.assign(ui, { kind: String(action.v), pick: [] });
       else if (act === 'fgR') Object.assign(ui, { r: Number(action.v), pick: [] });
       else if (act === 'fgPick' || act === 'fgPetPick') ui.pick.push(String(action.id));
-      else if (act === 'fgGo') ui.sel = Number(action.id);
-      else if (act !== 'tab' && act !== 'fgTab' && act !== 'closeModal') pressed.push(String(act));
+      else if (act === 'fgGo' || act === 'fgSel') ui.sel = Number(action.id);
+      else if (act === 'fgTab') Object.assign(ui, { tab: String(action.v), sel: 0 });
+      else if (act !== 'tab' && act !== 'closeModal') pressed.push(String(act));
     };
     return { ui, pool, pressed, run: (order: ValorSpend, until = Infinity) => spendInPage(doc, order, until, press, () => ({ needs: more.needs ?? null })) };
   }
@@ -374,9 +460,34 @@ describe('clicks that spend', () => {
     assert.deepEqual([right.run(all([1, 2, 3, 4, 5])), right.run({ kind: 'refine', id: 7, level: 2 }), right.pressed], ['done', 'done', ['fgFuseAll', 'fgRefine']]);
   });
 
+  it('extracts only the piece on screen, free, at the level and for the fragments confirmed', () => {
+    const order: ValorSpend = { kind: 'extract', id: 7, level: 3, fragments: 30 };
+    const good = { h3: 'Arco +3', '.fg-cost b': '+30' };
+    for (const side of [{ ...good, h3: 'Arco +4' }, { ...good, h3: 'Arco' }, { ...good, '.fg-cost b': '+45' }, { ...good, '.fg-danger': 'Atenção: será DESTRUÍDO. Ele está equipado e vai sair do herói.' }]) {
+      const made = forge({ side });
+      assert.deepEqual([made.run(order), made.pressed], ['other', []], JSON.stringify(side));
+    }
+    const locked = forge({ disabled: true });
+    assert.deepEqual([locked.run(order), locked.pressed], ['busy', []]);
+    const right = forge();
+    assert.deepEqual([right.run(order), right.pressed, right.ui.sel], ['done', ['fgExtract'], 7]);
+  });
+
+  it('opens eggs only with a button the Pets tab shows ready', () => {
+    const run = (buttons: Array<{ disabled?: boolean; dataset: Record<string, string> }>, what: 'common' | 'ready' | 'waiting') => {
+      const pressed: object[] = [];
+      const doc = { querySelectorAll: () => buttons, querySelector: () => null } as unknown as Document;
+      return [spendInPage(doc, { kind: 'eggs', what }, Infinity, (_doc, action) => void pressed.push(action), () => ({ needs: null })), pressed.filter((one) => !/tab|closeModal/.test(JSON.stringify(one)))];
+    };
+    assert.deepEqual(run([{ dataset: { n: '1' } }, { dataset: { n: '10' } }], 'common'), ['done', [{ act: 'etrOpen', n: '10' }]]);
+    assert.deepEqual(run([{ dataset: { i: '2' } }], 'ready'), ['done', [{ act: 'ptHatch', i: '2' }]]);
+    assert.deepEqual(run([{ dataset: {}, disabled: true }], 'waiting'), ['busy', []]);
+    assert.deepEqual(run([], 'common'), ['other', []]);
+  });
+
   it('are pressed only there', () => {
     const source = readFileSync(path.join(__dirname, '..', '..', 'src', 'main', 'valor-actions.ts'), 'utf8');
-    assert.doesNotMatch(source, /fgRefine|fgFuse|fgPetFuse|xferDo|openAllVip/);
+    assert.doesNotMatch(source, /fgRefine|fgExtract|fgFuse|fgPetFuse|xferDo|openAllVip|etrOpen|ptHatch|ptInc/);
   });
 
   it('"Parar" is heard during a fight and while the save is read', async () => {
@@ -420,7 +531,7 @@ describe('every chest', () => {
     const save = full();
     save.items.push(item(205, 0), item(206, 0, { lk: true }));
     const { actions, log } = game({ a: save });
-    await actions.chests('a', 3, [], [], 'both');
+    await actions.open('a', chests(3, 'both'));
     const state = actions.snapshot.a;
     assert.deepEqual([state.status, state.error, chestPlan(parsed(save)).total, state.done, state.total], ['done', null, 0, 921, 921]);
     assert.ok(opens(log) >= 5 && save.items.length < 60, `${opens(log)} ${save.items.length}`);
@@ -433,7 +544,7 @@ describe('every chest', () => {
     let made = 0;
     const save = full({ chests: { branco: 60, azul: 0, dourado: 0, vermelho: 0 } });
     const { actions } = game({ a: save }, { loot: () => ({ r: (made += 1) % 2 ? 0 : 3 }) });
-    await actions.chests('a', 3, [], [], 'both');
+    await actions.open('a', chests(3, 'both'));
     assert.equal(actions.snapshot.a.status, 'done');
     assert.ok(save.items.filter((one) => one.r === 3).length >= 30);
   });
@@ -442,7 +553,7 @@ describe('every chest', () => {
     const save = full({ chests: { branco: 8, azul: 0, dourado: 0, vermelho: 0 } });
     save.items.push(...[401, 402, 403, 404].map((id) => item(id, 3)));
     const { actions } = game({ a: save }, { loot: () => ({ r: 3 }) });
-    await actions.chests('a', 4, [], [], 'item');
+    await actions.open('a', chests(4, 'item'));
     assert.equal(actions.snapshot.a.status, 'done');
     assert.deepEqual(save.items.filter((one) => one.r === 3).map((one) => one.id), [401, 402, 403, 404]);
   });
@@ -450,7 +561,7 @@ describe('every chest', () => {
   it('stops and says how many stay when there is no room, no more from the server, no VIP or no chest', async () => {
     const stopped = async (save: World, options: Parameters<typeof game>[1], what: 'item' | 'both' = 'both') => {
       const { actions, log } = game({ a: save }, options);
-      await actions.chests('a', 3, [], [], what);
+      await actions.open('a', chests(3, what));
       assert.equal(actions.snapshot.a.status, 'stopped');
       return { error: actions.snapshot.a.error ?? '', clicks: opens(log) };
     };
@@ -463,12 +574,80 @@ describe('every chest', () => {
     assert.match((await stopped(full({ chests: { branco: 0, azul: 0, dourado: 0, vermelho: 0 } }), {})).error, /Não há baús/);
   });
 
+  describe('eggs', () => {
+    const pet = (r = 0, more: object = {}) => ({ sp: 'rubi', r, ln: ['dano'], ...more });
+    const nest = (more: Partial<World> = {}): World => full({ pets: { p1: pet(), good: pet(), shiny: pet(0, { br: 1 }) }, ...more });
+    const order = (open: ValorOpenOrder['open'], pets: string[] = []): ValorOpenOrder => ({ open, goals: { gear: 5, pets: 3 }, combine: 'both', items: [], heroes: [], pets });
+    const free = (save: World, below: number): number => Object.values(save.pets).filter((one) => { const { r, br } = one as { r: number; br?: number }; return r < below && !br; }).length;
+
+    it('opens them all, combines the pets that came out and touches no chest', async () => {
+      const save = nest();
+      const eggs = { a: { common: 30, ready: 2, waiting: 1, most: 20 } };
+      const { actions, log } = game({ a: save }, { eggs });
+      assert.equal((await actions.plan('a', {}))?.eggs, 32);
+      await actions.open('a', order('eggs'));
+      const state = actions.snapshot.a;
+      assert.deepEqual([state.status, state.error, state.done, state.total], ['done', null, 32, 32]);
+      assert.deepEqual([eggs.a.common, eggs.a.ready, eggs.a.waiting, opens(log)], [0, 0, 0, 0]);
+      for (const key of ['p1', 'good', 'shiny']) assert.ok(key in save.pets, key);
+      // At most 3 left over in each of the three rarities, besides the two kept.
+      assert.ok(free(save, 3) <= 2 + 9, String(free(save, 3)));
+      assert.ok(Object.values(save.pets).filter((one) => (one as { br?: number }).br).length >= 3);
+    });
+
+    it('takes the free pets that were there only when they were in the confirmation', async () => {
+      const save = nest({ vipEnd: 0, pets: { p1: pet(), ...Object.fromEntries(['k1', 'k2', 'k3', 'k4', 'k5', 'k6', 'k7', 'k8'].map((key) => [key, pet()])) } });
+      const { actions } = game({ a: save }, { eggs: { a: { common: 0, ready: 0, waiting: 0, most: 80 } } });
+      await actions.open('a', order('eggs', ['k1', 'k2', 'k3', 'k4']));
+      assert.equal(actions.snapshot.a.status, 'done');
+      assert.deepEqual(['k1', 'k4', 'k5', 'k8'].map((key) => key in save.pets), [false, false, true, true]);
+    });
+
+    it('opens the eggs and the chests in one go, each with its own rarity', async () => {
+      const save = nest({ chests: { branco: 40, azul: 0, dourado: 0, vermelho: 0 } });
+      const { actions, log } = game({ a: save }, { loot: () => ({ r: 3 }), eggs: { a: { common: 12, ready: 0, waiting: 0, most: 80 } } });
+      await actions.open('a', order('all'));
+      const state = actions.snapshot.a;
+      assert.deepEqual([state.status, state.error, state.done, state.total], ['done', null, 52, 52]);
+      assert.ok(log.indexOf('a:common') < log.indexOf('a:openAllVip'));
+      assert.ok(save.items.filter((one) => one.r === 3).length < 4);
+    });
+
+    it('what stops the eggs does not stop the chests, and is said at the end', async () => {
+      const save = nest({ chests: { branco: 8, azul: 0, dourado: 0, vermelho: 0 } });
+      const { actions, log } = game({ a: save }, { eggs: { a: { common: 5, ready: 0, waiting: 0, most: 80, shut: true } } });
+      await actions.open('a', order('all'));
+      assert.deepEqual([actions.snapshot.a.status, chestPlan(parsed(save)).total, log.filter((line) => line === 'a:common').length], ['stopped', 0, 2]);
+      assert.match(actions.snapshot.a.error ?? '', /mais ovos agora: 5 continuam/);
+    });
+
+    it('stops when no pet fits and none can be combined, when there is none, and when the tab does not load', async () => {
+      const error = async (save: World, eggs: NonNullable<Parameters<typeof game>[1]>['eggs']): Promise<string> => {
+        const { actions } = game({ a: save }, { eggs });
+        await actions.open('a', order('eggs'));
+        assert.equal(actions.snapshot.a.status, 'stopped');
+        return actions.snapshot.a.error ?? '';
+      };
+      assert.match(await error(nest(), { a: { common: 7, ready: 0, waiting: 0, most: 3 } }), /Sem espaço para mais pets.*: 7 ovos/);
+      assert.match(await error(nest(), { a: { common: 0, ready: 0, waiting: 0, most: 80 } }), /Não há ovos/);
+      assert.match(await error(nest(), {}), /não mostrou os pets/);
+    });
+
+    it('"Parar" in the eggs does not go on to the chests', async () => {
+      const options: Parameters<typeof game>[1] = { eggs: { a: { common: 30, ready: 0, waiting: 0, most: 80 } } };
+      const { actions, log } = game({ a: nest() }, options);
+      options.onRead = () => void (log.includes('a:common') && actions.stop('a'));
+      await actions.open('a', order('all'));
+      assert.deepEqual([actions.snapshot.a.status, opens(log)], ['stopped', 0]);
+    });
+  });
+
   it('"Parar" is heard between two openings', async () => {
     const save = full();
     const options: Parameters<typeof game>[1] = {};
     const { actions, log } = game({ a: save }, options);
     options.onWait = () => void (opens(log) > 0 && actions.stop('a'));
-    await actions.chests('a', 3, [], [], 'both');
+    await actions.open('a', chests(3, 'both'));
     assert.deepEqual([actions.snapshot.a.status, opens(log)], ['stopped', 1]);
   });
 

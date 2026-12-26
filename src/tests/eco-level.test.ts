@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { createDefaultConfig } from '../config/defaults';
 import { validateAndNormalizeConfig } from '../config/store';
-import { ULTRA_BACK_MS, ULTRA_SETTLE_MS, ultraStep, wantsUltra, withEcoLevel, writeUltra } from '../shared/eco-level';
+import { allUltra, ecoGameIds, ecoLevelOf, ULTRA_BACK_MS, ULTRA_SETTLE_MS, ultraStep, wantsUltra, withEcoLevel, writeUltra } from '../shared/eco-level';
 
 const store = (value?: string) => {
   const map = new Map(value === undefined ? [] : [['cfg-ultra', value]]);
@@ -11,19 +11,43 @@ const store = (value?: string) => {
 
 describe('Ultra Eco', () => {
   it('is off unless chosen', () => {
-    assert.equal(createDefaultConfig().ultraEco, undefined);
-    assert.equal(validateAndNormalizeConfig({ ...createDefaultConfig(), ultraEco: true }).ultraEco, true);
-    assert.equal(validateAndNormalizeConfig({ ...createDefaultConfig(), ultraEco: 'yes' }).ultraEco, undefined);
+    const base = createDefaultConfig();
+    assert.equal(base.ultraGameIds, undefined);
+    const read = (more: object) => validateAndNormalizeConfig({ ...base, ...more }).ultraGameIds;
+    assert.deepEqual(read({ summaryGameIds: ['pokeidle'], ultraGameIds: ['pokeidle', 'gone', 7] }), ['pokeidle']);
+    // Without the numbers there is no Ultra Eco.
+    assert.equal(read({ summaryGameIds: [], ultraGameIds: ['pokeidle'] }), undefined);
+    assert.equal(read({ ultraGameIds: 'pokeidle' }), undefined);
   });
 
-  it('covers every game with numbers and uncovers them all on leaving', () => {
-    const start = { ...createDefaultConfig(), activeGameId: 'pokeidle' };
-    const eco = withEcoLevel(start, 'eco');
-    assert.deepEqual([eco.summaryGameIds, eco.ultraEco], [['pokeidle'], undefined]);
-    const ultra = withEcoLevel({ ...start, games: [{ id: 'pokeidle' }, { id: 'valoridle' }, { id: 'other' }] }, 'ultra');
-    assert.deepEqual([ultra.summaryGameIds, ultra.ultraEco], [['pokeidle', 'valoridle'], true]);
-    const off = withEcoLevel(ultra, 'off');
-    assert.deepEqual([off.summaryGameIds, off.ultraEco], [[], undefined]);
+  it('keeps on whoever used the old one, which was for every game', () => {
+    const old = validateAndNormalizeConfig({ ...createDefaultConfig(), ultraEco: true, summaryGameIds: ['pokeidle'] });
+    assert.equal(allUltra(old), true);
+    assert.equal('ultraEco' in old, false);
+    assert.equal(validateAndNormalizeConfig({ ...createDefaultConfig(), ultraEco: 'yes' }).ultraGameIds, undefined);
+  });
+
+  it('is chosen for each game without touching the others', () => {
+    const start: Parameters<typeof allUltra>[0] = { activeGameId: 'valoridle', games: [{ id: 'pokeidle' }, { id: 'valoridle' }, { id: 'other' }] };
+    const levels = (config: Parameters<typeof allUltra>[0]) => [ecoLevelOf(config, 'pokeidle'), ecoLevelOf(config, 'valoridle')];
+    const poke = withEcoLevel(start, 'ultra', ['pokeidle']);
+    assert.deepEqual(levels(poke), ['ultra', 'off']);
+    assert.equal(allUltra(poke), false);
+    // The game on screen, when none is named.
+    const both = withEcoLevel(poke, 'ultra');
+    assert.deepEqual(levels(both), ['ultra', 'ultra']);
+    assert.equal(allUltra(both), true);
+    assert.deepEqual(levels(withEcoLevel(both, 'eco')), ['ultra', 'eco']);
+    assert.deepEqual(levels(withEcoLevel(both, 'off')), ['ultra', 'off']);
+    const off = withEcoLevel(both, 'off', ['pokeidle', 'valoridle']);
+    assert.deepEqual([off.summaryGameIds, off.ultraGameIds], [[], undefined]);
+  });
+
+  it('leaves out games without it', () => {
+    assert.deepEqual(ecoGameIds({ games: [{ id: 'pokeidle', launchMode: 'external' }, { id: 'valoridle' }, { id: 'huntera' }] }), ['valoridle']);
+    assert.equal(allUltra({ activeGameId: 'huntera', games: [{ id: 'huntera' }], summaryGameIds: ['huntera'], ultraGameIds: ['huntera'] }), false);
+    const huntera: Parameters<typeof allUltra>[0] = { activeGameId: 'huntera', games: [{ id: 'huntera' }] };
+    assert.equal(withEcoLevel(huntera, 'ultra').ultraGameIds, undefined);
   });
 
   it('waits for the choice to last, changes each account once and gives it back', () => {

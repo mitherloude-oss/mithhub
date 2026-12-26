@@ -21,8 +21,14 @@ namespace Economy {
     changed(now: number): void;
     add(sample: { at: number; cpuPercent: number; ramBytes: number }): void;
   }
+  interface Levels {
+    summaryGameIds?: string[];
+    ultraGameIds?: string[];
+  }
   export interface Module {
-    economyStatus(games: readonly GameConfig[], summaryGameIds: readonly string[] | undefined): { gameIds: string[]; on: number };
+    hasEcoLevels(game: GameConfig | undefined): boolean;
+    ecoLevelOf(config: Levels, gameId: string): string;
+    sharedEcoLevel(config: Levels & { games: GameConfig[] }): string | null;
     livesOverLimit(openIds: readonly string[], channels: readonly { id: string; platform: string; pinned: boolean }[], points: Record<string, number>, limit: number): string[];
     UsageWatch: new () => UsageWatch;
   }
@@ -39,11 +45,15 @@ const game = (id: string, extra: Partial<GameConfig> = {}): GameConfig =>
   ({ id, name: id, url: 'https://x/', profileIds: ['profile-1'], layoutMode: 'grid-2x2', ...extra }) as GameConfig;
 
 describe('economy mode', () => {
-  it('is derived from the games in simple mode, only for games that have one', () => {
+  it('shows the level of each game, and one for all only when they agree', () => {
     const games = [game('pokeidle'), game('valoridle'), game('huntera'), game('other', { launchMode: 'external' })];
-    assert.deepEqual(e.economyStatus(games, undefined), { gameIds: ['pokeidle', 'valoridle'], on: 0 });
-    assert.deepEqual(e.economyStatus(games, ['pokeidle']), { gameIds: ['pokeidle', 'valoridle'], on: 1 });
-    assert.deepEqual(e.economyStatus([game('valoridle', { launchMode: 'external' })], ['valoridle']), { gameIds: [], on: 0 });
+    assert.deepEqual(games.filter(e.hasEcoLevels).map(({ id }) => id), ['pokeidle', 'valoridle']);
+    assert.equal(e.hasEcoLevels(game('valoridle', { launchMode: 'external' })), false);
+    const mixed = { games, summaryGameIds: ['pokeidle'], ultraGameIds: ['pokeidle'] };
+    assert.deepEqual([e.ecoLevelOf(mixed, 'pokeidle'), e.ecoLevelOf(mixed, 'valoridle'), e.sharedEcoLevel(mixed)], ['ultra', 'off', null]);
+    assert.equal(e.sharedEcoLevel({ games }), 'off');
+    assert.equal(e.sharedEcoLevel({ games, summaryGameIds: ['pokeidle', 'valoridle'] }), 'eco');
+    assert.equal(e.sharedEcoLevel({ games: [game('huntera')] }), null);
   });
 
   it('closes the right lives: keeps one per platform, then pinned, then points, then the oldest', () => {

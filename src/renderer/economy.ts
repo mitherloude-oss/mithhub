@@ -1,21 +1,23 @@
-import type { GameConfig } from '../shared/types.js';
+import type { EcoLevel } from '../shared/eco-level.js';
+import type { AppConfig, GameConfig } from '../shared/types.js';
 import type { LiveChannel, LivesSnapshot } from '../shared/lives.js';
 
-/** Games whose simple mode stops drawing the page; a game opened in the browser has nothing to stop. */
-const SIMPLE_MODE_GAMES = new Set(['pokeidle', 'valoridle']);
+/** Games that have Eco and Ultra Eco (src/shared/eco-level.ts); one opened in the browser has nothing to stop. */
+const ECO_GAMES = new Set(['pokeidle', 'valoridle']);
 
-export interface EconomyStatus {
-  /** Games the switch acts on. */
-  gameIds: string[];
-  /** How many of them are in simple mode now. */
-  on: number;
+export function hasEcoLevels(game: Pick<GameConfig, 'id' | 'launchMode'> | undefined): boolean {
+  return game !== undefined && ECO_GAMES.has(game.id) && game.launchMode !== 'external';
 }
 
-/** Derived from the games in simple mode: the economy mode has no setting of its own. */
-export function economyStatus(games: readonly GameConfig[], summaryGameIds: readonly string[] | undefined): EconomyStatus {
-  const gameIds = games.filter((g) => SIMPLE_MODE_GAMES.has(g.id) && g.launchMode !== 'external').map((g) => g.id);
-  const summary = new Set(summaryGameIds ?? []);
-  return { gameIds, on: gameIds.filter((id) => summary.has(id)).length };
+export function ecoLevelOf(config: Pick<AppConfig, 'summaryGameIds' | 'ultraGameIds'>, gameId: string): EcoLevel {
+  if (config.summaryGameIds?.includes(gameId) !== true) return 'off';
+  return config.ultraGameIds?.includes(gameId) === true ? 'ultra' : 'eco';
+}
+
+/** The level every game that has one is in, or null: they differ, or there is none. */
+export function sharedEcoLevel(config: Pick<AppConfig, 'games' | 'summaryGameIds' | 'ultraGameIds'>): EcoLevel | null {
+  const levels = new Set(config.games.filter(hasEcoLevels).map(({ id }) => ecoLevelOf(config, id)));
+  return levels.size === 1 ? [...levels][0] : null;
 }
 
 /**

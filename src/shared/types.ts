@@ -8,6 +8,7 @@ import type { AccountTotals, ProgressHistory } from './history';
 import type { PokeIdleViewSnapshot } from './pokeidle';
 import type { AutoHuntStatus } from './pokeidle-autohunt';
 import type { ValorMarketFilters } from './valor-market';
+import type { ValorFuseGoals } from './valoridle-actions';
 import type { ValorIdleSnapshot } from './valoridle';
 import type { ValorFarmState } from './valoridle-farm';
 import type { ValorJobState } from './valoridle-jobs';
@@ -134,13 +135,13 @@ export interface AppConfig {
   goodNews?: GoodNewsConfig;
   /** Reloads by itself a PokeIdle or ValorIdle page that passed HEAVY_PAGE_MB. On unless turned off. */
   reloadHeavy?: boolean;
-  /** Ultra Eco: only numbers in every game, everything draws and reads less, plus PokeIdle's own ULTRA. Off unless turned on. */
-  ultraEco?: boolean;
   launchAtLogin?: boolean;
   launchAtLoginMinimized?: boolean;
   timers?: ReminderTimer[];
   /** Games whose panels are replaced by the all-profiles summary. */
   summaryGameIds?: string[];
+  /** Of those, the ones in Ultra Eco: the game also draws and is read less. None unless turned on. */
+  ultraGameIds?: string[];
   /** Tabs switched off by the user; a hidden tab keeps nothing running. */
   hiddenTabs?: OptionalTab[];
   /** Short entrance movements on screen; on unless turned off. */
@@ -158,6 +159,8 @@ export interface AppConfig {
   valorStill?: boolean;
   /** Last choice of what to look for in ValorIdle's Market, for every account. */
   valorMarket?: ValorMarketFilters;
+  /** Last choice of up to which rarity to combine in ValorIdle, for every account. */
+  valorFuseTo?: ValorFuseGoals;
   /** The home screen tells about it until it is closed. */
   valorLightNotice?: boolean;
   /** Shows the welcome on the home screen; only in a new installation, until it is closed. */

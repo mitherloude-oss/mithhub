@@ -14,6 +14,9 @@ export interface ValorAction {
     | 'fgGo'
     | 'fgRefine'
     | 'openAllVip'
+    | 'etrOpen'
+    | 'ptHatch'
+    | 'ptInc'
     | 'fgTab'
     | 'fgKind'
     | 'fgR'
@@ -248,9 +251,13 @@ export function isOnValorStage(saveText: string, stage: number | null): boolean 
 export type ValorSpend =
   | { kind: 'fuse'; what: 'item' | 'hero' | 'pet'; rarity: number; /** Four, or with `all` everything that may go. */ ids: ReadonlyArray<number | string>; all: boolean }
   | { kind: 'refine'; id: number; /** The one it is at now. */ level: number }
+  /** Destroys the piece; `fragments` is what the screen has to say that comes back. */
+  | { kind: 'extract'; id: number; level: number; fragments: number }
   | { kind: 'transfer'; from: number; to: number; item: string }
   /** Every chest, with the game's own button (VIP). */
-  | { kind: 'chests' };
+  | { kind: 'chests' }
+  /** Common eggs, as many as one click opens; a rare one that hatched; or a stored rare one into a free incubator. */
+  | { kind: 'eggs'; what: 'common' | 'ready' | 'waiting' };
 /** 'done' was pressed. In every other answer nothing was: 'busy' the Forge still works on another one, 'other' it does not show what was confirmed. */
 export type ValorSpent = 'done' | 'busy' | 'other' | 'person' | 'late';
 
@@ -282,6 +289,25 @@ export function spendInPage(
     // Without VIP the game shows it locked.
     if (!go || !go.classList.contains('on')) return 'other';
     if (go.disabled) return 'busy';
+  } else if (order.kind === 'eggs') {
+    press(doc, { act: 'tab', tab: 'pets' });
+    const act = { common: 'etrOpen', ready: 'ptHatch', waiting: 'ptInc' }[order.what];
+    // The last of the two buttons of the common ones is the one that opens the most.
+    const go = Array.from(doc.querySelectorAll<HTMLButtonElement>(`#panel [data-act="${act}"]`)).pop();
+    if (!go) return 'other';
+    if (go.disabled) return 'busy';
+    last = { act, ...(go.dataset.n ? { n: go.dataset.n } : {}), ...(go.dataset.i ? { i: go.dataset.i } : {}) };
+  } else if (order.kind === 'extract') {
+    // `fgGo` also takes away the filter by slot.
+    for (const step of [{ act: 'fgGo', id: order.id }, { act: 'fgTab', v: 'extrair' }, { act: 'fgSel', id: order.id }]) press(doc, step);
+    last = { act: 'fgExtract' };
+    const go = button('fgExtract');
+    if (!go || !only('[data-act="fgTab"].on', 'extrair') || !only('[data-act="fgSel"].on', order.id)) return 'other';
+    if (go.disabled) return 'busy';
+    const said = (selector: string): string => doc.querySelector(`#panel .fg-side ${selector}`)?.textContent ?? '';
+    // Put on a hero meanwhile, refined again, or worth something else: not what was confirmed.
+    if (/equipado/i.test(said('.fg-danger')) || (/\+(\d+)\s*$/.exec(said('h3').trim())?.[1] ?? '0') !== String(order.level)) return 'other';
+    if (order.fragments < 1000 && said('.fg-cost b').trim() !== `+${order.fragments}`) return 'other';
   } else if (order.kind === 'refine') {
     press(doc, { act: 'fgGo', id: order.id });
     last = { act: 'fgRefine' };

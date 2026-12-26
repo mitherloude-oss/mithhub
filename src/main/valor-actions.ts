@@ -2,6 +2,7 @@ import { L } from '../shared/messages';
 import {
   chestFull,
   chestPlan,
+  extractPool,
   FUSE_OPEN_BELOW,
   fusePlan,
   fusePool,
@@ -13,7 +14,10 @@ import {
   transferPlans,
   valorPlan,
   ownedOf,
+  type ValorExtractTarget,
+  type ValorFuseGoals,
   type ValorFuseKind,
+  type ValorOpenOrder,
   type ValorOwnedId,
   valorRefineStep,
   type ValorPlan,
@@ -23,7 +27,7 @@ import {
 import { farmStageOf, readFarm } from '../shared/valoridle-farm';
 import { valorRarityName } from '../shared/valoridle-export';
 import { assertValorReady, freshValorSave } from './valor-apply';
-import type { ValorJobKind, ValorJobState, ValorPageState } from '../shared/valoridle-jobs';
+import type { ValorEggs, ValorJobKind, ValorJobState, ValorPageState } from '../shared/valoridle-jobs';
 import type { ValorAction, ValorSpend, ValorSpent } from '../shared/valoridle-swaps';
 
 export type RunExclusive = <T>(profileId: string, work: () => Promise<T>) => Promise<T>;
@@ -62,6 +66,8 @@ interface Deps extends ValorGameDeps {
   keepHeroes: (profileId: string) => number[];
   /** Pets the last analyses chose. */
   keepPets: (profileId: string) => string[];
+  /** A look that lets a sleeping page sleep; `inspect` when not given. */
+  glance?: ValorGameDeps['inspect'];
 }
 
 type Save = NonNullable<ReturnType<typeof parseValorSave>>;
@@ -94,11 +100,15 @@ const CHESTS_MS = 150_000;
 const CHESTS_LOOK_MS = 1_000;
 /** Clicks in a row that open nothing before giving up. */
 const CHEST_MISSES = 2;
+/** The pets come from the server, which the game asks again after 20 s when it fails. */
+const EGGS_MS = 60_000;
 
 class Stop extends Error {}
 
 interface FusePart {
   kind: ValorFuseKind;
+  /** The rarity it stops at. */
+  to: number;
   keep: ReadonlySet<ValorOwnedId>;
   /** What the person confirmed, and what comes out of it. */
   allowed: Set<ValorOwnedId>;
@@ -137,7 +147,8 @@ export class ValorActions {
 
   async plan(profileId: string, request: ValorPlanRequest): Promise<ValorPlan> {
     const save = await this.deps.read(profileId);
-    const plan = save ? valorPlan(save, request, new Set(this.deps.keep(profileId)), new Set(this.deps.keepHeroes(profileId)), farmStageOf(save), new Set(this.deps.keepPets(profileId))) : null;
+    const page = save ? await (this.deps.glance ?? this.deps.inspect)(profileId).catch(() => null) : null;
+    const plan = save ? valorPlan(save, request, new Set(this.deps.keep(profileId)), new Set(this.deps.keepHeroes(profileId)), farmStageOf(save), new Set(this.deps.keepPets(profileId)), page?.eggsLeft) : null;
     if (!plan) throw new Error(L`Não achei o save: abra o ValorIdle no hub e entre na conta.`);
     return plan;
   }
@@ -210,19 +221,71 @@ export class ValorActions {
   }
 
   /**
+   * Destroys refined pieces nobody uses, one by one, for half of what was spent on each. Only the ones of the
+   * confirmation, and each only while it is still idle and at the level it had there.
+   */
+  extract(profileId: string, confirmed: readonly ValorExtractTarget[]): Promise<void> {
+    return this.job(profileId, 'extract', async (job) => {
+      const levels = new Map(confirmed.map(({ itemId, level }) => [itemId, level]));
+      const idle = (save: Save) => extractPool(save, new Set(this.deps.keep(profileId))).filter((row) => levels.get(row.itemId) === row.level);
+      const rows = idle(await this.save(profileId));
+      if (rows.length === 0) throw new Stop(L`Nada para extrair: as peças estão em uso ou saíram da conta.`);
+      job.total = rows.length;
+      let missed = 0;
+      for (const { itemId, name } of rows) {
+        for (;;) {
+          this.check(profileId);
+          const row = idle(await this.save(profileId)).find((one) => one.itemId === itemId);
+          if (!row) {
+            this.line(job, L`${name}: em uso ou mudou, ficou de fora`);
+            break;
+          }
+          const answer = await this.deps.spend(profileId, { kind: 'extract', id: itemId, level: row.level, fragments: row.fragments }, () => this.check(profileId));
+          missed = answer === 'done' ? 0 : await this.again(answer, missed);
+          if (answer !== 'done') continue;
+          if (!(await this.until(profileId, ANSWER_MS, (now) => (itemOf(now, itemId) ? null : now)))) throw new Stop(L`O jogo não confirmou a extração de ${name}. Confira na Forja antes de tentar de novo.`);
+          this.line(job, L`${name} +${row.level}: voltaram ${row.fragments} fragmentos`);
+          break;
+        }
+        job.done += 1;
+        this.deps.onChange();
+        await this.wait(REFINE_REST_MS);
+      }
+    });
+  }
+
+  /**
    * Combines 4 by 4, lowest rarity first, until what is left is of the chosen rarity. Only the items the
    * person saw in the confirmation go in, and what comes out of them; below Épico, also what drops meanwhile.
    * With VIP the game's own "Combinar todos" does a whole rarity at once, whenever it would take nothing
    * that has to stay.
    */
-  fuse(profileId: string, to: number, confirmed: readonly number[], heroes: readonly number[] = [], pets: readonly string[] = []): Promise<void> {
+  fuse(profileId: string, goals: ValorFuseGoals, confirmed: readonly number[], heroes: readonly number[] = [], pets: readonly string[] = []): Promise<void> {
     return this.job(profileId, 'fuse', async (job) => {
-      const parts = [this.part(profileId, 'item', confirmed), this.part(profileId, 'hero', heroes), this.part(profileId, 'pet', pets)].filter(({ allowed }) => allowed.size > 0);
+      const parts = [this.part(profileId, 'item', goals, confirmed), this.part(profileId, 'hero', goals, heroes), this.part(profileId, 'pet', goals, pets)].filter(({ allowed }) => allowed.size > 0);
       const first = await this.save(profileId);
-      job.total = parts.reduce((sum, { kind, keep, allowed }) => sum + fusePlan(first, to, keep, allowed, kind).fusions, 0);
+      job.total = parts.reduce((sum, { kind, to, keep, allowed }) => sum + fusePlan(first, to, keep, allowed, kind).fusions, 0);
       if (job.total === 0) throw new Stop(L`Não há 4 livres da mesma raridade para combinar.`);
-      await this.combine(profileId, job, parts, to, (done) => (job.done = Math.min(job.total, job.done + done)));
+      await this.combine(profileId, job, parts, (done) => (job.done = Math.min(job.total, job.done + done)));
       job.done = job.total;
+    });
+  }
+
+  /** Opens eggs, chests or both. What stops one does not stop the other: why comes at the end. */
+  open(profileId: string, order: ValorOpenOrder): Promise<void> {
+    return this.job(profileId, 'chests', async (job) => {
+      const steps = [...(order.open === 'chests' ? [] : [this.eggs]), ...(order.open === 'eggs' ? [] : [this.chests])];
+      const reasons: string[] = [];
+      for (const step of steps) {
+        try {
+          await step.call(this, profileId, job, order);
+        } catch (error) {
+          if (!(error instanceof Stop)) throw error;
+          this.check(profileId);
+          reasons.push(error.message);
+        }
+      }
+      if (reasons.length > 0) throw new Stop(reasons.join(' '));
     });
   }
 
@@ -231,37 +294,96 @@ export class ValorActions {
    * The game stops opening when the bag is full: combining makes room and it opens again, until no chest is left,
    * nothing else can be combined to make room, or the server of the game gives no more for now.
    */
-  chests(profileId: string, to: number, confirmed: readonly number[], heroes: readonly number[], what: 'item' | 'hero' | 'both'): Promise<void> {
-    return this.job(profileId, 'chests', async (job) => {
-      const parts = [this.part(profileId, 'item', confirmed), this.part(profileId, 'hero', heroes)].filter(({ kind }) => what === 'both' || kind === what);
-      const first = chestPlan(await this.save(profileId), (this.deps.now ?? Date.now)());
-      if (first.total === 0) throw new Stop(L`Não há baús para abrir.`);
-      if (!first.vip) throw new Stop(L`Abrir todos os baús de uma vez é vantagem do VIP no jogo, e esta conta está sem.`);
-      job.total = first.total;
-      for (let misses = 0, said = ''; ; ) {
-        await this.combine(profileId, job, parts, to, () => undefined);
-        const save = await this.save(profileId);
-        // The account keeps fighting: chests that dropped meanwhile are opened too.
-        const left = chestPlan(save).total;
-        job.total = job.done + left;
-        this.deps.onChange();
+  private async chests(profileId: string, job: ValorJobState, { open, goals, combine, items, heroes }: ValorOpenOrder): Promise<void> {
+    const parts = [this.part(profileId, 'item', goals, items), this.part(profileId, 'hero', goals, heroes)].filter(({ kind }) => combine === 'both' || kind === combine);
+    const first = chestPlan(await this.save(profileId), (this.deps.now ?? Date.now)());
+    if (first.total === 0 && open === 'all') return;
+    if (first.total === 0) throw new Stop(L`Não há baús para abrir.`);
+    if (!first.vip) throw new Stop(L`Abrir todos os baús de uma vez é vantagem do VIP no jogo, e esta conta está sem.`);
+    job.total = job.done + first.total;
+    for (let misses = 0, said = ''; ; ) {
+      await this.combine(profileId, job, parts, () => undefined);
+      const save = await this.save(profileId);
+      // The account keeps fighting: chests that dropped meanwhile are opened too.
+      const left = chestPlan(save).total;
+      job.total = job.done + left;
+      this.deps.onChange();
+      if (left === 0) return;
+      const full = chestFull(save);
+      if (full === 'item') throw new Stop(L`Mochila cheia e nada mais para combinar: ${left} baús continuam guardados. Venda itens ou aumente o espaço no jogo.`);
+      if (full === 'hero') throw new Stop(L`Sem vagas de herói e nada mais para combinar: ${left} baús continuam guardados. Venda heróis, aumente as vagas no jogo ou combine os heróis também.`);
+      if (misses >= CHEST_MISSES) throw new Stop(L`O jogo não abriu mais baús agora: ${left} continuam guardados. ${said}`.trim());
+      said = await this.openChests(profileId);
+      const after = await this.save(profileId);
+      for (const part of parts) this.allowNew(part, save, after);
+      const now = chestPlan(after).total;
+      const opened = Math.max(0, left - now);
+      misses = opened > 0 ? 0 : misses + 1;
+      job.done += opened;
+      if (opened > 0) this.line(job, L`Abriu ${opened} baús, faltam ${now}`);
+      this.deps.onChange();
+    }
+  }
+
+  /**
+   * Opens the eggs, puts the stored rare ones to hatch, and combines the pets up to their rarity. The pets are
+   * only combined when the eggs are over or there is no room left for another one: more of them, fewer left over.
+   */
+  private async eggs(profileId: string, job: ValorJobState, { open, goals, pets }: ValorOpenOrder): Promise<void> {
+    const part = this.part(profileId, 'pet', goals, pets);
+    const later = open === 'all' ? chestPlan(await this.save(profileId)).total : 0;
+    let made = 0;
+    for (let misses = 0, combined = false; ; ) {
+      const eggs = await this.eggsNow(profileId);
+      const left = eggs.common + eggs.ready;
+      job.total = job.done + left + later;
+      this.deps.onChange();
+      const what = eggs.ready > 0 && eggs.room > 0 ? 'ready' : eggs.waiting > 0 ? 'waiting' : eggs.common > 0 && eggs.room > 0 ? 'common' : null;
+      if (what === null) {
+        if (left > 0 && combined) throw new Stop(L`Sem espaço para mais pets e nada mais para combinar: ${left} ovos continuam guardados. Escolha uma raridade maior ou solte pets no jogo.`);
+        const free = fusePlan(await this.save(profileId), part.to, part.keep, part.allowed, 'pet').fusions > 0;
+        if (free) await this.combine(profileId, job, [part], () => undefined);
+        if (left === 0 && open === 'eggs' && made === 0 && !free) throw new Stop(L`Não há ovos para abrir.`);
         if (left === 0) return;
-        const full = chestFull(save);
-        if (full === 'item') throw new Stop(L`Mochila cheia e nada mais para combinar: ${left} baús continuam guardados. Venda itens ou aumente o espaço no jogo.`);
-        if (full === 'hero') throw new Stop(L`Sem vagas de herói e nada mais para combinar: ${left} baús continuam guardados. Venda heróis, aumente as vagas no jogo ou combine os heróis também.`);
-        if (misses >= CHEST_MISSES) throw new Stop(L`O jogo não abriu mais baús agora: ${left} continuam guardados. ${said}`.trim());
-        const had = new Map(parts.map(({ kind }) => [kind, new Set(ownedOf(save, kind).map(({ id }) => id))]));
-        said = await this.openChests(profileId);
-        const after = await this.save(profileId);
-        for (const { kind, allowed } of parts) for (const { id } of ownedOf(after, kind)) if (!had.get(kind)!.has(id)) allowed.add(id);
-        const now = chestPlan(after).total;
-        const opened = Math.max(0, left - now);
-        misses = opened > 0 ? 0 : misses + 1;
-        job.done += opened;
-        if (opened > 0) this.line(job, L`Abriu ${opened} baús, faltam ${now}`);
-        this.deps.onChange();
+        combined = true;
+        continue;
       }
-    });
+      if (misses >= CHEST_MISSES) throw new Stop(L`O jogo não abriu mais ovos agora: ${left} continuam guardados.`);
+      const before = await this.save(profileId);
+      const answer = await this.deps.spend(profileId, { kind: 'eggs', what }, () => this.check(profileId));
+      if (answer === 'late') throw new Stop(L`O jogo parou de responder: recarregue a conta e tente de novo.`);
+      const now = await this.eggsNow(profileId);
+      const done = Math.min(what === 'common' ? Number.POSITIVE_INFINITY : 1, eggs[what] - now[what]);
+      misses = answer === 'done' && done > 0 ? 0 : misses + 1;
+      if (misses > 0) continue;
+      made += done;
+      if (what === 'waiting') {
+        this.line(job, L`Ovo raro foi para a incubadora`);
+        continue;
+      }
+      combined = false;
+      this.allowNew(part, before, await this.save(profileId));
+      await this.closePetStage(profileId);
+      job.done += done;
+      this.line(job, L`Ovos abertos: ${done}, faltam ${now.common + now.ready}`);
+    }
+  }
+
+  /** The Pets tab of the game, open and with nothing on the way to its server. */
+  private async eggsNow(profileId: string): Promise<ValorEggs> {
+    await this.deps.press(profileId, { act: 'tab', tab: 'pets' });
+    for (let spent = 0; spent < EGGS_MS; spent += LOOK_MS) {
+      const { eggs } = await this.ready(profileId);
+      if (eggs && !eggs.busy) return eggs;
+      await this.wait(LOOK_MS);
+    }
+    throw new Stop(L`O jogo não mostrou os pets desta conta: nenhum ovo foi aberto. Abra a aba Pets e tente de novo.`);
+  }
+
+  /** What was not there before came out of what was just opened: it may be combined. */
+  private allowNew({ kind, allowed }: FusePart, before: Save, after: Save): void {
+    const had = new Set(ownedOf(before, kind).map(({ id }) => id));
+    for (const { id } of ownedOf(after, kind)) if (!had.has(id)) allowed.add(id);
   }
 
   /** One click of the game's "Abrir todos os baús", until it shows what came out. Returns what it said about the ones left. */
@@ -285,16 +407,16 @@ export class ValorActions {
     return said ?? '';
   }
 
-  private part(profileId: string, kind: ValorFuseKind, allowed: readonly ValorOwnedId[]): FusePart {
+  private part(profileId: string, kind: ValorFuseKind, goals: ValorFuseGoals, allowed: readonly ValorOwnedId[]): FusePart {
     const keep: ValorOwnedId[] = kind === 'item' ? this.deps.keep(profileId) : kind === 'hero' ? this.deps.keepHeroes(profileId) : this.deps.keepPets(profileId);
-    return { kind, keep: new Set(keep), allowed: new Set(allowed) };
+    return { kind, to: kind === 'pet' ? goals.pets : goals.gear, keep: new Set(keep), allowed: new Set(allowed) };
   }
 
   /** Everything free and allowed, lowest rarity first, until what is left is of the chosen one. `onDone` hears of each group of four. */
-  private async combine(profileId: string, job: ValorJobState, parts: readonly FusePart[], to: number, onDone: (groups: number) => void): Promise<void> {
+  private async combine(profileId: string, job: ValorJobState, parts: readonly FusePart[], onDone: (groups: number) => void): Promise<void> {
     await this.deps.press(profileId, { act: 'tab', tab: 'forja' });
     await this.deps.press(profileId, { act: 'fgTab', v: 'combinar' });
-    for (const { kind, keep, allowed } of parts) {
+    for (const { kind, to, keep, allowed } of parts) {
       const poolOf = (save: Save, rarity: number): ValorOwnedId[] => fusePool(save, rarity, keep, kind).flatMap(({ id }) => (allowed.has(id) ? [id] : []));
       await this.deps.press(profileId, { act: 'fgKind', v: kind });
       if (kind === 'pet') await this.wait(PETS_LOAD_MS);

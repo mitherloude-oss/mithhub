@@ -68,8 +68,8 @@ describe('memory guard', () => {
 describe('old night mode setting', () => {
   it('becomes Ultra Eco for whoever left it on', () => {
     const read = (nightMode?: unknown) => {
-      const { ultraEco, summaryGameIds } = validateAndNormalizeConfig({ ...createDefaultConfig(), nightMode });
-      return [ultraEco, summaryGameIds?.includes('pokeidle') === true];
+      const { ultraGameIds, summaryGameIds } = validateAndNormalizeConfig({ ...createDefaultConfig(), nightMode });
+      return [ultraGameIds?.includes('pokeidle'), summaryGameIds?.includes('pokeidle') === true];
     };
     assert.deepEqual([read(), read(false), read('yes')], [[undefined, false], [undefined, false], [undefined, false]]);
     assert.deepEqual(read(true), [true, true]);

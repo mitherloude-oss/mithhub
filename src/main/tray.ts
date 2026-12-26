@@ -19,9 +19,9 @@ export interface AppTrayActions {
   isGlobalMuted: () => boolean;
   onToggleGlobalMute: () => void;
   onHibernateInactive: () => Promise<number>;
-  isUltraEco?: () => boolean;
-  /** Turned on here, the hub also goes to the tray. */
-  onToggleUltraEco?: () => void;
+  /** The games that have Ultra Eco, and whether each one is in it. */
+  ultraEcoGames?: () => Array<{ id: string; name: string; on: boolean }>;
+  onSetUltraEco?: (gameIds: string[], on: boolean) => void;
   onCheckUpdates: () => void;
   onInstallUpdate: () => void;
   onQuit: () => void;
@@ -292,6 +292,18 @@ export class AppTray {
     }
   }
 
+  /** One game: a single choice. More: one for each, after the one for all of them. */
+  private ultraEcoItems(): MenuItemConstructorOptions[] {
+    const games = this.actions.ultraEcoGames?.() ?? [];
+    const item = (label: string, of: typeof games): MenuItemConstructorOptions => {
+      const on = of.every((game) => game.on);
+      return { label, type: 'checkbox', checked: on, click: () => this.actions.onSetUltraEco?.(of.map(({ id }) => id), !on) };
+    };
+    if (games.length === 0) return [];
+    if (games.length === 1) return [item(L`Ultra Eco`, games)];
+    return [{ label: L`Ultra Eco`, submenu: [item(L`Todos os jogos`, games), { type: 'separator' }, ...games.map((game) => item(game.name, [game]))] }];
+  }
+
   refreshMenu(): void {
     this.updateWindowTitle();
     if (!this.tray) return;
@@ -330,16 +342,7 @@ export class AppTray {
           void this.actions.onHibernateInactive();
         },
       },
-      ...(this.actions.onToggleUltraEco
-        ? [
-            {
-              label: L`Ultra Eco`,
-              type: 'checkbox' as const,
-              checked: this.actions.isUltraEco?.() === true,
-              click: () => this.actions.onToggleUltraEco?.(),
-            },
-          ]
-        : []),
+      ...this.ultraEcoItems(),
       {
         label: strings.checkUpdates,
         click: () => {

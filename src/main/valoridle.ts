@@ -15,7 +15,7 @@ import { leanValorGame, personAnalysisCores, startValorLab, type ValorLabJob } f
 import {
   emptyValorAnalysis,
   parseValorAnalysis,
-  parseValorPets, parseValorStages,
+  parseValorPets, parseValorRefine, parseValorStages,
   simulatedBoss,
   summarizeValorSave,
   type ValorAnalysisKind,
@@ -33,7 +33,7 @@ import { placeInPage, readValorTrade, type ValorTradePage, type ValorTradePlaced
 import type { TradeButton } from './valor-trade';
 import { usualPrice, valorWorth } from '../shared/valor-worth';
 import { readValorMarket, useValorData, valorContext, valorDataBuild, valorSlotName, type ValorCopyReport, type ValorMarketRow } from '../shared/valoridle-export';
-import { parseValorSave, valorKeepIds } from '../shared/valoridle-actions';
+import { bestRefineCosts, parseValorSave, valorKeepIds } from '../shared/valoridle-actions';
 import { samePower } from '../shared/valoridle-farm';
 import { filterValorSetup, parseValorSetup, pressValorAction, setupOfSave, spendInPage, valorActions, type ValorAction, type ValorPart, type ValorSetup, type ValorSpend, type ValorSpent } from '../shared/valoridle-swaps';
 
@@ -195,6 +195,7 @@ export class ValorIdleManager {
   private readonly timers = new Set<NodeJS.Timeout>();
   private interval: NodeJS.Timeout;
   private night = false;
+  private nightEveryGame = false;
   /** SITE_BUILD of each page, read once per load. */
   private readonly builds = new WeakMap<WebContents, string>();
   /** Last save time of each account and when the hub saw it change. */
@@ -296,8 +297,12 @@ export class ValorIdleManager {
     this.interval = setInterval(() => void this.poll(), POLL_INTERVAL_MS);
   }
 
-  /** Night mode: the summary is read every 5 minutes, and the farm's simulation takes one worker. */
-  setNight(on: boolean): void {
+  /**
+   * Ultra Eco in ValorIdle: the summary is read every 5 minutes, and the farm's simulation takes one worker.
+   * `everyGame`: in the others too, so an analysis may use the whole processor; with one being played, it may not.
+   */
+  setNight(on: boolean, everyGame = on): void {
+    this.nightEveryGame = everyGame;
     if (this.night === on || this.disposed) return;
     this.night = on;
     clearInterval(this.interval);
@@ -353,8 +358,8 @@ export class ValorIdleManager {
       return;
     }
     for (const id of free) {
-      this.change(id, { status: 'queued', startedAt: null, kind, error: null, timing: { ...this.stateOf(id).timing, [kind]: { queuedAt: Date.now(), startedAt: null, finishedAt: null } }, ...(kind === 'alt' || isOrg(kind) ? {} : kind === 'stages' ? { stages: null } : kind === 'worth' ? { worth: null } : { result: null, resultKind: null, market: null, pets: null, swaps: { ...IDLE_SWAPS } }) });
-      if (kind === 'stages' || kind === 'worth' || kind === 'alt' || isOrg(kind)) continue;
+      this.change(id, { status: 'queued', startedAt: null, kind, error: null, timing: { ...this.stateOf(id).timing, [kind]: { queuedAt: Date.now(), startedAt: null, finishedAt: null } }, ...(kind === 'alt' || isOrg(kind) ? {} : kind === 'refine' ? { refine: null } : kind === 'stages' ? { stages: null } : kind === 'worth' ? { worth: null } : { result: null, resultKind: null, market: null, pets: null, swaps: { ...IDLE_SWAPS } }) });
+      if (kind === 'stages' || kind === 'worth' || kind === 'alt' || kind === 'refine' || isOrg(kind)) continue;
       this.wanted.delete(id);
       this.before.delete(id);
       this.analyzed.delete(id);
@@ -667,6 +672,8 @@ export class ValorIdleManager {
     );
     if (kind === 'market' && offers.length === 0) throw new Error(L`Nenhum anúncio com esses filtros. Mude os filtros e tente de novo.`);
     if (kind === 'pets' && summary.pets === 0) throw new Error(L`Esta conta ainda não tem pets.`);
+    const costs = kind === 'refine' ? bestRefineCosts(save) : null;
+    if (costs && Object.keys(costs.costs).length === 0) throw new Error(L`Todas as peças do time já estão no +6 ou acima.`);
     const others = kind === 'alt' ? await this.otherAccounts(profileId) : [];
     const everyone = isOrg(kind) ? await this.everyAccount(profileId, save) : [];
     await this.keepSave(save);
@@ -681,6 +688,7 @@ export class ValorIdleManager {
       alt: [],
       org: [],
       orgItems: [],
+      refine: [],
     };
     const byFarm = workers !== null && kind === 'stages';
     const startedAt = Date.now();
@@ -701,7 +709,7 @@ export class ValorIdleManager {
     const fight = async (entry: ValorLabJob['entry'], args: string[], files: Record<string, string>): Promise<string> => {
       if (stopped || this.disposed) throw new Error('stopped');
       const began = Date.now();
-      const cores = workers !== null ? 2 * workers : personAnalysisCores(idleSeconds(), this.night);
+      const cores = workers !== null ? 2 * workers : personAnalysisCores(idleSeconds(), this.nightEveryGame);
       const lab = startValorLab(game, { entry, args: ['save', ...args], files, maxCores: cores }, workers !== null ? STAGES_TIMEOUT_MS : ANALYSIS_TIMEOUT_MS);
       stopOne = lab.stop;
       // Asked to give way while it was still reading the save or the game's code.
@@ -720,6 +728,8 @@ export class ValorIdleManager {
         text = await fight('fases.js', byFarm ? ['--farm'] : [], { save });
       } else if (kind === 'pets') {
         text = await fight('pets.js', [], { save });
+      } else if (costs) {
+        text = await fight('refino.js', ['--custos', 'custos', '--saldo', String(costs.fragments)], { save, custos: JSON.stringify(costs.costs) });
       } else if (kind === 'new') {
         const whole = await analyzeWholeAccount(save, fight, { args: [...options.new, ...low], memory, stopped: () => stopped || this.disposed });
         text = whole.text;
@@ -758,6 +768,11 @@ export class ValorIdleManager {
       }
       // The farm's run may leave the frontier boss out: the chance on screen stays the one before.
       return { stages, boss: stages.wall ? { stage: stages.wall.stage, wins: stages.wall.wins } : byFarm ? this.stateOf(profileId).boss : null };
+    }
+    if (kind === 'refine') {
+      const refine = parseValorRefine(text, save);
+      if (!refine) throw new Error(L`A análise parou antes do fim.`);
+      return { refine };
     }
     if (kind === 'pets') {
       const pets = parseValorPets(text, save);

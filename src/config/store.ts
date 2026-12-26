@@ -19,10 +19,11 @@ import {
 } from '../shared/lives';
 import { cleanRedeemChoice, normalizeRedemptions, type LiveRedeemChoice } from '../shared/live-redeem';
 import { DEFAULT_LIVE_CHECK_MINUTES, isAvatarUrl, LIVE_CHECK_CHOICES } from '../shared/live-rotation';
-import { withEcoLevel } from '../shared/eco-level';
+import { ecoGameIds, ecoLevelOf, withEcoLevel } from '../shared/eco-level';
 import { APP_LOOKS, DEFAULT_APP_LOOK } from '../shared/look';
 import { APP_PALETTES, DEFAULT_APP_PALETTE } from '../shared/palette';
 import { cleanValorMarket } from '../shared/valor-market';
+import { cleanFuseGoals } from '../shared/valoridle-actions';
 import {
   HUB_SWITCHES,
   CONTROL_BRIDGE_MODES,
@@ -584,7 +585,6 @@ export function validateAndNormalizeConfig(raw: unknown): AppConfig {
     if (off.length > 0) result.goodNews = Object.fromEntries(off.map((kind) => [kind, false]));
   }
   if (raw.reloadHeavy === false) result.reloadHeavy = false;
-  if (raw.ultraEco === true) result.ultraEco = true;
   if (raw.launchAtLogin !== undefined) {
     result.launchAtLogin = typeof raw.launchAtLogin === 'boolean' ? raw.launchAtLogin : false;
   }
@@ -608,6 +608,11 @@ export function validateAndNormalizeConfig(raw: unknown): AppConfig {
     const requested = new Set<unknown>(raw.summaryGameIds);
     result.summaryGameIds = games.map((g) => g.id).filter((id) => requested.has(id));
   }
+  if (Array.isArray(raw.ultraGameIds)) {
+    const asked = { summaryGameIds: result.summaryGameIds, ultraGameIds: raw.ultraGameIds as string[] };
+    const ultra = ecoGameIds(result).filter((id) => ecoLevelOf(asked, id) === 'ultra');
+    if (ultra.length > 0) result.ultraGameIds = ultra;
+  }
   const playerName = asNonEmptyString(raw.playerName);
   if (playerName) result.playerName = playerName.slice(0, 40);
   if (raw.funAnimations === false) result.funAnimations = false;
@@ -615,12 +620,13 @@ export function validateAndNormalizeConfig(raw: unknown): AppConfig {
   for (const key of HUB_SWITCHES) if (key !== 'firstSteps' && raw[key] === false) result[key] = false;
   if (raw.firstSteps === true) result.firstSteps = true;
   if (raw.valorMarket !== undefined) result.valorMarket = cleanValorMarket(raw.valorMarket);
+  if (raw.valorFuseTo !== undefined) result.valorFuseTo = cleanFuseGoals(raw.valorFuseTo);
   if (Array.isArray(raw.hiddenTabs)) {
     const hidden = new Set<unknown>(raw.hiddenTabs);
     result.hiddenTabs = OPTIONAL_TABS.filter((tab) => hidden.has(tab));
   }
-  // Night mode became Ultra Eco: whoever left it on stays on the lightest level.
-  if (raw.nightMode === true) return withEcoLevel(result, 'ultra');
+  // Night mode, and then an Ultra Eco for every game at once, became a choice by game: whoever left one on stays there.
+  if (raw.nightMode === true || raw.ultraEco === true) return withEcoLevel(result, 'ultra', ecoGameIds(result));
   return result;
 }
 

@@ -102,31 +102,120 @@ describe('the panels beside ValorIdle', () => {
     assert.doesNotMatch(view.root.textContent, /Pets sem análise/);
   });
 
-  it('opens every chest with the rarity chosen there, only where the game can', async () => {
+  it('opens chests, eggs or both with one rarity for the gear and another for the pets, only where the game can', async () => {
     const { ValorActionsView } = await screen('valor-actions-view');
     const none = { fusions: 0, items: [], results: [], rows: [], kept: 0, fresh: 0 };
     const chests = { p1: { rows: [{ kind: 'branco', count: 40 }, { kind: 'dungeon', count: 2 }], total: 42, vip: true }, p2: { rows: [{ kind: 'azul', count: 7 }], total: 7, vip: false } } as Record<string, object>;
-    const asked: number[] = [];
+    const eggs = { p1: 12, p2: 3 } as Record<string, number>;
+    const asked: object[] = [];
     const sent: unknown[][] = [];
+    const kept: object[] = [];
     const view = new ValorActionsView({
-      valorPlan: async (id: string, { fuseTo }: { fuseTo: number }) => (asked.push(fuseTo), { pieces: [], transfers: [], refine: [], refineTotal: {}, fuse: { ...none, fusions: 1, items: [{ id: 9, name: 'Arco', rarity: 0 }], rows: [{ rarity: 0, name: 'Comum' }] }, fuseHeroes: { ...none, fusions: 1, items: [{ id: 5, name: 'Nyx', rarity: 0 }], rows: [{ rarity: 0, name: 'Comum' }] }, fusePets: none, chests: chests[id] }),
-      valorChests: async (...args: unknown[]) => void sent.push(args),
+      valorPlan: async (id: string, { fuseTo }: { fuseTo: object }) => (asked.push(fuseTo), { pieces: [], transfers: [], refine: [], refineTotal: {}, fuse: { ...none, fusions: 1, items: [{ id: 9, name: 'Arco', rarity: 0 }], rows: [{ rarity: 0, name: 'Comum' }] }, fuseHeroes: { ...none, fusions: 1, items: [{ id: 5, name: 'Nyx', rarity: 0 }], rows: [{ rarity: 0, name: 'Comum' }] }, fusePets: { ...none, fusions: 1, items: [{ id: 'k', name: 'Rubi', rarity: 0 }], rows: [{ rarity: 0, name: 'Comum' }] }, eggs: eggs[id], chests: chests[id] }),
+      valorOpen: async (...args: unknown[]) => void sent.push(args),
+      setValorFuseTo: async (goals: object) => void kept.push(goals),
     }, () => {}, () => ({ refine: [], transfers: [] }));
     document.body.append(view.root, view.foot);
     view.update({ ...state(), valorIdle: { profiles: { p1: { savedAt: 1 }, p2: { savedAt: 1 } }, analyses: {} } }, 'p1', 'chests');
     await wait();
-    view.set({ chestTo: 2, everyone: true });
+    view.set({ everyone: true });
+    view.setGoals({ gear: 4 });
+    view.setGoals({ pets: 2 });
     await wait();
     assert.match(view.root.textContent, /Masmorra2/);
     assert.match(view.root.textContent, /Sem VIP/);
-    assert.equal(asked.at(-1), 2);
-    // The account without VIP is not in the button.
-    button(view.foot, 'Abrir 42 baús')!.click();
-    assert.match(view.root.textContent, /abaixo de Raro .*Não dá para desfazer/);
+    assert.deepEqual([asked.at(-1), kept.at(-1)], [{ gear: 4, pets: 2 }, { gear: 4, pets: 2 }]);
+    // Without VIP only the eggs of that account are opened.
+    button(view.foot, 'Abrir 42 baús + 15 ovos em 2 contas')!.click();
+    assert.match(view.root.textContent, /baús abaixo de Lendário .*Não dá para desfazer.*pet livre abaixo de Raro/);
+    assert.match(view.root.textContent, /acima de Épico/);
     assert.deepEqual(sent, []);
     button(view.foot, /Aceito o risco/)!.click();
     await wait();
-    assert.deepEqual(sent, [['p1', 2, [9], [5], 'both']]);
+    const goals = { gear: 4, pets: 2 };
+    assert.deepEqual(sent.splice(0), [['p1', { open: 'all', goals, combine: 'both', items: [9], heroes: [5], pets: ['k'] }], ['p2', { open: 'eggs', goals, combine: 'both', items: [], heroes: [], pets: ['k'] }]]);
+    view.set({ openKind: 'eggs', everyone: false });
+    assert.doesNotMatch(view.root.textContent, /Itens e heróis|Masmorra|VIP, o jogo não abre/);
+    button(view.foot, 'Abrir 12 ovos')!.click();
+    assert.doesNotMatch(view.root.textContent, /sair dos baús|acima de Épico/);
+    button(view.foot, /Aceito o risco/)!.click();
+    await wait();
+    assert.deepEqual(sent.splice(0), [['p1', { open: 'eggs', goals, combine: 'both', items: [], heroes: [], pets: ['k'] }]]);
+    view.set({ openKind: 'chests' });
+    assert.doesNotMatch(view.root.textContent, /Pets|ovos? (para|comuns)/);
+    assert.ok(button(view.foot, 'Abrir 42 baús'));
+  });
+
+  it('analyzes what pays at +6 and refines only the ticked pieces', async () => {
+    const { ValorActionsView } = await screen('valor-actions-view');
+    const none = { fusions: 0, items: [], results: [], rows: [], kept: 0, fresh: 0 };
+    const cost = { fragments: 150, gold: 9, likelyFragments: 355, likelyGold: 20, maxFragments: 533, maxGold: 30, noFail: 0.26 };
+    const pieces = [1, 2, 3].map((itemId) => ({ itemId, hero: 'Koda', name: `Peça ${itemId}`, rarity: 5, level: 3 }));
+    const sent: unknown[][] = [];
+    const view = new ValorActionsView({
+      valorPlan: async (_id: string, { refine }: { refine: Array<{ itemId: number; to: number }> }) => ({ fragments: 400, gold: 100, pieces, transfers: [], extract: [], fuse: none, fuseHeroes: none, fusePets: none, refine: refine.map(({ itemId, to }) => ({ ...pieces[itemId - 1], to, cost })), refineTotal: { ...cost, maxFragments: 533 * refine.length } }),
+      valorAnalyze: async (...args: unknown[]) => void sent.push(args),
+      valorRefine: async (...args: unknown[]) => void sent.push(args),
+    }, () => {}, () => ({ refine: [], transfers: [] }));
+    document.body.append(view.root, view.foot);
+    const show = async (analysis: object): Promise<void> => {
+      view.update({ ...state(), valorIdle: { profiles: { p1: { savedAt: 1 } }, analyses: { p1: { status: 'idle', kind: 'refine', error: null, refine: null, ...analysis } } } }, 'p1', 'refine');
+      await wait();
+    };
+    await show({});
+    view.set({ refineMode: 'best' });
+    await wait();
+    button(view.foot, 'Analisar o refino')!.click();
+    assert.deepEqual(sent.splice(0), [[['p1'], 'refine']]);
+    await show({ status: 'running' });
+    assert.match(view.root.textContent, /Analisando…/);
+    assert.equal(button(view.foot, /Refinar|Analisar/), undefined);
+    const row = (itemId: number, gain: number, from = 3) => ({ itemId, hero: 'Koda', name: `Peça ${itemId}`, rarity: 5, from, gain, margin: 0.01 });
+    await show({ refine: { farm: '6-10', boss: '15-10', pieces: [row(1, 0.056), row(2, 0.03), row(3, 0.005)], together: { itemIds: [1], gain: 0.05, margin: 0.01, xp: [10, 12], wins: [0.5, 0.6], damage: [0.8, 0.9] } } });
+    await wait();
+    assert.match(view.root.textContent, /\+5,6%/);
+    assert.match(view.root.textContent, /sem ganho claro/);
+    assert.deepEqual(view.root.tag('input').map((box: any) => box.checked), [true, false, false]);
+    const second = view.root.tag('input')[1] as any;
+    second.checked = true;
+    second.dispatch('change');
+    await wait();
+    button(view.foot, 'Refinar peças (2)')!.click();
+    button(view.foot, /Aceito o risco/)!.click();
+    await wait();
+    assert.deepEqual(sent.splice(0), [['p1', [{ itemId: 1, to: 6 }, { itemId: 2, to: 6 }], { fragments: 1066, gold: 30 }]]);
+    // Refined since the analysis: its number is of another piece.
+    await show({ refine: { farm: '6-10', boss: '15-10', pieces: [row(1, 0.056, 4)], together: null } });
+    assert.equal(button(view.foot, /Refinar peças/), undefined);
+  });
+
+  it('extracts the idle refined pieces that stay ticked, up to the rarity', async () => {
+    const { ValorActionsView } = await screen('valor-actions-view');
+    const none = { fusions: 0, items: [], results: [], rows: [], kept: 0, fresh: 0 };
+    const extract = [[1, 2], [2, 3], [3, 5]].map(([itemId, rarity]) => ({ itemId, slot: 'Arma', name: `Peça ${itemId}`, rarity, level: 3, fragments: 30, gold: 500 }));
+    const sent: unknown[][] = [];
+    const view = new ValorActionsView({
+      valorPlan: async () => ({ fragments: 31, gold: 100, pieces: [], transfers: [], extract, fuse: none, fuseHeroes: none, fusePets: none, refine: [], refineTotal: {} }),
+      valorExtract: async (...args: unknown[]) => void sent.push(args),
+    }, () => {}, () => ({ refine: [], transfers: [] }));
+    document.body.append(view.root, view.foot);
+    view.update({ ...state(), valorIdle: { profiles: { p1: { savedAt: 1 } }, analyses: {} } }, 'p1', 'refine');
+    await wait();
+    view.set({ refineMode: 'extract' });
+    await wait();
+    assert.match(view.root.textContent, /Sem análise da conta/);
+    assert.doesNotMatch(view.root.textContent, /Peça 3/);
+    assert.match(view.root.textContent, /31 → 91/);
+    const first = view.root.tag('input')[0] as any;
+    first.checked = false;
+    first.dispatch('change');
+    button(view.foot, 'Extrair 1 item')!.click();
+    assert.match(view.root.textContent, /DESTRUÍDO.*Peça 2/);
+    assert.doesNotMatch(view.root.textContent, /Peça 1/);
+    assert.deepEqual(sent, []);
+    button(view.foot, /Aceito o risco/)!.click();
+    await wait();
+    assert.deepEqual(sent, [['p1', [{ itemId: 2, level: 3 }]]]);
   });
 
   for (const delay of [0, 60]) {

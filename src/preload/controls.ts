@@ -25,7 +25,7 @@ import type { ValorTradeStep } from '../shared/valor-trade';
 import type { ValorPetGoal } from '../shared/valoridle';
 import type { ValorMarketFilters } from '../shared/valor-market';
 import type { ValorAnalysisKind } from '../shared/valoridle';
-import type { ValorPlan, ValorPlanRequest, ValorRefineTarget } from '../shared/valoridle-actions';
+import type { ValorExtractTarget, ValorFuseGoals, ValorOpenOrder, ValorPlan, ValorPlanRequest, ValorRefineTarget } from '../shared/valoridle-actions';
 import type { ValorCopyReport } from '../shared/valoridle-export';
 import type { ValorPart } from '../shared/valoridle-swaps';
 import type {
@@ -84,9 +84,11 @@ const IPC_CHANNELS: typeof SharedIpcChannels = {
   valorStage: 'idle-viewer:valor-stage',
   valorPlan: 'idle-viewer:valor-plan',
   valorRefine: 'idle-viewer:valor-refine',
+  valorExtract: 'idle-viewer:valor-extract',
   valorTransfer: 'idle-viewer:valor-transfer',
   valorFuse: 'idle-viewer:valor-fuse',
-  valorChests: 'idle-viewer:valor-chests',
+  valorOpen: 'idle-viewer:valor-open',
+  setValorFuseTo: 'idle-viewer:set-valor-fuse-to',
   valorEverything: 'idle-viewer:valor-everything',
   valorStopJob: 'idle-viewer:valor-stop-job',
   setValorFarm: 'idle-viewer:set-valor-farm',
@@ -157,7 +159,6 @@ const IPC_CHANNELS: typeof SharedIpcChannels = {
   hunteraUpdateAlertsConfig: 'idle-viewer:huntera-update-alerts-config',
   hunteraTestDiscordWebhook: 'idle-viewer:huntera-test-discord-webhook',
   setTabHidden: 'idle-viewer:set-tab-hidden',
-  setGameSummary: 'idle-viewer:set-game-summary',
   misterfcToggleEco: 'idle-viewer:misterfc-toggle-eco',
   misterfcToggleAllEco: 'idle-viewer:misterfc-toggle-all-eco',
   misterfcReconnectEco: 'idle-viewer:misterfc-reconnect-eco',
@@ -298,8 +299,8 @@ const api: IdleViewerApi = {
   setReloadHeavy(enabled: boolean): Promise<ViewerStateSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.setReloadHeavy, enabled);
   },
-  setEcoLevel(level: 'off' | 'eco' | 'ultra'): Promise<ViewerStateSnapshot> {
-    return ipcRenderer.invoke(IPC_CHANNELS.setEcoLevel, level);
+  setEcoLevel(level: 'off' | 'eco' | 'ultra', gameIds?: string[]): Promise<ViewerStateSnapshot> {
+    return ipcRenderer.invoke(IPC_CHANNELS.setEcoLevel, level, gameIds);
   },
   setGoodNews(kind: string, enabled: boolean): Promise<ViewerStateSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.setGoodNews, kind, enabled);
@@ -332,17 +333,23 @@ const api: IdleViewerApi = {
   valorPlan(profileId: ProfileId, request: ValorPlanRequest): Promise<ValorPlan> {
     return ipcRenderer.invoke(IPC_CHANNELS.valorPlan, profileId, request);
   },
+  valorExtract(profileId: ProfileId, pieces: ValorExtractTarget[]): Promise<ViewerStateSnapshot> {
+    return ipcRenderer.invoke(IPC_CHANNELS.valorExtract, profileId, pieces);
+  },
   valorRefine(profileId: ProfileId, targets: ValorRefineTarget[], limit: { fragments: number; gold: number }): Promise<ViewerStateSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.valorRefine, profileId, targets, limit);
   },
   valorTransfer(profileId: ProfileId, pair: { fromHeroId: number; toHeroId: number; fromLabel: string }): Promise<ViewerStateSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.valorTransfer, profileId, pair);
   },
-  valorFuse(profileId: ProfileId, to: number, itemIds: number[], heroIds: number[], petIds: string[]): Promise<ViewerStateSnapshot> {
+  valorFuse(profileId: ProfileId, to: ValorFuseGoals, itemIds: number[], heroIds: number[], petIds: string[]): Promise<ViewerStateSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.valorFuse, profileId, to, itemIds, heroIds, petIds);
   },
-  valorChests(profileId: ProfileId, to: number, itemIds: number[], heroIds: number[], what: 'item' | 'hero' | 'both'): Promise<ViewerStateSnapshot> {
-    return ipcRenderer.invoke(IPC_CHANNELS.valorChests, profileId, to, itemIds, heroIds, what);
+  valorOpen(profileId: ProfileId, order: ValorOpenOrder): Promise<ViewerStateSnapshot> {
+    return ipcRenderer.invoke(IPC_CHANNELS.valorOpen, profileId, order);
+  },
+  setValorFuseTo(to: ValorFuseGoals): Promise<ViewerStateSnapshot> {
+    return ipcRenderer.invoke(IPC_CHANNELS.setValorFuseTo, to);
   },
   valorEverything(profileId: ProfileId, targets: ValorRefineTarget[], limit: { fragments: number; gold: number }): Promise<ViewerStateSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.valorEverything, profileId, targets, limit);
@@ -617,10 +624,6 @@ const api: IdleViewerApi = {
 
   setTabHidden(tab: OptionalTab, hidden: boolean): Promise<ViewerStateSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.setTabHidden, tab, hidden);
-  },
-
-  setGameSummary(gameId: string, enabled: boolean): Promise<ViewerStateSnapshot> {
-    return ipcRenderer.invoke(IPC_CHANNELS.setGameSummary, gameId, enabled);
   },
 
   misterfcToggleEco(profileId: ProfileId, enabled: boolean): Promise<ViewerStateSnapshot> {

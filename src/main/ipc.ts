@@ -41,7 +41,7 @@ import {
 import { VALOR_GAME_ID } from '../shared/summary';
 import { cleanValorMarket } from '../shared/valor-market';
 import { VALOR_ANALYSES, VALOR_PET_GOALS } from '../shared/valoridle';
-import type { ValorPlanRequest, ValorRefineTarget } from '../shared/valoridle-actions';
+import { cleanFuseGoals, type ValorFuseGoals, type ValorPlanRequest, type ValorRefineTarget } from '../shared/valoridle-actions';
 import type { ExtensionManager } from './extensions';
 import { VALOR_PARTS } from '../shared/valoridle-swaps';
 import { applyRefineAndFarm, type ValorActions } from './valor-actions';
@@ -334,10 +334,14 @@ export function registerIpc(
     requireValid(typeof enabled === 'boolean', L`Valor inválido`);
     save({ ...config(), reloadHeavy: enabled ? undefined : false });
   });
-  state(IPC_CHANNELS.setEcoLevel, (level) => {
+  state(IPC_CHANNELS.setEcoLevel, (level, gameIds) => {
     requireValid(level === 'off' || level === 'eco' || level === 'ultra', L`Valor inválido`);
-    save(withEcoLevel(config(), level));
-    if (level !== 'off') panels.setFocusedProfile(null);
+    requireValid(gameIds === undefined || Array.isArray(gameIds), L`Valor inválido`);
+    const current = config();
+    const ids = gameIds === undefined ? [current.activeGameId] : gameIds.map((id) => game(id).id);
+    save(withEcoLevel(current, level, ids));
+    // Only the game on screen has an account open alone.
+    if (level !== 'off' && ids.includes(current.activeGameId)) panels.setFocusedProfile(null);
     tray.refreshMenu();
   });
   const valorProfile = (profileId: unknown): string => {
@@ -405,8 +409,7 @@ export function registerIpc(
     const request = (raw ?? {}) as ValorPlanRequest;
     const pairs = request.transfers ?? [];
     requireValid(Array.isArray(pairs) && pairs.length <= 30 && pairs.every((pair) => whole(pair?.fromHeroId) && whole(pair?.toHeroId)), L`Valor inválido`);
-    requireValid(request.fuseTo === undefined || whole(request.fuseTo, 6), L`Valor inválido`);
-    return valor.actions.plan(valorProfile(profileId), { refine: refineTargets(request.refine ?? []), transfers: pairs, fuseTo: request.fuseTo });
+    return valor.actions.plan(valorProfile(profileId), { refine: refineTargets(request.refine ?? []), transfers: pairs, fuseTo: cleanFuseGoals(request.fuseTo) });
   });
   /** Starts the job and answers at once: no account waits for the game of another. */
   const startJob = (profileId: unknown, start: (pid: string) => Promise<void>): void => {
@@ -414,6 +417,15 @@ export function registerIpc(
     requireValid(!valor.actions.busy(pid), L`Esta conta já está com uma ação em andamento.`);
     start(pid).catch((error: unknown) => console.error('[valoridle] job failed:', error instanceof Error ? error.message : error));
   };
+  state(IPC_CHANNELS.valorExtract, (profileId, targets) => {
+    requireValid(Array.isArray(targets) && targets.length > 0 && targets.length <= 1_000, L`Valor inválido`);
+    const pieces = (targets as unknown[]).map((target) => {
+      const { itemId, level } = (target ?? {}) as Record<string, unknown>;
+      requireValid(whole(itemId) && whole(level, 9), L`Valor inválido`);
+      return { itemId, level };
+    });
+    startJob(profileId, (pid) => valor.actions.extract(pid, pieces));
+  });
   state(IPC_CHANNELS.valorRefine, (profileId, targets, limit) => {
     const { fragments, gold } = (limit ?? {}) as { fragments?: unknown; gold?: unknown };
     requireValid(whole(fragments) && whole(gold), L`Valor inválido`);
@@ -444,16 +456,26 @@ export function registerIpc(
     requireValid(whole(fromHeroId) && whole(toHeroId) && isText(fromLabel), L`Valor inválido`);
     startJob(profileId, (pid) => valor.actions.transfer(pid, { fromHeroId, toHeroId, fromLabel }));
   });
-  state(IPC_CHANNELS.valorFuse, (profileId, to, itemIds, heroIds, petIds) => {
-    requireValid(whole(to, 6) && to > 0, L`Valor inválido`);
+  /** What is about to be combined: a goal out of range is refused, never swapped for another one. */
+  const fuseOrder = (goals: unknown, itemIds: unknown, heroIds: unknown, petIds: unknown): { goals: ValorFuseGoals; items: number[]; heroes: number[]; pets: string[] } => {
+    const { gear, pets } = (goals ?? {}) as Record<string, unknown>;
+    requireValid(whole(gear, 6) && gear > 0 && whole(pets, 6) && pets > 0, L`Valor inválido`);
     for (const ids of [itemIds, heroIds]) requireValid(Array.isArray(ids) && ids.length <= 5_000 && ids.every((id) => whole(id)), L`Valor inválido`);
     requireValid(Array.isArray(petIds) && petIds.length <= 1_000 && petIds.every((id) => isText(id) && id.length <= 100), L`Valor inválido`);
-    startJob(profileId, (pid) => valor.actions.fuse(pid, to, itemIds as number[], heroIds as number[], petIds as string[]));
+    return { goals: { gear, pets }, items: itemIds as number[], heroes: heroIds as number[], pets: petIds as string[] };
+  };
+  state(IPC_CHANNELS.setValorFuseTo, (goals) => save({ ...config(), valorFuseTo: cleanFuseGoals(goals) }));
+  state(IPC_CHANNELS.valorFuse, (profileId, to, itemIds, heroIds, petIds) => {
+    const { goals, items, heroes, pets } = fuseOrder(to, itemIds, heroIds, petIds);
+    startJob(profileId, (pid) => valor.actions.fuse(pid, goals, items, heroes, pets));
   });
-  state(IPC_CHANNELS.valorChests, (profileId, to, itemIds, heroIds, what) => {
-    requireValid(whole(to, 6) && to > 0 && (what === 'item' || what === 'hero' || what === 'both'), L`Valor inválido`);
-    for (const ids of [itemIds, heroIds]) requireValid(Array.isArray(ids) && ids.length <= 5_000 && ids.every((id) => whole(id)), L`Valor inválido`);
-    startJob(profileId, (pid) => valor.actions.chests(pid, to, itemIds as number[], heroIds as number[], what));
+  state(IPC_CHANNELS.valorOpen, (profileId, raw) => {
+    const { open, goals, combine, items, heroes, pets } = (raw ?? {}) as Record<string, unknown>;
+    const what = (['all', 'chests', 'eggs'] as const).find((one) => one === open);
+    const from = (['item', 'hero', 'both'] as const).find((one) => one === combine);
+    requireValid(what !== undefined && from !== undefined, L`Valor inválido`);
+    const order = { open: what, combine: from, ...fuseOrder(goals, items, heroes, pets) };
+    startJob(profileId, (pid) => valor.actions.open(pid, order));
   });
   state(IPC_CHANNELS.valorStopJob, (profileId) => valor.actions.stop(valorProfile(profileId)));
   handle(IPC_CHANNELS.hideToTray, () => {
@@ -523,7 +545,7 @@ export function registerIpc(
         hubAlerts: value.hubAlerts ?? config().hubAlerts,
         goodNews: value.goodNews ?? config().goodNews,
         reloadHeavy: value.reloadHeavy ?? config().reloadHeavy,
-        ultraEco: config().ultraEco,
+        ultraGameIds: config().ultraGameIds,
         launchAtLogin: value.launchAtLogin ?? config().launchAtLogin,
         launchAtLoginMinimized: value.launchAtLoginMinimized ?? config().launchAtLoginMinimized,
         timers: value.timers ?? config().timers,
@@ -539,6 +561,7 @@ export function registerIpc(
         valorLightNotice: config().valorLightNotice,
         firstSteps: config().firstSteps,
         valorMarket: config().valorMarket,
+        valorFuseTo: config().valorFuseTo,
         playerName: value.playerName ?? config().playerName,
       }),
     );
@@ -910,20 +933,6 @@ export function registerIpc(
     if (hidden && getSnapshot().activeSection === target) setActiveSection('games');
     if (hidden && target === 'lives') lives.closeAllChannels();
     save({ ...current, hiddenTabs: [...tabs] });
-  });
-
-  state(IPC_CHANNELS.setGameSummary, (gameId, enabled) => {
-    requireValid(typeof enabled === 'boolean', L`Estado do resumo inválido`);
-    const target = game(gameId);
-    const current = config();
-    const ids = new Set(current.summaryGameIds ?? []);
-    if (enabled) ids.add(target.id);
-    else ids.delete(target.id);
-    // Ultra Eco covers every game: showing one again means leaving it.
-    save({ ...current, summaryGameIds: [...ids], ultraEco: enabled ? current.ultraEco : undefined });
-    tray.refreshMenu();
-    // The economy switch turns on games that are not on screen: only the one on screen loses its focus.
-    if (enabled && target.id === current.activeGameId) panels.setFocusedProfile(null);
   });
 
   const findMisterFcGame = (): GameConfig | undefined =>

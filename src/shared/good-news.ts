@@ -45,6 +45,8 @@ function analysisName(kind: ValorAnalysisKind): string {
       return L`A análise dos itens terminou`;
     case 'pets':
       return L`A análise dos pets terminou`;
+    case 'refine':
+      return L`A análise de refino terminou`;
     case 'stages':
       return L`A simulação das fases terminou`;
     case 'market':

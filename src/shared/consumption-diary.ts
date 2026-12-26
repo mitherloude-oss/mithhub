@@ -4,6 +4,8 @@
  * night (a leak goes up in a straight line; a page that only needs a reload goes back down).
  */
 
+import type { EcoLevel } from './eco-level';
+
 export const DIARY_EVERY_MS = 10 * 60_000;
 /** About two weeks of lines; past this the oldest go. */
 export const DIARY_MAX_BYTES = 2 * 1024 * 1024;
@@ -34,8 +36,10 @@ export interface DiaryUse {
 }
 
 export interface DiaryMode {
-  /** night, ultra, eco, games (a game drawn on screen) or other (another tab, or the hub in the tray). */
+  /** ultra (every game), eco (numbers on screen), games (a game drawn on screen) or other (another tab, or the hub in the tray); older lines have night. */
   level: 'night' | 'ultra' | 'eco' | 'games' | 'other';
+  /** The level of each game. Older lines have none: their ultra was for every game. */
+  byGame?: Record<string, EcoLevel>;
   /** PokeIdle accounts with the game's own ULTRA on. */
   pokeUltra: string[];
 }

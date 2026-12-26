@@ -20,20 +20,23 @@ describe('config store', () => {
     assert.equal(validateAndNormalizeConfig({ ...base, look: 'vitrine' }).look, 'vitrine');
     assert.equal(validateAndNormalizeConfig({ ...base, look: 'outro' }).look, undefined);
     const old = validateAndNormalizeConfig({ ...base, nightMode: true });
-    assert.equal(old.ultraEco, true);
+    assert.deepEqual(old.ultraGameIds, old.games.map(({ id }) => id).filter((id) => id === 'pokeidle' || id === 'valoridle'));
     assert.equal('nightMode' in old, false);
   });
 
   it('shrinks ValorIdle to its place until the person picks a zoom', () => {
     const valor = { id: 'valoridle', profileIds: ['a', 'b'] } as never as Parameters<typeof fitZoomFor>[0];
-    assert.equal(fitZoomFor(valor, 'a', 848, 478), 0.66);
+    assert.equal(fitZoomFor(valor, 'a', 921, 478), 0.53);
+    // Beside the open side panel, and in a narrow column: the team stays in one row.
+    assert.equal(fitZoomFor(valor, 'a', 721, 477), 0.53);
+    assert.equal(fitZoomFor(valor, 'a', 614, 989), 0.51);
     assert.equal(fitZoomFor(valor, 'a', 1700, 980), 1);
     assert.equal(fitZoomFor(valor, 'a', 300, 200), 0.5);
     assert.equal(fitZoomFor({ ...valor, id: 'pokeidle' }, 'a', 848, 478), null);
     const chosen = withPanelZoom(valor, 'a', 0.8);
     assert.equal(fitZoomFor(chosen, 'a', 848, 478), null);
-    assert.equal(fitZoomFor(chosen, 'b', 848, 478), 0.66);
-    assert.equal(fitZoomFor(withoutZoom(chosen, 'a'), 'a', 848, 478), 0.66);
+    assert.equal(fitZoomFor(chosen, 'b', 848, 478), 0.53);
+    assert.equal(fitZoomFor(withoutZoom(chosen, 'a'), 'a', 848, 478), 0.53);
     assert.deepEqual(withoutZoom(withGameZoom(chosen, 0.9)), valor);
   });
 

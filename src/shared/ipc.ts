@@ -23,7 +23,7 @@ import type { ValorTradeStep } from './valor-trade';
 import type { ValorPetGoal } from './valoridle';
 import type { ValorMarketFilters } from './valor-market';
 import type { ValorAnalysisKind } from './valoridle';
-import type { ValorPlan, ValorPlanRequest, ValorRefineTarget } from './valoridle-actions';
+import type { ValorExtractTarget, ValorFuseGoals, ValorOpenOrder, ValorPlan, ValorPlanRequest, ValorRefineTarget } from './valoridle-actions';
 import type { ValorCopyReport } from './valoridle-export';
 import type { ValorPart } from './valoridle-swaps';
 import type {
@@ -81,9 +81,11 @@ export const IPC_CHANNELS = {
   valorStage: 'idle-viewer:valor-stage',
   valorPlan: 'idle-viewer:valor-plan',
   valorRefine: 'idle-viewer:valor-refine',
+  valorExtract: 'idle-viewer:valor-extract',
   valorTransfer: 'idle-viewer:valor-transfer',
   valorFuse: 'idle-viewer:valor-fuse',
-  valorChests: 'idle-viewer:valor-chests',
+  valorOpen: 'idle-viewer:valor-open',
+  setValorFuseTo: 'idle-viewer:set-valor-fuse-to',
   valorEverything: 'idle-viewer:valor-everything',
   valorStopJob: 'idle-viewer:valor-stop-job',
   setValorFarm: 'idle-viewer:set-valor-farm',
@@ -154,7 +156,6 @@ export const IPC_CHANNELS = {
   hunteraUpdateAlertsConfig: 'idle-viewer:huntera-update-alerts-config',
   hunteraTestDiscordWebhook: 'idle-viewer:huntera-test-discord-webhook',
   setTabHidden: 'idle-viewer:set-tab-hidden',
-  setGameSummary: 'idle-viewer:set-game-summary',
   misterfcToggleEco: 'idle-viewer:misterfc-toggle-eco',
   misterfcToggleAllEco: 'idle-viewer:misterfc-toggle-all-eco',
   misterfcReconnectEco: 'idle-viewer:misterfc-reconnect-eco',
@@ -219,8 +220,8 @@ export interface IdleViewerApi {
   setGoodNews(kind: string, enabled: boolean): Promise<ViewerStateSnapshot>;
   setReloadHeavy(enabled: boolean): Promise<ViewerStateSnapshot>;
   /** Night mode: games and streams keep running, everything draws and reads less, and on turning it on the hub goes to the tray. */
-  /** off: the games on screen; eco: the game on screen shows only its numbers; ultra: all of them, at the slowest pace. */
-  setEcoLevel(level: 'off' | 'eco' | 'ultra'): Promise<ViewerStateSnapshot>;
+  /** off: the game drawn; eco: only its numbers; ultra: only its numbers, at the slowest pace. In `gameIds`, or in the game on screen. */
+  setEcoLevel(level: 'off' | 'eco' | 'ultra', gameIds?: string[]): Promise<ViewerStateSnapshot>;
   restartToNewVersion(): Promise<void>;
   /** Puts the accounts in line to be analyzed, one at a time; the results arrive in the state. */
   valorAnalyze(profileIds: readonly ProfileId[], kind?: ValorAnalysisKind, allRarities?: boolean): Promise<ViewerStateSnapshot>;
@@ -237,11 +238,15 @@ export interface IdleViewerApi {
   /** Costs and predictions from the save of now; changes nothing. */
   valorPlan(profileId: ProfileId, request: ValorPlanRequest): Promise<ValorPlan>;
   /** These start the work and return: the progress of each account comes in the snapshot. */
+  /** Destroys idle refined pieces for half of what was spent on them. */
+  valorExtract(profileId: ProfileId, pieces: ValorExtractTarget[]): Promise<ViewerStateSnapshot>;
   valorRefine(profileId: ProfileId, targets: ValorRefineTarget[], limit: { fragments: number; gold: number }): Promise<ViewerStateSnapshot>;
   valorTransfer(profileId: ProfileId, pair: { fromHeroId: number; toHeroId: number; fromLabel: string }): Promise<ViewerStateSnapshot>;
-  valorFuse(profileId: ProfileId, to: number, itemIds: number[], heroIds: number[], petIds: string[]): Promise<ViewerStateSnapshot>;
-  /** Opens every chest and combines what comes out, with the free items and heroes of the confirmation. */
-  valorChests(profileId: ProfileId, to: number, itemIds: number[], heroIds: number[], what: 'item' | 'hero' | 'both'): Promise<ViewerStateSnapshot>;
+  valorFuse(profileId: ProfileId, to: ValorFuseGoals, itemIds: number[], heroIds: number[], petIds: string[]): Promise<ViewerStateSnapshot>;
+  /** Opens chests and eggs and combines what comes out, with what was free in the confirmation. */
+  valorOpen(profileId: ProfileId, order: ValorOpenOrder): Promise<ViewerStateSnapshot>;
+  /** Keeps up to which rarity to combine, for every account. */
+  setValorFuseTo(to: ValorFuseGoals): Promise<ViewerStateSnapshot>;
   valorEverything(profileId: ProfileId, targets: ValorRefineTarget[], limit: { fragments: number; gold: number }): Promise<ViewerStateSnapshot>;
   valorStopJob(profileId: ProfileId): Promise<ViewerStateSnapshot>;
   setValorFarm(profileId: ProfileId, enabled: boolean): Promise<ViewerStateSnapshot>;
@@ -327,7 +332,6 @@ export interface IdleViewerApi {
     webhookUrl?: string,
   ): Promise<{ ok: boolean; error?: string }>;
   setTabHidden(tab: OptionalTab, hidden: boolean): Promise<ViewerStateSnapshot>;
-  setGameSummary(gameId: string, enabled: boolean): Promise<ViewerStateSnapshot>;
   misterfcToggleEco(profileId: ProfileId, enabled: boolean): Promise<ViewerStateSnapshot>;
   misterfcToggleAllEco(enabled: boolean): Promise<ViewerStateSnapshot>;
   misterfcReconnectEco(profileId: ProfileId): Promise<ViewerStateSnapshot>;

@@ -3,7 +3,7 @@ import type { ValorTradeRun } from './valor-trade';
 import { altStock, type ValorAltGives, type ValorAltReport } from './valor-alt';
 import type { ValorWorth } from './valor-worth';
 import { bestChestStage, chestPowerLimit, chestStillDrops, isValorBoss } from './valor-stages';
-import { valorStageName, valorHeroName, valorPetText } from './valoridle-export';
+import { valorStageName, valorHeroName, valorItemName, valorPetText } from './valoridle-export';
 
 /** Read-only overview of a ValorIdle save: counters only, never the account id. */
 export interface ValorIdleSummary {
@@ -182,11 +182,33 @@ export interface ValorDuel {
 }
 
 /** What the analysis looks at: the whole account ('new'), only its heroes, items or pets, the Market or the stages. */
-export const VALOR_ANALYSES = ['new', 'heroes', 'items', 'pets', 'market', 'worth', 'stages', 'alt', 'org', 'orgItems'] as const;
+export const VALOR_ANALYSES = ['new', 'heroes', 'items', 'pets', 'market', 'worth', 'stages', 'alt', 'org', 'orgItems', 'refine'] as const;
 export type ValorAnalysisKind = (typeof VALOR_ANALYSES)[number];
 
 export const VALOR_PET_GOALS = ['xp', 'boss'] as const;
 export type ValorPetGoal = (typeof VALOR_PET_GOALS)[number];
+
+/** One piece of the team of today, taken to +6. */
+export interface ValorRefineReturn {
+  itemId: number;
+  hero: string;
+  name: string;
+  rarity: number;
+  from: number;
+  /** XP per minute plus the bosses, on the scale of the whole analysis: 0.05 is 5%. */
+  gain: number;
+  /** Error of `gain`: below twice this it may be luck. */
+  margin: number;
+}
+
+/** Which pieces of the team give the most at +6 for what they likely cost, best first. */
+export interface ValorRefineReport {
+  farm: string;
+  boss: string;
+  pieces: ValorRefineReturn[];
+  /** The best ones that fit in the fragments of the account (or the best one), fighting together. */
+  together: { itemIds: number[]; gain: number; margin: number; xp: [number, number]; wins: [number, number]; damage: [number, number] } | null;
+}
 
 /** Fights of the team of today, with the pets it has and with the ones suggested. */
 export interface ValorPetPlan {
@@ -257,6 +279,8 @@ export interface ValorAnalysisState {
   worth: ValorWorth | null;
   /** Best pets for each goal; `applied` is the goal whose pets were last asked for. */
   pets: (Record<ValorPetGoal, ValorPetPlan> & { applied: ValorPetGoal | null }) | null;
+  /** Which pieces pay the most at +6. */
+  refine: ValorRefineReport | null;
   /** What the other accounts would give to this one, and what it costs them. */
   alt: ValorAltReport | null;
   /** Accounts that are no longer as that analysis saw them. */
@@ -295,6 +319,7 @@ export function emptyValorAnalysis(): ValorAnalysisState {
     stages: null,
     worth: null,
     pets: null,
+    refine: null,
     alt: null,
     altChanged: [],
     org: { items: null, heroes: null },
@@ -448,6 +473,33 @@ export function parseValorPets(text: string, saveText: string): ValorAnalysisSta
   };
   const [xp, boss] = [plan(raw.xp), plan(raw.chefe)];
   return xp && boss ? { xp, boss, applied: null } : null;
+}
+
+/** Reads the file written by the refine tool (`refino.js`). */
+export function parseValorRefine(text: string, saveText: string): ValorRefineReport | null {
+  let raw: Dict;
+  let save: Dict;
+  try {
+    [raw, save] = [dict(JSON.parse(text)), dict(JSON.parse(saveText))];
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(raw.pecas) || !Array.isArray(save.items) || !Array.isArray(save.heroes)) return null;
+  const items = new Map(save.items.map((item) => [num(dict(item).id), dict(item)]));
+  const wearer = new Map(save.heroes.map(dict).flatMap((hero) => Object.values(dict(hero.eq)).map((id) => [num(id), hero] as const)));
+  const pair = (value: unknown): [number, number] => (Array.isArray(value) ? [num(value[0]), num(value[1])] : [0, 0]);
+  const juntas = dict(raw.juntas);
+  return {
+    farm: valorStageName(num(raw.fase)),
+    boss: valorStageName(num(raw.chefe)),
+    pieces: raw.pecas.slice(0, 40).flatMap((one) => {
+      const { id, ganho, margem } = dict(one);
+      const item = items.get(num(id));
+      if (!item) return [];
+      return [{ itemId: num(id), hero: valorHeroName(wearer.get(num(id))?.a), name: valorItemName(item.nm), rarity: num(item.r), from: Math.max(0, Math.floor(num(item.rf))), gain: num(ganho), margin: num(margem) }];
+    }),
+    together: Array.isArray(juntas.ids) ? { itemIds: juntas.ids.map(num), gain: num(juntas.ganho), margin: num(juntas.margem), xp: pair(juntas.xp), wins: pair(juntas.vit), damage: pair(juntas.dano) } : null,
+  };
 }
 
 export function parseValorStages(text: string): ValorStagesResult | null {

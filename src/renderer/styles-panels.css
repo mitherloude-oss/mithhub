@@ -196,6 +196,29 @@
   text-align: right;
 }
 
+/* A line the person can leave out. */
+.pn-tick {
+  cursor: pointer;
+}
+
+.pn-tick > span:first-child {
+  color: var(--text);
+}
+
+.pn-tick input {
+  margin-inline-end: 6px;
+  vertical-align: -2px;
+}
+
+.pn-tick-note {
+  display: block;
+  margin-inline-start: 22px;
+}
+
+.pn-tick > :last-child {
+  flex: none;
+}
+
 .pn-tiles {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

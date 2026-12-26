@@ -7,9 +7,13 @@ export function isValidZoom(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= MIN_ZOOM && value <= MAX_ZOOM;
 }
 
-/** Page size each of these games needs to be whole on the screen; they do not shrink by themselves. */
+/**
+ * Page size each of these games needs to be whole on the screen; they do not shrink by themselves.
+ * ValorIdle, measured on 25/12/2026: menu, fight and team end at 891 px with pets and the economy mode
+ * the hub turns on side by side. Under 1200 px wide the team breaks into two rows and needs 1044 or more.
+ */
 const NEEDED_SIZE: Record<string, { width: number; height: number }> = {
-  valoridle: { width: 1280, height: 720 },
+  valoridle: { width: 1200, height: 892 },
 };
 const MIN_FIT = 0.5;
 

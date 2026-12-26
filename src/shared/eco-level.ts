@@ -1,6 +1,7 @@
 /**
- * Two levels of economy. Eco: the accounts' numbers take the place of the games, which sleep and keep
- * running, and PokeIdle uses its own "ULTRA Economia". Ultra Eco: Eco in every game and a slower pace for everything.
+ * Two levels of economy, chosen for each game on its own. Eco: the accounts' numbers take the place of the game,
+ * which sleeps and keeps running, and PokeIdle uses its own "ULTRA Economia". Ultra Eco: Eco and a slower pace
+ * for that game. What belongs to the whole hub (streams, usage numbers) only slows down with every game in Ultra Eco.
  */
 export type EcoLevel = 'off' | 'eco' | 'ultra';
 
@@ -9,20 +10,38 @@ export const ECO_GAME_IDS: readonly string[] = ['pokeidle', 'valoridle'];
 
 interface EcoConfig {
   activeGameId: string;
-  games: ReadonlyArray<{ id: string }>;
+  games: ReadonlyArray<{ id: string; launchMode?: string }>;
   summaryGameIds?: string[];
-  ultraEco?: boolean;
+  ultraGameIds?: string[];
 }
 
-/** The settings after choosing a level in the game on screen. */
-export function withEcoLevel<T extends EcoConfig>(config: T, level: EcoLevel): T {
-  const ids = new Set(config.summaryGameIds ?? []);
-  // Ultra Eco covers every game, so leaving it for the games uncovers every one.
-  if (level === 'off' && config.ultraEco) for (const id of ECO_GAME_IDS) ids.delete(id);
-  else if (level === 'off') ids.delete(config.activeGameId);
-  else if (level === 'eco') ids.add(config.activeGameId);
-  else for (const { id } of config.games) if (ECO_GAME_IDS.includes(id)) ids.add(id);
-  return { ...config, summaryGameIds: [...ids], ultraEco: level === 'ultra' ? true : undefined };
+/** The registered games that have the levels; one opened in the browser has nothing to slow down. */
+export function ecoGameIds(config: Pick<EcoConfig, 'games'>): string[] {
+  return config.games.filter(({ id, launchMode }) => ECO_GAME_IDS.includes(id) && launchMode !== 'external').map(({ id }) => id);
+}
+
+export function ecoLevelOf(config: Pick<EcoConfig, 'summaryGameIds' | 'ultraGameIds'>, gameId: string): EcoLevel {
+  if (config.summaryGameIds?.includes(gameId) !== true) return 'off';
+  return config.ultraGameIds?.includes(gameId) === true ? 'ultra' : 'eco';
+}
+
+/** Every game that has the levels is in Ultra Eco: the whole hub may slow down. */
+export function allUltra(config: EcoConfig): boolean {
+  const ids = ecoGameIds(config);
+  return ids.length > 0 && ids.every((id) => ecoLevelOf(config, id) === 'ultra');
+}
+
+/** The settings after choosing a level in `gameIds`, the game on screen unless told otherwise. The other games stay as they are. */
+export function withEcoLevel<T extends EcoConfig>(config: T, level: EcoLevel, gameIds: readonly string[] = [config.activeGameId]): T {
+  const numbers = new Set(config.summaryGameIds ?? []);
+  const ultra = new Set(config.ultraGameIds ?? []);
+  for (const id of gameIds) {
+    if (level === 'off') numbers.delete(id);
+    else numbers.add(id);
+    if (level === 'ultra' && ECO_GAME_IDS.includes(id)) ultra.add(id);
+    else ultra.delete(id);
+  }
+  return { ...config, summaryGameIds: [...numbers], ultraGameIds: ultra.size > 0 ? [...ultra] : undefined };
 }
 
 /** The choice has to last this long before a PokeIdle page is loaded again to turn its ULTRA on. */

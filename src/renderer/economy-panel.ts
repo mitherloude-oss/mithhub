@@ -1,7 +1,8 @@
+import type { EcoLevel } from '../shared/eco-level.js';
 import type { IdleViewerApi } from '../shared/ipc.js';
 import type { SystemMetricsSnapshot } from '../shared/metrics.js';
 import type { ViewerStateSnapshot } from '../shared/types.js';
-import { economyStatus, livesOverLimits, UsageWatch, type UsageComparison } from './economy.js';
+import { ecoLevelOf, hasEcoLevels, livesOverLimits, sharedEcoLevel, UsageWatch, type UsageComparison } from './economy.js';
 import { h } from './eco-views.js';
 import { L } from './messages.js';
 
@@ -35,15 +36,14 @@ export function usageResultText(result: UsageComparison | null): string {
 
 /**
  * Fixed block at the top of Consumo. Built once; each update only changes texts and values, so the
- * switch and the select keep focus while the rest of the window is redrawn every 5 s.
+ * buttons and the select keep focus while the rest of the window is redrawn every 5 s.
  */
 export class EconomyPanel {
   readonly root: HTMLElement;
   private readonly now = h('p', 'econ-now');
-  private readonly input = document.createElement('input');
-  private readonly switchNote = h('small', '');
-  private readonly ultra = document.createElement('input');
-  private readonly ultraNote = h('small', '');
+  private readonly levels = h('div', 'econ-levels');
+  private readonly levelsNote = h('p', 'econ-note');
+  private levelsSignature = '';
   private readonly limit = document.createElement('select');
   private readonly offer = h('div', 'econ-offer');
   private readonly weight = h('span', 'econ-note');
@@ -58,12 +58,6 @@ export class EconomyPanel {
     private readonly api: IdleViewerApi,
     private readonly run: (action: Promise<unknown>) => void,
   ) {
-    this.input.type = 'checkbox';
-    this.input.className = 'switch';
-    this.input.setAttribute('role', 'switch');
-    this.input.addEventListener('change', () => this.toggle(this.input.checked));
-    const sw = h('label', 'set-row', h('span', 'set-text', h('strong', '', L`Eco`), this.switchNote), this.input);
-
     this.limit.className = 'input econ-limit';
     for (let value = 1; value <= MOST_LIVES; value += 1) {
       const option = document.createElement('option');
@@ -79,19 +73,13 @@ export class EconomyPanel {
     });
     const limitLabel = h('label', 'set-row', h('span', 'set-text', h('strong', '', L`Lives abertas ao carregar`)), this.limit);
 
-    this.ultra.type = 'checkbox';
-    this.ultra.className = 'switch';
-    this.ultra.setAttribute('role', 'switch');
-    this.ultra.addEventListener('change', () => this.run(this.api.setEcoLevel(this.ultra.checked ? 'ultra' : 'off')));
-    const ultraLabel = h('label', 'set-row', h('span', 'set-text', h('strong', '', L`Ultra Eco`), this.ultraNote), this.ultra);
-
     this.root = h(
       'section',
       'econ-panel',
       h('h3', 'econ-title', L`Gasto de agora`),
       this.now,
-      sw,
-      ultraLabel,
+      this.levels,
+      this.levelsNote,
       limitLabel,
       this.offer,
       this.result,
@@ -104,13 +92,48 @@ export class EconomyPanel {
     this.watch.changed(Date.now());
   }
 
-  private toggle(on: boolean): void {
-    const state = this.state;
-    if (!state) return;
-    const status = economyStatus(state.config.games, state.config.summaryGameIds);
-    this.measure(on && status.gameIds.includes('pokeidle') && !(state.config.summaryGameIds ?? []).includes('pokeidle'));
+  private choose(level: EcoLevel, gameIds: string[]): void {
+    const config = this.state?.config;
+    if (!config || gameIds.every((id) => ecoLevelOf(config, id) === level)) return;
+    this.measure(level !== 'off' && gameIds.includes('pokeidle') && ecoLevelOf(config, 'pokeidle') === 'off');
     this.result.textContent = L`Medindo. O resultado aparece em cerca de 1 min e meio.`;
-    this.run(Promise.all(status.gameIds.map((id) => this.api.setGameSummary(id, on))));
+    this.run(this.api.setEcoLevel(level, gameIds));
+  }
+
+  /** One row for each game, and one for all of them when there are more. */
+  private renderLevels(config: ViewerStateSnapshot['config']): void {
+    const games = config.games.filter(hasEcoLevels);
+    const rows = games.map(({ id, name }) => ({ name, ids: [id], level: ecoLevelOf(config, id) as EcoLevel | null }));
+    if (games.length > 1) rows.unshift({ name: L`Todos os jogos`, ids: games.map(({ id }) => id), level: sharedEcoLevel(config) });
+    const names: Array<[EcoLevel, string]> = [['off', L`Jogos`], ['eco', L`Eco`], ['ultra', L`Ultra Eco`]];
+    const signature = JSON.stringify([lang(), rows.map(({ name, ids }) => [name, ids])]);
+    if (signature !== this.levelsSignature) {
+      this.levelsSignature = signature;
+      this.levels.replaceChildren(
+        ...rows.map(({ name, ids }) => {
+          const seg = h('div', 'view-seg');
+          seg.setAttribute('role', 'group');
+          seg.setAttribute('aria-label', name);
+          for (const [level, text] of names) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'view-seg-btn';
+            btn.textContent = text;
+            btn.addEventListener('click', () => this.choose(level, ids));
+            seg.append(btn);
+          }
+          return h('div', 'set-row', h('span', 'set-text', h('strong', '', name)), seg);
+        }),
+      );
+    }
+    // Only the pressed mark changes, so the focus stays where it was.
+    this.levels.querySelectorAll('.view-seg').forEach((seg, row) =>
+      seg.querySelectorAll('button').forEach((btn, index) => btn.setAttribute('aria-pressed', String(rows[row].level === names[index][0]))),
+    );
+    this.levelsNote.textContent =
+      games.length === 0
+        ? L`Nenhum jogo aberto no hub tem o Eco (PokeIdle ou ValorIdle).`
+        : L`Eco: só os resultados, sem desenhar o jogo, que continua rodando. Ultra Eco: também sem animações e com leituras mais espaçadas. No PokeIdle, os dois ligam a ULTRA Economia do jogo, recarregando uma conta por vez. As lives só ficam no ritmo mais leve com todos os jogos em Ultra Eco.`;
   }
 
   update(state: ViewerStateSnapshot, metrics: SystemMetricsSnapshot | null): void {
@@ -122,22 +145,7 @@ export class EconomyPanel {
       this.now.textContent = '…';
     }
 
-    const status = economyStatus(state.config.games, state.config.summaryGameIds);
-    const none = status.gameIds.length === 0;
-    this.input.disabled = none;
-    this.input.checked = !none && status.on === status.gameIds.length;
-    this.input.indeterminate = status.on > 0 && status.on < status.gameIds.length;
-    this.switchNote.textContent = none
-      ? L`Nenhum jogo aberto no hub tem o Eco (PokeIdle ou ValorIdle).`
-      : status.on > 0 && status.on < status.gameIds.length
-        ? L`Ligado em ${status.on} de ${status.gameIds.length} jogos.`
-        : L`Mostra só os resultados no PokeIdle e no ValorIdle e para de desenhar esses jogos. Eles continuam rodando. O PokeIdle também liga a ULTRA Economia dele, que usa bem menos memória, recarregando uma conta por vez.`;
-
-    this.ultra.checked = state.config.ultraEco === true;
-    this.ultraNote.textContent =
-      state.config.valorLight === false
-        ? L`O nível mais leve: só os números em todos os jogos, e tudo desenha e lê menos. O PokeIdle liga a ULTRA Economia dele, recarregando uma conta por vez. Ao sair, volta como estava.`
-        : L`O nível mais leve: só os números em todos os jogos, e tudo desenha e lê menos. O PokeIdle liga a ULTRA Economia dele, recarregando uma conta por vez, e o ValorIdle liga o "Reduzir movimento". Ao sair, volta como estava.`;
+    this.renderLevels(state.config);
 
     const lives = state.lives;
     if (document.activeElement !== this.limit) this.limit.value = String(lives.maxOpenStreams);

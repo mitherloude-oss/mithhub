@@ -60,6 +60,19 @@ export interface ValorRefineRow extends ValorPiece {
   cost: ValorRefineCost;
 }
 
+/** A refined piece nobody uses, and what the game gives back for destroying it. */
+export interface ValorExtractRow {
+  itemId: number;
+  slot: string;
+  name: string;
+  rarity: number;
+  level: number;
+  fragments: number;
+  gold: number;
+}
+/** The level is the one of the confirmation: a piece refined since then is left alone. */
+export type ValorExtractTarget = Pick<ValorExtractRow, 'itemId' | 'level'>;
+
 export interface ValorTransferPlan {
   fromHeroId: number;
   toHeroId: number;
@@ -101,6 +114,8 @@ export interface ValorPlan {
   refineTotal: ValorRefineCost;
   /** Suggested pieces that are no longer in the account, or are already there. */
   refineDone: number;
+  /** Refined pieces nobody uses, best paid first. */
+  extract: ValorExtractRow[];
   transfers: ValorTransferPlan[];
   /** Transfer consumables in the bag. */
   consumables: Record<string, number>;
@@ -108,6 +123,8 @@ export interface ValorPlan {
   fuseHeroes: ValorFusePlan;
   fusePets: ValorFusePlan;
   chests: ValorChestPlan;
+  /** Eggs the page shows ready to open; 0 when it shows none or did not answer. */
+  eggs: number;
   /** Boss to farm with the team of now; null when none gives a chest. */
   farmStage: number | null;
 }
@@ -120,11 +137,35 @@ export interface ValorChestPlan {
   vip: boolean;
 }
 
+/** Up to which rarity to combine: items and heroes on one side, pets on the other. Kept for every account. */
+export interface ValorFuseGoals {
+  gear: number;
+  pets: number;
+}
+export const DEFAULT_FUSE_GOALS: ValorFuseGoals = { gear: 3, pets: 3 };
+export function cleanFuseGoals(raw: unknown): ValorFuseGoals {
+  const { gear, pets } = dict(raw);
+  const goal = (value: unknown, base: number): number => (VALOR_FUSE_TARGETS.some((rarity) => rarity === value) ? (value as number) : base);
+  return { gear: goal(gear, DEFAULT_FUSE_GOALS.gear), pets: goal(pets, DEFAULT_FUSE_GOALS.pets) };
+}
+
+export type ValorOpenKind = 'all' | 'chests' | 'eggs';
+/** Opens chests, eggs or both and combines what comes out, with what was free in the confirmation. */
+export interface ValorOpenOrder {
+  open: ValorOpenKind;
+  goals: ValorFuseGoals;
+  /** Of what comes out of the chests. */
+  combine: 'item' | 'hero' | 'both';
+  items: number[];
+  heroes: number[];
+  pets: string[];
+}
+
 /** What is asked about an account before showing the buttons. */
 export interface ValorPlanRequest {
   refine?: ValorRefineTarget[];
   transfers?: Array<Pick<ValorTransferSuggestion, 'fromHeroId' | 'toHeroId'>>;
-  fuseTo?: number;
+  fuseTo?: ValorFuseGoals;
 }
 
 type Dict = Record<string, unknown>;
@@ -356,6 +397,32 @@ function wornElsewhere(save: Dict): Set<number> {
   return out;
 }
 
+/** Share of what was spent on a piece that the game gives back when it is extracted (`RF.REFUND`). */
+const REFUND = 0.5;
+
+/**
+ * Refined pieces nobody uses: what the game extracts, minus the pinned ones, the ones of other teams, the ones
+ * the analysis wants, the ones of special sets and the ones with a Selo de Valor, that are worth real money.
+ */
+export function extractPool(save: Dict, keep: ReadonlySet<number>): ValorExtractRow[] {
+  const worn = wornElsewhere(save);
+  return list(save.items)
+    .filter((item) => (refineLevel(item) > 0 || num(item.rfF) > 0) && !item.eq && !item.lk && !item.pn && !item.vs && !worn.has(num(item.id)) && !keep.has(num(item.id)) && !R.exclusiveItems.includes(String(item.nm)))
+    .map((item) => ({ itemId: num(item.id), slot: valorSlotName(item.s), name: valorItemName(item.nm), rarity: num(item.r), level: refineLevel(item), fragments: Math.floor(num(item.rfF) * REFUND), gold: Math.floor(num(item.rfG) * REFUND) }))
+    .sort((a, b) => a.rarity - b.rarity || b.fragments - a.fragments || a.itemId - b.itemId);
+}
+
+/** At this level the piece gets its extra line. */
+export const VALOR_BEST_REFINE = 6;
+
+/** What each piece of the team below +6 would likely cost to get there: the refine analysis weighs its gain against it. */
+export function bestRefineCosts(saveText: string): { fragments: number; costs: Record<number, number> } | null {
+  const save = parseValorSave(saveText);
+  if (!save) return null;
+  const rows = refineRows(save, teamPieces(save).map(({ itemId }) => ({ itemId, to: VALOR_BEST_REFINE })));
+  return { fragments: num(save.frag), costs: Object.fromEntries(rows.map(({ itemId, cost }) => [itemId, cost.likelyFragments])) };
+}
+
 /**
  * Items of one rarity that may be combined: the game's own rule (free, unlocked, not refined, not of a
  * special set), minus the pinned ones, the ones of other teams and the ones the analysis wants.
@@ -385,7 +452,7 @@ function heroPool(save: Dict, rarity: number, keep: ReadonlySet<ValorOwnedId>): 
 /** Pets of the save with their key. */
 const petsOf = (save: Dict): Array<[string, Dict]> => Object.entries(dict(save.pets)).map(([key, pet]) => [key, dict(pet)]);
 
-/** Pets that may be combined: never one that is with a hero, has a skin, is held by a sale or is wanted. */
+/** Pets that may be combined: never one that is with a hero, shiny, has a skin, is held by a sale or is wanted. */
 function petPool(save: Dict, rarity: number, keep: ReadonlySet<ValorOwnedId>): Array<{ id: string; fresh: boolean }> {
   const free = new Set(gamePool(save, rarity, 'pet'));
   return petsOf(save)
@@ -396,15 +463,15 @@ function petPool(save: Dict, rarity: number, keep: ReadonlySet<ValorOwnedId>): A
 
 const gameFuses = (item: Dict): boolean => !item.lk && !item.eq && refineLevel(item) === 0 && !R.exclusiveItems.includes(String(item.nm));
 
-/** Everything the game itself would take in "Combinar todos" of a rarity, wanted or not. */
+/** Everything the game itself would take in "Combinar todos" of a rarity, wanted or not. A shiny (`br`) hero or pet never goes in. */
 export function gamePool(save: Dict, rarity: number, kind: ValorFuseKind = 'item'): ValorOwnedId[] {
   if (kind === 'pet') {
     const worn = new Set(list(save.heroes).map((hero) => hero.pt));
-    return petsOf(save).flatMap(([key, pet]) => (pet.r === rarity && !worn.has(key) ? [key] : []));
+    return petsOf(save).flatMap(([key, pet]) => (pet.r === rarity && !pet.br && !worn.has(key) ? [key] : []));
   }
   const used = kind === 'hero' ? heroesInUse(save) : null;
   return list(used ? save.heroes : save.items)
-    .filter((one) => num(one.r) === rarity && (used ? !one.lk && !used.has(num(one.id)) : gameFuses(one)))
+    .filter((one) => num(one.r) === rarity && (used ? !one.lk && !one.br && !used.has(num(one.id)) : gameFuses(one)))
     .map((one) => num(one.id));
 }
 
@@ -465,10 +532,11 @@ export function fusePlan(save: Dict, to: number, keep: ReadonlySet<ValorOwnedId>
   };
 }
 
-export function valorPlan(saveText: string, request: ValorPlanRequest, keep: ReadonlySet<number>, keepHeroes: ReadonlySet<number>, farmStage: number | null, keepPets: ReadonlySet<string> = new Set()): ValorPlan | null {
+export function valorPlan(saveText: string, request: ValorPlanRequest, keep: ReadonlySet<number>, keepHeroes: ReadonlySet<number>, farmStage: number | null, keepPets: ReadonlySet<string> = new Set(), eggs = 0): ValorPlan | null {
   const save = parseValorSave(saveText);
   if (!save) return null;
   const refine = refineRows(save, request.refine ?? []);
+  const goals = request.fuseTo ?? DEFAULT_FUSE_GOALS;
   return {
     gold: Math.floor(num(save.gold)),
     fragments: num(save.frag),
@@ -476,12 +544,14 @@ export function valorPlan(saveText: string, request: ValorPlanRequest, keep: Rea
     refine,
     refineTotal: refine.reduce((sum, row) => addCost(sum, row.cost), NO_COST),
     refineDone: (request.refine?.length ?? 0) - refine.length,
+    extract: extractPool(save, keep),
     transfers: transferPlans(save, request.transfers ?? [], keepHeroes),
     consumables: Object.fromEntries(Object.keys(R.transfer).map((kind) => [kind, num(dict(save.cons)[kind])])),
-    fuse: fusePlan(save, request.fuseTo ?? 3, keep),
-    fuseHeroes: fusePlan(save, request.fuseTo ?? 3, keepHeroes, null, 'hero'),
-    fusePets: fusePlan(save, request.fuseTo ?? 3, keepPets, null, 'pet'),
+    fuse: fusePlan(save, goals.gear, keep),
+    fuseHeroes: fusePlan(save, goals.gear, keepHeroes, null, 'hero'),
+    fusePets: fusePlan(save, goals.pets, keepPets, null, 'pet'),
     chests: chestPlan(save),
+    eggs,
     farmStage,
   };
 }

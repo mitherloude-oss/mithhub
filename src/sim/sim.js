@@ -28,6 +28,7 @@ function abrir(savePath) {
     // só para medir: soma atributo ou efeito numa peça do herói {heroi:{atk:30}} (pesos.js)
     if(st.bonus) for(const id in st.bonus){ const h=heroMap.get(+id); for(const k in st.bonus[id]){ const m=/^(cdr|abilPow|buffDur)$/.test(k), it=itemMap.get(h.eq[m?'habilidade':'arma']); if(!it) continue; const c=m?'md':'st'; it[c]=Object.assign({},it[c]); it[c][k]=(it[c][k]||0)+st.bonus[id][k]; } }
     if(st.rf) for(const id in st.rf){ const it = itemMap.get(+id); if(it) it.rf = st.rf[id]; }
+    if(st.x) for(const id in st.x){ const it = itemMap.get(+id); if(it) it.x = st.x[id]; } // linha extra do +6 (refino.js)
   };
   // Pet de medir (pets.js): um bônus só, no tamanho de um Supremo. O jogo recusa, porque um Supremo de verdade tem mais.
   if (__ev('typeof petBad')==='function') __ev('petBad=(function(o){return function(p){return p&&p.medir?null:o(p)}})(petBad)');

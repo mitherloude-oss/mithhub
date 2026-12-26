@@ -40,7 +40,7 @@ import { ValorIdleManager } from './valoridle';
 import { defaultValorMarket } from '../shared/valor-market';
 import { HEAVY_PAGE_MB } from '../shared/hub-alerts';
 import { VALOR_HOLD_MS } from '../shared/page-sleep';
-import { ULTRA_SHOWS_HUMAN_CHECK, wantsUltra, withEcoLevel } from '../shared/eco-level';
+import { allUltra, ecoGameIds, ecoLevelOf, ULTRA_SHOWS_HUMAN_CHECK, wantsUltra, withEcoLevel } from '../shared/eco-level';
 import { PokeIdleUltra } from './pokeidle-ultra';
 import { dueForReload, handsOff, pageKey, pagesOverLimit } from '../shared/memory-watch';
 import { VALOR_GAME_ID } from '../shared/summary';
@@ -120,7 +120,7 @@ export function createMainWindow(): BaseWindow {
 
   let syncControlBridge: ((mode: ControlBridgeMode | undefined) => void) | undefined;
   /** Set once every manager exists; the saved choice is applied then. */
-  let syncSlow: ((on: boolean) => void) | undefined;
+  let syncSlow: ((config: AppConfig) => void) | undefined;
   let awake: number | null = null;
   /** Only the PC stays awake; the screen may still turn off. Ends by itself when the hub closes. */
   const syncKeepAwake = (on: boolean): void => {
@@ -152,7 +152,7 @@ export function createMainWindow(): BaseWindow {
     syncKeepAwake(saved.keepAwake === true);
     setMessageLanguage(saved.language);
     syncControlBridge?.(saved.controlBridge);
-    syncSlow?.(saved.ultraEco === true);
+    syncSlow?.(saved);
     if (!window.isDestroyed()) {
       window.setBackgroundColor(windowBg(saved));
     }
@@ -293,7 +293,7 @@ export function createMainWindow(): BaseWindow {
     onChange: () => emitState(),
     wake: wakeValor,
   };
-  const valorActions = new ValorActions({ ...valorGame, spend: (profileId, order, go) => valorIdle.spend(profileId, order, go), keep: (profileId) => valorIdle.keepIds(profileId), keepHeroes: (profileId) => valorIdle.keepHeroes(profileId), keepPets: (profileId) => valorIdle.keepPets(profileId) });
+  const valorActions = new ValorActions({ ...valorGame, spend: (profileId, order, go) => valorIdle.spend(profileId, order, go), keep: (profileId) => valorIdle.keepIds(profileId), keepHeroes: (profileId) => valorIdle.keepHeroes(profileId), keepPets: (profileId) => valorIdle.keepPets(profileId), glance: (profileId) => valorIdle.glance(profileId) });
   const valorTrades = new ValorTrades({
     ...valorGame,
     look: (profileId) => valorIdle.tradePage(profileId),
@@ -555,7 +555,7 @@ export function createMainWindow(): BaseWindow {
     const config = panels.currentConfig;
     const pages = panels.pagesOf('pokeidle').map(({ profileId, contents }) => {
       const want = wantsUltra({
-        ultraEco: config.ultraEco === true,
+        ultraEco: ecoLevelOf(config, 'pokeidle') === 'ultra',
         windowHidden: windowHidden(),
         numbersOnly: config.summaryGameIds?.includes('pokeidle') === true,
         openAlone: panels.isDisplayed('pokeidle', profileId),
@@ -613,11 +613,13 @@ export function createMainWindow(): BaseWindow {
       tray.refreshMenu();
     },
     onHibernateInactive: () => panels.hibernateInactiveGames(),
-    isUltraEco: () => panels.currentConfig.ultraEco === true,
-    onToggleUltraEco: () => {
-      const on = panels.currentConfig.ultraEco !== true;
-      panels.setConfig(persistConfig(withEcoLevel(panels.currentConfig, on ? 'ultra' : 'off')));
-      if (on) panels.setFocusedProfile(null);
+    ultraEcoGames: () => {
+      const config = panels.currentConfig;
+      return ecoGameIds(config).map((id) => ({ id, name: config.games.find((g) => g.id === id)?.name ?? id, on: ecoLevelOf(config, id) === 'ultra' }));
+    },
+    onSetUltraEco: (gameIds, on) => {
+      panels.setConfig(persistConfig(withEcoLevel(panels.currentConfig, on ? 'ultra' : 'off', gameIds)));
+      if (on && gameIds.includes(panels.currentConfig.activeGameId)) panels.setFocusedProfile(null);
       tray.refreshMenu();
     },
     onCheckUpdates: () => {
@@ -643,10 +645,11 @@ export function createMainWindow(): BaseWindow {
       getPanelProcessIds: () => panels.getPanelProcessIds(),
       getLiveProcessIds: () => lives.getLiveProcessIds(),
       getMode: () => {
-        const { ultraEco } = panels.currentConfig;
+        const config = panels.currentConfig;
         const onGames = activeSection === 'games' && !windowHidden();
         return {
-          level: ultraEco ? 'ultra' : !onGames ? 'other' : panels.summaryActive ? 'eco' : 'games',
+          level: allUltra(config) ? 'ultra' : !onGames ? 'other' : panels.summaryActive ? 'eco' : 'games',
+          byGame: Object.fromEntries(ecoGameIds(config).map((id) => [id, ecoLevelOf(config, id)])),
           pokeUltra: Object.entries(pokeIdleSummary.snapshot.profiles).filter(([, account]) => account?.ultra === true).map(([id]) => id),
         };
       },
@@ -781,24 +784,26 @@ export function createMainWindow(): BaseWindow {
     { actions: valorActions, farm: valorFarm, trades: valorTrades },
   );
 
-  let slow = false;
-  /** Every manager draws and reads less while it is on; off, each goes back to its normal pace. */
-  syncSlow = (on: boolean): void => {
-    if (slow === on) return;
-    slow = on;
-    panels.setNight(on);
-    valorFarm.setNight(on);
-    valorIdle.setNight(on);
-    lives.setNight(on);
-    pokeIdleSummary.setNight(on);
-    metrics.setNight(on);
+  /**
+   * Each game in Ultra Eco draws and is read less; out of it, it goes back to its normal pace. The streams and the
+   * usage numbers belong to no game: they slow down only when every game is there. Nothing happens without a change.
+   */
+  syncSlow = (config): void => {
+    const slow = new Set(ecoGameIds(config).filter((id) => ecoLevelOf(config, id) === 'ultra'));
+    const everything = allUltra(config);
+    panels.setNight(slow);
+    valorFarm.setNight(slow.has(VALOR_GAME_ID));
+    valorIdle.setNight(slow.has(VALOR_GAME_ID), everything);
+    pokeIdleSummary.setNight(slow.has('pokeidle'));
+    lives.setNight(everything);
+    metrics.setNight(everything);
   };
   // Each version lives in its own folder: starting with Windows must point to the one in use.
   if (app.isPackaged && process.platform === 'win32' && panels.currentConfig.launchAtLogin === true) {
     applyLaunchAtLogin(true, panels.currentConfig.launchAtLoginMinimized !== false);
   }
   // The saved choice comes back on opening.
-  syncSlow(panels.currentConfig.ultraEco === true);
+  syncSlow(panels.currentConfig);
 
   let controlBridgeMode: ControlBridgeMode = 'off';
   let closeControlBridge: (() => void) | undefined;

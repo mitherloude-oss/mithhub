@@ -3480,3 +3480,12 @@ label.set-row {
     opacity: 0;
   }
 }
+
+.econ-levels {
+  display: grid;
+  gap: 4px;
+}
+
+.econ-levels .set-row {
+  flex-wrap: wrap;
+}

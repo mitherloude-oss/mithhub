@@ -238,7 +238,7 @@ export class ValorToolsWindow {
     if (this.tool === 'market') this.market.update(state);
     this.raritiesText.textContent = L`Testar também as raridades baixas (demora mais)`;
     if (isAction(this.tool)) {
-      this.all.hidden = true;
+      this.all.hidden = this.stopBtn.hidden = true;
       if (save) this.actions.update(state, pid, this.tool);
       return;
     }
