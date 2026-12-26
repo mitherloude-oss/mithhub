@@ -4,7 +4,7 @@ import { parseValorSetup, setupOfSave, type ValorSetup } from '../shared/valorid
 import { EMPTY, type ValorLabRun } from './valor-full';
 
 /** The main account chooses among everything; the others have a smaller bag and are measured with fewer fights. */
-const MAIN_LIMIT = ['--lutas', '40000', '--minutos', '20'];
+const MAIN_LIMIT = ['--lutas', '40000', '--minutos', '15'];
 const NEXT_LIMIT = ['--lutas', '25000', '--minutos', '14'];
 
 type Dict = Record<string, unknown>;

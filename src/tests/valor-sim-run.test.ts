@@ -77,6 +77,32 @@ describe('valoridle simulator, whole runs', () => {
     assert.ok(answer.depois.farm < answer.hoje.farm);
   });
 
+  it('takes every better copy of the heroes of the team, and goes on to the end', async () => {
+    // The search of the whole team only knows the copies of the team: the better ones have to be there before it starts.
+    const save = simSave({ heroes: [simHero(21, 1, 6), simHero(22, 2, 6), simHero(23, 3, 6), simHero(6, 6, 5)], items: [simItem(20, 'arma', 5, 90, { rf: 3 })] });
+    const { answer } = await run(save, null, SEARCH.filter((arg) => arg !== '--rapido').map((arg) => (arg === '3000' ? '9000' : arg)));
+    for (const id of [21, 22, 23]) assert.ok(answer.estado.party.includes(id), JSON.stringify(answer.estado.party));
+    assert.ok(Object.values(answer.estado.heroes as Record<string, { eq: { arma: number } }>).some(({ eq }) => eq.arma === 20));
+  });
+
+  it('answers when the team wins nothing, and when there is hardly any time to search', async () => {
+    const lost = { ...bag(), prog: { cur: 900, max: 900 } };
+    const beaten = (await run(lost, null, SEARCH.filter((arg) => arg !== '--rapido'))).answer;
+    assert.equal(beaten.estado.party.length, 5);
+    assert.doesNotMatch([...beaten.explica, ...beaten.fora].join('\n'), /NaN|Infinity/);
+    const { answer } = await run(bag(), null, SEARCH.filter((arg) => arg !== '--rapido').map((arg) => (arg === '3000' ? '100' : arg)));
+    assert.equal(answer.estado.party.length, 5);
+  });
+
+  it('changes only pieces when only the pieces may change, and never repeats one', async () => {
+    const { answer } = await run(bag(), null, [...SEARCH.map((arg, k) => (k === 3 ? 'nada' : arg)), '--so', 'itens']);
+    assert.deepEqual([...answer.estado.party].sort(), [1, 2, 3, 4, 5]);
+    const worn = Object.values(answer.estado.heroes as Record<string, { ab: number[]; eq: { arma: number } }>);
+    for (const { ab } of worn) assert.deepEqual(ab, [0, 1]);
+    const pieces = worn.map(({ eq }) => eq.arma).filter(Boolean);
+    assert.ok(pieces.includes(20) && new Set(pieces).size === pieces.length, pieces.join());
+  });
+
   it('never puts in the team a hero that is out on an expedition, and still tests the free copy', async () => {
     const save = simSave({ heroes: [simHero(6, 6, 6, { ex: 'e1' }), simHero(7, 6, 5)] });
     const { answer } = await run(save);

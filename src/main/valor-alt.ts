@@ -6,7 +6,7 @@ import { EMPTY, type ValorLabRun } from './valor-full';
 /** The bag is three times bigger than one account: more fights, still under the 25 minutes of a lab. */
 const PLAN_ARGS: Record<ValorAltPlanKind, string[]> = {
   items: ['--itens', 'todos', '--herois', 'nada', '--so', 'itens', '--lutas', '25000', '--minutos', '14'],
-  full: ['--itens', 'todos', '--herois', 'todos', '--lutas', '40000', '--minutos', '20'],
+  full: ['--itens', 'todos', '--herois', 'todos', '--lutas', '40000', '--minutos', '15'],
 };
 /** Only to know what the account that gives is left with: heroes are searched only when one of them left. */
 const LOSS_ARGS = { items: ['--itens', 'todos', '--herois', 'nada', '--so', 'itens'], full: ['--itens', 'todos', '--herois', 'todos'] } as const;

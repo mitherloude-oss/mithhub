@@ -654,7 +654,7 @@ export class ValorToolsWindow {
     if (!save) return L`Entre na conta do ValorIdle aqui no hub. A primeira leitura leva até 1 minuto.`;
     switch (this.tool === 'copy' || isAction(this.tool) ? 'copy' : this.kind(this.tool)) {
       case 'new':
-        return L`Testa em luta heróis, habilidades, itens e pets, e procura de novo a partir do resultado até nada mais melhorar. Sai uma lista só. Costuma levar de 5 a 15 minutos por conta.`;
+        return L`Testa em luta o time inteiro de uma vez: heróis, habilidades, itens e pets juntos, até nada mais melhorar. Sai uma lista só. Costuma levar de 5 a 15 minutos por conta.`;
       case 'heroes':
         return L`Testa em luta os heróis fora do time e as habilidades. Quem entra fica com as peças e o pet de quem sai.`;
       case 'items':
@@ -771,6 +771,7 @@ export class ValorToolsWindow {
       const ready = result.duels.filter((duel) => duel.winsFrom !== null && duel.winsFrom <= duel.enterLevel);
       const behind = now.behind.filter((line) => !ready.some((duel) => duel.enters.startsWith(`${line.split(' (')[0]} `)));
       if (behind.length > 0) out.push(notice('warn', L`Suba antes de trocar, ou use as Transferências de EXP: ${behind.join(', ')}.`));
+      if (behind.length > 0 && analysis.resultKind === 'new') out.push(h('p', 'sv-dim', L`As trocas contam com esse herói já no nível. Para melhorar hoje, sem treinar ninguém, use "Só itens".`));
     }
     if (analysis.resultKind === 'new' && result.settled === false) out.push(notice('warn', L`A busca parou no limite de tempo, antes de esgotar as trocas. Analisar de novo depois de aplicar ainda pode achar mais.`));
     if (steps.length > 0) {

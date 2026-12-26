@@ -16,24 +16,23 @@ function atributos(i, rf) {
   return a;
 }
 
-/** Regressão linear com freio: X é uma lista de { nome: valor }, e o que aparece pouco fica perto de zero. */
-function regressao(X, y, freio = 1) {
-  const cols = new Map(), n = X.length;
+/** Regressão linear com freio: X é uma lista de { nome: valor }, e o que aparece pouco fica perto de zero. vale: quanto conta cada linha (1 se não vier). */
+function regressao(X, y, freio = 1, vale = null) {
+  const cols = new Map(), q1 = vale || X.map(() => 1), n = q1.reduce((a, b) => a + b, 0);
   for (const x of X) for (const k in x) if (!cols.has(k)) cols.set(k, cols.size);
-  const K = cols.size, my = y.reduce((a, b) => a + b, 0) / n, m = new Float64Array(K), e = new Float64Array(K);
+  const K = cols.size, my = y.reduce((a, b, i) => a + b * q1[i], 0) / n, m = new Float64Array(K), e = new Float64Array(K);
   const linhas = X.map(x => Object.keys(x).map(k => [cols.get(k), x[k]]));
-  for (const l of linhas) for (const [i, v] of l) m[i] += v / n;
-  for (const l of linhas) for (const [i, v] of l) e[i] += v * v / n;
+  linhas.forEach((l, q) => { for (const [i, v] of l) { m[i] += v * q1[q] / n; e[i] += v * v * q1[q] / n; } });
   for (let i = 0; i < K; i++) e[i] = Math.sqrt(Math.max(1e-12, e[i] - m[i] * m[i])); // cada coluna na sua escala: ataque vale dezenas, recarga vale décimos
   const A = Array.from({ length: K }, () => new Float64Array(K + 1));
-  linhas.forEach((l, q) => { for (const [i, v] of l) { for (const [j, w] of l) A[i][j] += v * w; A[i][K] += v * (y[q] - my); } });
+  linhas.forEach((l, q) => { for (const [i, v] of l) { const u = v * q1[q]; for (const [j, w] of l) A[i][j] += u * w; A[i][K] += u * (y[q] - my); } });
   for (let i = 0; i < K; i++) { for (let j = 0; j < K; j++) A[i][j] = (A[i][j] - n * m[i] * m[j]) / (e[i] * e[j]); A[i][K] /= e[i]; A[i][i] += freio * 10; }
   for (let i = 0; i < K; i++) for (let j = i + 1; j < K; j++) { const f = A[j][i] / A[i][i]; if (f) for (let k = i; k <= K; k++) A[j][k] -= f * A[i][k]; }
   const w = new Float64Array(K);
   for (let i = K - 1; i >= 0; i--) { let s = A[i][K]; for (let j = i + 1; j < K; j++) s -= A[i][j] * w[j]; w[i] = s / A[i][i]; }
-  const peso = {}; let base = my;
-  for (const [k, i] of cols) { peso[k] = w[i] / e[i]; base -= peso[k] * m[i]; }
-  return { peso, prever: x => { let a = base; for (const k in x) a += (peso[k] || 0) * x[k]; return a; } };
+  const peso = {}, dp = {}; let base = my; // dp: quanto cada coluna varia, para quem precisa da margem do peso
+  for (const [k, i] of cols) { peso[k] = w[i] / e[i]; dp[k] = e[i]; base -= peso[k] * m[i]; }
+  return { peso, dp, prever: x => { let a = base; for (const k in x) a += (peso[k] || 0) * x[k]; return a; } };
 }
 
 /**
@@ -104,4 +103,4 @@ function criar({ time, pool, at, conj, sorteio, falta = null }) {
   };
 }
 
-module.exports = { SLOTS, atributos, regressao, efeitos, criar };
+module.exports = { SLOTS, CONJUNTO, atributos, regressao, efeitos, criar };
