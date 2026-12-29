@@ -43,9 +43,13 @@ const MERCADO = opt('mercado'); let FALHAS = [];
 if (MERCADO) { const { converter } = require('./mercado-tela'), c = converter(abrir(ORIG), JSON.parse(fs.readFileSync(MERCADO, 'utf8')));
   for (const x of [...S.items, ...S.heroes]) x.nw = false; S.items.push(...c.itens); S.heroes.push(...c.herois); FALHAS = c.falhas;
   console.log(`Mercado: ${c.itens.length} itens e ${c.herois.length} heróis lidos, ${c.falhas.length} sem leitura ${c.falhas.slice(0, 3).join(' | ')}`); }
+// --real: cada herói luta com o nível do save (carregador.js já pôs nele a EXP que cada um vai ter). --carrega id,id: destes, só um por time.
+const REAL = args.includes('--real'), CARREGA = new Set(opt('carrega', '').split(',').filter(Boolean).map(Number));
 const NIV = +opt('nivel', Math.max(...S.heroes.filter(h => S.party.includes(h.id)).map(h => h.lv)));
-const NIVEL_REAL = new Map(S.heroes.filter(h => h.lv > 0).map(h => [h.id, h.lv]));
-for (const h of S.heroes) { h.lv = NIV; h.xp = 0; }
+const NIVEL_REAL = new Map(REAL ? [] : S.heroes.filter(h => h.lv > 0).map(h => [h.id, h.lv]));
+// Com --real o save já vem com os níveis de daqui a 7 dias: os de hoje chegam à parte, só para os duelos.
+const HOJE_NIV = opt('niveis') ? new Map(JSON.parse(fs.readFileSync(opt('niveis'), 'utf8'))) : NIVEL_REAL;
+if (!REAL) for (const h of S.heroes) { h.lv = NIV; h.xp = 0; }
 const SAVE = path.join(os.tmpdir(), `triagem-${process.pid}.json`);
 fs.writeFileSync(SAVE, JSON.stringify(S));
 process.on('exit', () => fs.rmSync(SAVE, { force: true }));
@@ -214,7 +218,7 @@ const emExpedicao = h => !!h.ex && !h.mk;
 // Herói pior em tudo que outro igual (raridade e os 6 atributos) nunca entra: sai sem gastar luta.
 // Com folga, sai também a cópia de raridade menor com atributos até 20 pontos melhores na média: a raridade pesa mais.
 function semDominados(ids, folga) {
-  const fora = new Map(), melhor = (x, y) => x.a === y.a && ((x.r >= y.r && x.b.every((v, k) => v >= y.b[k]) && (x.r > y.r || x.b.some((v, k) => v > y.b[k]) || x.id < y.id)) || (folga && !x.anuncio && x.r > y.r && med(x.b) >= med(y.b) - 20));
+  const fora = new Map(), melhor = (x, y) => x.a === y.a && (!REAL || (x.lv || 1) >= (y.lv || 1) - 5) && ((x.r >= y.r && x.b.every((v, k) => v >= y.b[k]) && (x.r > y.r || x.b.some((v, k) => v > y.b[k]) || x.id < y.id)) || (folga && !x.anuncio && x.r > y.r && med(x.b) >= med(y.b) - 20));
   for (const id of ids) { const y = H.get(id), m = S.heroes.find(x => x.id !== id && !emExpedicao(x) && melhor(x, y)); if (m) fora.set(id, m.id); }
   return { ids: ids.filter(i => !fora.has(i)), fora };
 }
@@ -278,7 +282,7 @@ let atual = null;
   await lembrar();
   atual = novo(inicial(), 'hoje');
   const s0 = setup(atual.st), mx = S.prog.max, base9 = x => Math.floor(x / 10) * 10 + 9, fase9 = x => Math.max(9, 10 * Math.round((x - 9) / 10) + 9);
-  if (!FARM) { const fs9 = [110, 100, 90, 80, 70, 60].map(d => base9(mx - d - 1))  .filter(x => x > 0); if (!fs9.length) fs9.push(Math.max(0, mx - 1)); // conta nova: ainda não há 60 fases para trás
+  if (!FARM) { const fs9 = [110, 100, 90, 80, 70, 60, ...(REAL ? [50, 40, 30, 20, 10] : [])].map(d => base9(mx - d - 1)).filter(x => x > 0); /* quem carrega no nível real chega a farmar perto da fronteira */ if (!fs9.length) fs9.push(Math.max(0, mx - 1)); // conta nova: ainda não há 60 fases para trás
     const r = await Promise.all(fs9.map(async f => xpm(await lutar(s0, f, 0, 6, 5)) * g.ev(`typeof xpFrontMul==='function'?xpFrontMul(${f},${mx}):1`))); FARM = fs9[r.indexOf(Math.max(...r))]; }
   // O chefe que separa um time do outro é o primeiro que o time ainda não vence sempre. Com todos a 100% (ou a 0% de dano)
   // toda troca parecia empate: metade das contas era analisada só pelo farm.
@@ -307,7 +311,7 @@ let atual = null;
     if (PUSH2 !== PUSH + 10) { PUSH2 = PUSH + 10; atual.L = {}; console.log(`  chefes ${PUSH} e ${PUSH2} (${seg()})`); }
   };
   await acharParede();
-  console.log(`Nível ${NIV} para todos · farm ${FARM} · chefes ${PUSH} e ${PUSH2} · peças testadas no mínimo a +${RF} (${seg()})`);
+  console.log(`${REAL ? 'Cada um no seu nível' : `Nível ${NIV} para todos`} · farm ${FARM} · chefes ${PUSH} e ${PUSH2} · peças testadas no mínimo a +${RF} (${seg()})`);
   const pega = (v, nv, todos) => (v === 'novos' ? nv : v === 'todos' ? todos : v === 'nada' ? [] : v.split(',').map(Number));
   // Peça em herói do banco também está livre, menos a de quem joga em outra equipe ou está em expedição.
   const outras = new Set([S.gbt, S.twt, S.pvp && S.pvp.atk, S.pvp && S.pvp.def, ...(Array.isArray(S.presets) ? S.presets.map(x => x && x.ids) : [])].flatMap(t => (Array.isArray(t) ? t.map(Number) : [])));
@@ -432,7 +436,7 @@ let atual = null;
     for (const i of new Set([...casa, ...(so ? [] : herois)])) por.set(H.get(i).a, [...(por.get(H.get(i).a) || []), i]);
     let cabe = 9; while (cabe > 1 && quantosTimes([...por.values()].map(v => Math.min(cabe, v.length)), atual.st.party.length) > 150000) cabe--;
     const usadas = Object.values(DE_HOJE).flatMap(h => Object.values(h.eq)), pecas = [...new Set([...itens, ...usadas])].filter(Boolean), fixas = SO === 'itens' ? Object.fromEntries(atual.st.party.map(p => [p, atual.st.heroes[p].ab])) : {};
-    const gente = [...por.values()].flatMap(v => v.sort((x, y) => forca(y) - forca(x)).filter((i, k) => k < cabe || casa.has(i))).map(id => ({ id, a: H.get(id).a, fn: AG[H.get(id).a].fn, n: AG[H.get(id).a].ab.length })); gente.forEach(h => naEquipe.add(h.id));
+    const gente = [...por.values()].flatMap(v => v.sort((x, y) => forca(y) - forca(x)).filter((i, k) => k < cabe || casa.has(i))).map(id => ({ id, a: H.get(id).a, fn: AG[H.get(id).a].fn, n: AG[H.get(id).a].ab.length, ...(CARREGA.has(id) ? { g: 'carrega' } : {}) })); gente.forEach(h => naEquipe.add(h.id));
     equipe = criarEquipe({ herois: gente, pool: Object.fromEntries(SLOTS.map(s => [s, pecas.filter(i => I.get(i).s === s)])), at: AT, conj: CONJ, sorteio, tamanho: atual.st.party.length, fixas });
   };
   // Cada um na vaga que tem hoje (quem saiu numa rodada e voltou na outra também); quem entra pega as que sobram. O pet é da vaga.
@@ -691,15 +695,15 @@ let atual = null;
     const semEle = clone(atual.st); semEle.party[k] = sai; semEle.heroes[sai] = { ...clone(atual.st.heroes[p]), ab: orig[sai].ab.slice() }; delete semEle.heroes[p];
     semEle.saiu = (semEle.saiu || []).filter(x => x !== sai).concat(p);
     const M = [6, 48, 20], velho = novo(semEle, 'quem saiu'), igual = novo(atual.st, 'quem entrou'); await Promise.all([ate(velho, M, 88), ate(igual, M, 88)]);
-    const d = { idEntra: p, idSai: sai, entra: nomeH(p), sai: nomeH(sai), nivelEntra: NIVEL_REAL.get(p) || 1, nivelSai: NIVEL_REAL.get(sai) || 1, melhor: ganho(igual, velho, 88).g, aPartir: null };
+    const d = { idEntra: p, idSai: sai, entra: nomeH(p), sai: nomeH(sai), nivelEntra: HOJE_NIV.get(p) || 1, nivelSai: HOJE_NIV.get(sai) || 1, melhor: ganho(igual, velho, 88).g, aPartir: null };
     if (d.nivelEntra < d.nivelSai) {
-      const com = (st, id, lv) => { const z = clone(st); for (const q of z.party) z.heroes[q].lv = Math.max(1, NIVEL_REAL.get(q) || 1); z.heroes[id].lv = lv; return novo(z, 'nível ' + lv); };
+      const com = (st, id, lv) => { const z = clone(st); for (const q of z.party) z.heroes[q].lv = Math.max(1, HOJE_NIV.get(q) || 1); z.heroes[id].lv = lv; return novo(z, 'nível ' + lv); };
       const passo = Math.max(1, Math.ceil((d.nivelSai - d.nivelEntra) / 5)), niveis = []; for (let n = d.nivelEntra; n < d.nivelSai; n += passo) niveis.push(n); niveis.push(d.nivelSai);
       const ref = com(semEle, sai, d.nivelSai), ops = niveis.map(n => com(atual.st, p, n)); await Promise.all([ref, ...ops].map(c => ate(c, [3, 24, 12], 99)));
       // O primeiro nível de onde em diante ele não perde mais: um acerto solto no meio é sorte.
       const g = ops.map(c => ganho(c, ref, 99).g); let i = g.length; while (i > 0 && g[i - 1] >= 0) i--; d.aPartir = i < g.length ? niveis[i] : null;
     }
-    duelos.push(d); console.log(`  ${d.entra} x ${d.sai}: ${pct(d.melhor)} no mesmo nível; hoje nível ${d.nivelEntra} x ${d.nivelSai}; ganha a partir do ${d.aPartir ?? '-'} (${seg()})`);
+    duelos.push(d); console.log(`  ${d.entra} x ${d.sai}: ${pct(d.melhor)} ${REAL ? 'no nível de cada um' : 'no mesmo nível'}; hoje nível ${d.nivelEntra} x ${d.nivelSai}; ganha a partir do ${d.aPartir ?? '-'} (${seg()})`);
   }
   const somaDe = cur => compras.filter(x => x.cur === cur).reduce((t, x) => t + x.price, 0), fmt = n => n.toLocaleString('pt-BR');
   const saldo = MERCADO ? `${S.dia === null ? `Não consegui ler os diamantes. Você tem ${fmt(SALDO.gold)} de ouro.` : `Você tem ${fmt(SALDO.dia)} diamantes e ${fmt(SALDO.gold)} de ouro.`} As compras sugeridas somam ${fmt(somaDe('dia'))} diamantes e ${fmt(somaDe('gold'))} de ouro.` : '';

@@ -2,7 +2,7 @@ import type { ValorOrgAccount, ValorOrgFeed, ValorOrgHero, ValorOrgMove, ValorOr
 import { h } from './eco-views.js';
 import { L } from './messages.js';
 import { card, choices, compare, group, howItWorks, notice, progress, RARITIES, rarityChip, risk, tiles } from './panel-parts.js';
-import type { ValorTradeChoice, ValorTradeRef, ValorTradeRun, ValorTradeStep } from '../shared/valor-trade.js';
+import type { ValorTradeChoice, ValorTradePlanKind, ValorTradeRef, ValorTradeRun, ValorTradeStep } from '../shared/valor-trade.js';
 import { moveLine, percent, placesOf, points, short } from './valor-alt-view.js';
 
 /** A hero this far below the level of the team is told as one to level up. */
@@ -12,6 +12,9 @@ const keyOf = ({ from, kind, id }: ValorOrgMove): string => `${from} ${kind}:${i
 
 /** What the person can ask of the trades, and how the round goes. */
 export interface TradeControls {
+  /** The plan these trades are of, and its first account: the round of another one is not told here as its own. */
+  plan: ValorTradePlanKind;
+  main: string;
   run: ValorTradeRun | null;
   /** Each thing that can be asked, already planned with the fewest diamonds; and the one on the screen. */
   choices: readonly ValorTradeChoice[];
@@ -35,8 +38,9 @@ function stepName(step: ValorTradeStep, teams: boolean): string {
 const chosenOf = ({ choices: all, step }: TradeControls): ValorTradeChoice | null => all.find((one) => one.step === step) ?? all[0] ?? null;
 
 /** The round of trades: the hub places the things, the person confirms in the game. */
-function tradeCard(controls: TradeControls, { heroes, moves }: ValorOrgReport, labelOf: (id: string) => string): HTMLElement {
-  const { run, start, stop, pick } = controls;
+export function tradeCard(controls: TradeControls, moves: readonly ValorOrgMove[], labelOf: (id: string) => string): HTMLElement {
+  const { plan, main, run, start, stop, pick } = controls;
+  const experience = plan === 'xp';
   const button = (text: string, look: string, press: () => void): HTMLElement => {
     const one = h('button', `btn ${look} btn-sm`, text) as HTMLButtonElement;
     one.type = 'button';
@@ -58,21 +62,21 @@ function tradeCard(controls: TradeControls, { heroes, moves }: ValorOrgReport, l
       h('div', 'vt-buttons', button(L`Parar`, 'btn-secondary', stop)),
     );
   }
-  const last = run !== null && run.heroes === heroes ? run : null;
+  const last = run !== null && run.plan === plan && run.main === main ? run : null;
   const chosen = chosenOf(controls);
   const teams = controls.choices.some(({ trades }) => trades.some(({ aGives, bGives }) => [...aGives, ...bGives].some(({ move }) => !moves[move].spare)));
   return card(
     L`Montar as trocas`,
     null,
     last?.error ? notice('warn', last.error) : last?.status === 'done' ? notice('good', last.step === 'apply' ? L`Pronto: os times estão montados.` : L`Pronto: as trocas foram feitas.`) : last?.status === 'stopped' ? notice('warn', L`Parei onde você pediu. Dá para continuar daqui.`) : null,
-    h('p', 'sv-dim', L`Eu solto as peças, abro a troca e coloco tudo. Você só confere e confirma nas duas contas, no jogo. No fim, equipo os times.`),
+    h('p', 'sv-dim', experience ? L`Eu tiro os heróis do time, abro a troca e coloco todos. Você só confere e confirma nas duas contas, no jogo. No fim, monto o time de quem mandou.` : L`Eu solto as peças, abro a troca e coloco tudo. Você só confere e confirma nas duas contas, no jogo. No fim, equipo os times.`),
     controls.choices.length > 1 && chosen ? choices(controls.choices.map(({ step }) => ({ value: step, label: stepName(step, teams) })), chosen.step, pick, L`O que trocar`) : null,
     chosen ? costOf(chosen, labelOf) : null,
     h(
       'div',
       'vt-buttons',
       chosen ? button(chosen.trades.length === 1 ? L`Montar 1 troca` : L`Montar ${chosen.trades.length} trocas`, 'btn-primary', () => start(chosen.step)) : null,
-      button(last || chosen ? L`Equipar com o que já chegou` : L`Equipar os times`, 'btn-secondary', () => start('apply')),
+      button(experience ? L`Montar o time de quem mandou` : last || chosen ? L`Equipar com o que já chegou` : L`Equipar os times`, 'btn-secondary', () => start('apply')),
     ),
   );
 }
@@ -110,7 +114,7 @@ export function orgView(report: ValorOrgReport, gone: readonly string[], closed:
     closed.length > 0 ? notice('warn', L`Não entraram nesta análise: ${closed.map(labelOf).join(', ')}.`) : null,
     noVip.length > 0 && total > 0 ? notice('warn', L`O jogo só deixa trocar entre contas com VIP. Sem VIP agora: ${noVip.join(', ')}.`) : null,
     total === 0 ? notice('good', L`As contas já estão bem divididas: não há nada para trocar.`) : null,
-    total > 0 ? tradeCard(trades, report, labelOf) : null,
+    total > 0 ? tradeCard(trades, report.moves, labelOf) : null,
     total > 0 ? balance(report) : null,
     h('h3', 'pn-title', L`Como cada conta fica`),
     ...report.accounts.map((account, at) => accountCard(account, at, report.moves, labelOf)),
@@ -191,7 +195,8 @@ function accountCard({ profileId, team, score, level, bag, held, feeds, thrift }
 /** Who to spend for the EXP: the best transfer the account has, or what each one would give. */
 function feedNote({ toName, level, from, id, name, r, donorLevel, uses = [], options }: ValorOrgFeed, labelOf: (id: string) => string): HTMLElement {
   const owned = options.filter((option) => option.owned > 0);
-  const shown = owned.length > 0 ? owned : options;
+  // With none in the bag, only the ones that gold buys.
+  const shown = owned.length > 0 ? owned : options.filter(({ percent }) => percent <= 30);
   // The map team is the one being changed; from the others the person has to take it by hand.
   const others = uses.filter((use) => use !== 'team' && use !== 'preset');
   return h(
@@ -214,7 +219,7 @@ function heroLines({ name, r, level, id, from, fresh, abilities, pieces }: Valor
 }
 
 /** One trade: what each side gives, and what only passes through on its way to a third account. */
-function tradeLines({ a, b, aGives, bGives }: ValorTradeChoice['trades'][number], at: number, moves: readonly ValorOrgMove[], labelOf: (id: string) => string): HTMLElement {
+export function tradeLines({ a, b, aGives, bGives }: ValorTradeChoice['trades'][number], at: number, moves: readonly ValorOrgMove[], labelOf: (id: string) => string): HTMLElement {
   const line = ({ move, then, origin }: ValorTradeRef): HTMLElement => moveLine(moves[move], then ? L`depois segue para ${labelOf(then)}` : origin ? L`veio de ${labelOf(origin)}` : '');
   const side = (id: string, list: readonly ValorTradeRef[]): Array<HTMLElement | null> => (list.length === 0 ? [] : [h('span', 'pn-label', L`${labelOf(id)} envia`), ...list.map(line)]);
   return card(`${labelOf(a)} ⇄ ${labelOf(b)}`, L`Troca ${at}`, h('div', 'pn-lines', ...side(a, aGives), ...side(b, bGives)));

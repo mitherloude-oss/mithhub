@@ -11,7 +11,7 @@ type Raw = Record<string, any>; // eslint-disable-line @typescript-eslint/no-exp
  * not exist breaks it, and an empty place does not.
  */
 const GAME = `
-const AGENTS = Array.from({ length: 9 }, (_, i) => ({ id: 'h' + i, name: 'Heroi' + i, role: 'dps', abil: [0, 1, 2].map((k) => ({ n: 'hab' + k })) }));
+const AGENTS = Array.from({ length: 9 }, (_, i) => ({ id: 'h' + i, name: 'Heroi' + i, role: i === 1 || i === 8 ? 'dps' : 'tank', abil: [0, 1, 2].map((k) => ({ n: 'hab' + k })) }));
 const ITEM_NAMES = { arma: ['espada'], mouse: ['couraca'] }, inm = (n) => n;
 const SLOT_NAME = { arma: 'Arma', mouse: 'Peitoral' }, STAT_NAME = { atk: 'Ataque' }, ABIL_MODS = {}, IDOLS = {}, RF = { BON: [0, .03, .06, .09, .13, .17, .22, .28, .36, .45] };
 const PET = { SC: [1, 2, 3, 4, 5, 6, 7], TEAM: { gold: 1 } }, CAL = { N: 2000 }, STEP = 1, CAMP_SIM_MAX = 5, BOSS_WORTHY = 9;
@@ -30,6 +30,9 @@ function tpSnap(h) { return { a: h.a, p: worth(h) }; }
 function partyPower() { return S.party.map((id) => heroMap.get(id)).filter(Boolean).reduce((sum, h) => sum + worth(h), 0); }
 function recPow(s) { return 1000 + s * 10; }
 function xpFrontMul() { return 1; }
+const XFER = { xp20: .2, xp30: .3, xp50: .5 }, XFER_GOLD = { xp20: { p: 400, day: 3 }, xp30: { p: 800, day: 2 } };
+function heroTotXp(h) { return Math.max(h.txp || 0, (h.lv - 1) * 1e5 + (h.xp || 0)); }
+function addHeroXp(h, x) { h.txp = heroTotXp(h) + x; h.lv = 1 + Math.floor(h.txp / 1e5); h.xp = h.txp % 1e5; }
 function campSim() {}
 function startBattle(mode, { A, s }) { B = { A, s, time: 0, endT: 1, result: '', rw: null, enemies: [], heroes: A.map((h) => ({ a: h.a, rp: { dmg: h.p, heal: 0, shield: 0, taken: 0, deaths: 0 } })) }; }
 function battleTick() {
@@ -57,7 +60,7 @@ self.Worker = class {
 `;
 
 /** Runs one tool of src/sim to its end, as the app does, and gives back its answer. */
-export function runSim(entry: 'triagem.js' | 'pets.js' | 'fases.js', args: string[], files: Record<string, string>): Promise<Raw> {
+export function runSim(entry: 'triagem.js' | 'pets.js' | 'fases.js' | 'carregador.js', args: string[], files: Record<string, string>): Promise<Raw> {
   const folder = path.join(__dirname, '..', 'sim');
   const sources = Object.fromEntries(fs.readdirSync(folder).map((name) => [name, fs.readFileSync(path.join(folder, name), 'utf8')]));
   return new Promise((resolve, reject) => {

@@ -1,6 +1,6 @@
 import { altKey, BLOCK, hasVip, heroUses, itemUses, MIN_RARITY, RESERVE_MS, saveWithoutMoves, tradable, TRADE_MAX, type ValorAltMove, type ValorAltScore } from './valor-alt';
 import { heroTotalXp, levelWith } from './valoridle-actions';
-import { valorAbilityNames, valorHeroName, valorItemName, valorSlotName } from './valoridle-export';
+import { valorAbilityNames, valorHeroName, valorHeroRole, valorItemName, valorSlotName } from './valoridle-export';
 import { VALOR_RULES } from './valoridle-rules-data';
 import type { ValorSetup } from './valoridle-swaps';
 
@@ -108,8 +108,10 @@ const LOW_LEVEL = 10;
 const NEAR_LEVELS = 3;
 /** The game does not let a Divine hero be the one that is spent. */
 const DIVINE = 7;
-/** The transfers sold in the game's shop. */
-const TRANSFERS = ['xp20', 'xp50', 'xp80'] as const;
+/** A rarer one is worth more whole than spent, though the game would take it. */
+const GIVE_RARITY = 5;
+/** Every transfer of the game. Gold buys the ones up to 30%; the others come from prizes, packs and diamonds. */
+const TRANSFERS = ['xp10', 'xp20', 'xp30', 'xp50', 'xp80'] as const;
 
 /** The last answer of each way to split: only the pieces, or heroes too. */
 export interface ValorOrgReports {
@@ -208,9 +210,9 @@ export class ValorShare {
   }
 
   /**
-   * The strongest hero left over for each one that ends far below its team. The first accounts choose
-   * first, and inside one, who is furthest behind. The game wants a giver that is not rarer than who
-   * receives, and one that comes from another account has to be something it lets out.
+   * The strongest hero left over for the DPS, and then for each one that ends far below its team: EXP on the one that
+   * carries is worth more than spread. The first accounts choose first. The game takes a giver of any rarity,
+   * and one that comes from another account has to be something it lets out.
    */
   private feeds(now: number): Map<Thing, { at: number; hero: Thing }> {
     if (this.feeding) return this.feeding;
@@ -221,9 +223,10 @@ export class ValorShare {
     for (const at of this.sources.keys()) {
       const team = this.things.filter((thing) => thing.kind === 'hero' && this.owner.get(thing) === at);
       const goal = this.level(at);
-      for (const hero of team.filter((one) => goal - level(one) >= LOW_LEVEL).sort((a, b) => level(a) - level(b))) {
+      const carry = team.filter((one) => valorHeroRole(one.raw.a) === 'DPS').sort((a, b) => level(b) - level(a))[0];
+      for (const hero of team.filter((one) => one === carry || goal - level(one) >= LOW_LEVEL).sort((a, b) => Number(b === carry) - Number(a === carry) || level(a) - level(b))) {
         const donor = free
-          .filter((one) => !feeding.has(one) && num(one.raw.r) <= num(hero.raw.r) && (one.at === at ? !(one.raw.vs && num(one.raw.vl) > now) : tradable(one.raw)))
+          .filter((one) => !feeding.has(one) && num(one.raw.r) <= Math.max(GIVE_RARITY, num(hero.raw.r)) && (one.at === at ? !(one.raw.vs && num(one.raw.vl) > now) : tradable(one.raw)))
           // One that is already there saves a trade: it only loses to one that takes the hero clearly further.
           .sort((a, b) => reach(b, hero) + NEAR_LEVELS * Number(b.at === at) - reach(a, hero) - NEAR_LEVELS * Number(a.at === at) || heroTotalXp(b.raw) - heroTotalXp(a.raw))[0];
         if (donor && reach(donor, hero) - level(hero) >= LOW_LEVEL) feeding.set(donor, { at, hero });
@@ -330,7 +333,7 @@ export class ValorShare {
 export const orgKey = ({ from, kind, id }: Pick<ValorOrgMove, 'from' | 'kind' | 'id'>): string => `${from} ${altKey(kind, id)}`;
 
 /** Trades already made: what had to leave this account is no longer in it. */
-export function orgGone(report: ValorOrgReport, profileId: string, text: string): string[] {
+export function orgGone(report: Pick<ValorOrgReport, 'moves'>, profileId: string, text: string): string[] {
   const mine = report.moves.filter(({ from }) => from === profileId);
   if (mine.length === 0) return [];
   const save = dict(JSON.parse(text));
@@ -340,7 +343,7 @@ export function orgGone(report: ValorOrgReport, profileId: string, text: string)
 }
 
 /** Things of the report that are in this account only on their way to another: the round stopped before the trade that takes them on. */
-export function orgPassing(report: ValorOrgReport, profileId: string, text: string): string[] {
+export function orgPassing(report: Pick<ValorOrgReport, 'moves'>, profileId: string, text: string): string[] {
   const moves = report.moves.filter(({ from, to, mark }) => mark && from !== profileId && to !== profileId);
   if (moves.length === 0) return [];
   const save = dict(JSON.parse(text));

@@ -1,9 +1,10 @@
 import { hasVip } from '../shared/valor-alt';
 import { L } from '../shared/messages';
-import type { ValorOrgMove, ValorOrgReport } from '../shared/valor-org';
-import { nickOf, numberOf, sameNick, setupToday, thingToGive, tradeBatches, type ValorTradePage, type ValorTradePlaced, type ValorTradePut, type ValorTradeRun, type ValorTradeStep } from '../shared/valor-trade';
+import { setupByMark } from '../shared/valor-help';
+import type { ValorOrgMove, ValorOrgSetup } from '../shared/valor-org';
+import { nickOf, numberOf, sameNick, setupToday, teamWithout, thingToGive, tradeBatches, type ValorTradePage, type ValorTradePlaced, type ValorTradePlanKind, type ValorTradePut, type ValorTradeRun, type ValorTradeSource, type ValorTradeStep } from '../shared/valor-trade';
 import type { ValorTradeBatch, ValorTradeMove } from '../shared/valor-trade-plan';
-import type { ValorAction } from '../shared/valoridle-swaps';
+import { emptySlots, fillGaps, setupOfSave, type ValorAction } from '../shared/valoridle-swaps';
 import type { ValorGameDeps } from './valor-actions';
 import { applyValorSetup, assertValorReady, freshValorSave } from './valor-apply';
 
@@ -36,10 +37,12 @@ const PUT_GAP_MS = 1_200;
 
 class Stopped extends Error {}
 
-/** Puts the trades of an "Organizar todas" answer together, one at a time, and waits for the person to confirm each. */
+/** Puts the trades of an "Organizar todas" answer, or of "Passar XP" with other accounts, together, one at a time, and waits for the person to confirm each. */
 export class ValorTrades {
   private run: ValorTradeRun | null = null;
   private stopping = false;
+  /** The team of each account from which a hero or a piece was taken out, until the round ends. */
+  private readonly before = new Map<string, ValorOrgSetup>();
 
   constructor(private readonly deps: Deps) {}
 
@@ -56,13 +59,15 @@ export class ValorTrades {
   }
 
   /** One round. It never throws: what went wrong is in the state, where the person is looking. */
-  async start(report: ValorOrgReport, gone: readonly string[], step: ValorTradeStep, away: Readonly<Record<string, string>> = {}): Promise<void> {
+  async start(report: ValorTradeSource, gone: readonly string[], step: ValorTradeStep, away: Readonly<Record<string, string>> = {}, plan: ValorTradePlanKind = 'items'): Promise<void> {
     if (this.busy) return;
     this.stopping = false;
     const batches = tradeBatches(report, gone, step, away);
-    this.run = { step, heroes: report.heroes, status: 'placing', at: 0, total: batches.length, a: '', b: '', error: null };
+    this.run = { step, plan, main: report.accounts[0]?.profileId ?? '', status: 'placing', at: 0, total: batches.length, a: '', b: '', error: null };
     this.tell({});
+    this.before.clear();
     try {
+      if (report.clear) await this.clear(report, batches);
       for (const [i, batch] of batches.entries()) {
         this.tell({ status: 'placing', at: i + 1, a: batch.a, b: batch.b });
         // Always in the order of the profiles: two rounds can never hold each other.
@@ -70,10 +75,15 @@ export class ValorTrades {
       }
       // Only leftovers were traded: the teams are as the person left them.
       const teams = batches.some(({ aGives, bGives }) => [...aGives, ...bGives].some(({ spare }) => !spare));
-      if (teams || step === 'main' || step === 'team' || step === 'apply') await this.dress(report, step === 'main');
+      if (report.clear) {
+        // The main account has its own button for the team; here only who gave gets one, when it was found.
+        if (report.accounts.some(({ setup }) => setup)) await this.dress(report, false);
+      } else if (teams || step === 'main' || step === 'team' || step === 'apply') await this.dress(report, step === 'main');
       this.tell({ status: 'done' });
     } catch (error) {
-      this.tell({ status: 'stopped', error: error instanceof Stopped ? null : error instanceof Error ? error.message : String(error) });
+      const bare = await this.putBack();
+      const why = error instanceof Stopped ? null : error instanceof Error ? error.message : String(error);
+      this.tell({ status: 'stopped', error: [why, ...bare].filter(Boolean).join(' ') || null });
     }
   }
 
@@ -214,6 +224,7 @@ export class ValorTrades {
       const thing = thingToGive(save, move);
       if (!thing) break;
       if (!thing.slot) return numberOf(save, move.kind, thing.mark)!;
+      this.remember(id, save);
       await this.deps.press(id, { act: 'eqRemove', h: thing.wornBy, slot: thing.slot } as ValorAction);
       await this.rest(LOOK_MS);
     }
@@ -241,8 +252,60 @@ export class ValorTrades {
     throw new Error(L`Esperei 15 minutos e a troca não foi confirmada. Ela continua aberta no jogo: confirme ou cancele, e depois continue daqui.`);
   }
 
+  /** Who is about to leave gets out of the map team first, with another hero in the place: nothing else of the account changes. */
+  private async clear(report: ValorTradeSource, batches: readonly ValorTradeBatch[]): Promise<void> {
+    const leaving = batches.flatMap(({ aGives, bGives }) => [...aGives, ...bGives]).filter(({ kind }) => kind === 'hero');
+    for (const { profileId, setup } of report.accounts) {
+      const mine = leaving.filter(({ from }) => from === profileId);
+      if (mine.length === 0) continue;
+      if (this.stopping) throw new Stopped();
+      this.tell({ status: 'placing', a: '', b: '' });
+      await this.deps.runExclusive(profileId, async () => {
+        const save = await freshValorSave(this.deps, profileId);
+        const team = teamWithout(save, mine, setup);
+        if (!team) return;
+        this.remember(profileId, save);
+        if (team.empty > 0) throw new Error(L`${this.deps.labelOf(profileId)}: não há outro herói para pôr no lugar de quem sai do time.`);
+        await applyValorSetup(this.deps, profileId, team.setup);
+      });
+    }
+  }
+
+  /** How the account was before the round touched it: only the first time counts. */
+  private remember(profileId: string, save: string): void {
+    const now = this.before.has(profileId) ? null : setupOfSave(save);
+    if (now) this.before.set(profileId, setupByMark(save, now));
+  }
+
+  /**
+   * The round stopped: every account it touched gets back the team it had, with what is still there; a place whose
+   * piece already left, or waits inside an open trade, takes the best idle one. Answers what could not be filled.
+   */
+  private async putBack(): Promise<string[]> {
+    const bare: string[] = [];
+    for (const [profileId, team] of this.before) {
+      const label = this.deps.labelOf(profileId);
+      try {
+        await this.deps.runExclusive(profileId, async () => {
+          // With the game waiting for a person, nothing is pressed.
+          await assertValorReady(this.deps, profileId);
+          await applyValorSetup(this.deps, profileId, setupToday(await freshValorSave(this.deps, profileId), team).setup);
+          const gaps = fillGaps(await freshValorSave(this.deps, profileId));
+          if (gaps) await applyValorSetup(this.deps, profileId, gaps);
+        });
+      } catch (error) {
+        console.error('[valoridle] the team of before was not put back:', error instanceof Error ? error.message : error);
+      }
+      const save = await this.deps.read(profileId).catch(() => null);
+      const count = save ? emptySlots(JSON.parse(save) as Record<string, unknown>).length : 0;
+      if (count > 0) bare.push(L`Vagas de peça vazias em ${label}: ${count}.`);
+    }
+    this.before.clear();
+    return bare;
+  }
+
   /** The final team of each account, with what is already there. */
-  private async dress(report: ValorOrgReport, onlyMain: boolean): Promise<void> {
+  private async dress(report: ValorTradeSource, onlyMain: boolean): Promise<void> {
     const wanted = report.accounts.filter(({ setup }) => setup);
     if (wanted.length === 0) throw new Error(L`Esta análise é de uma versão antiga e não guardou os times: analise de novo para eu montar.`);
     let missing = 0;
@@ -254,6 +317,8 @@ export class ValorTrades {
         const today = setupToday(await freshValorSave(this.deps, profileId), setup!, report.moves.filter(({ from }) => from === profileId), onlyMain && i > 0);
         if (!onlyMain || i === 0) missing += today.missing;
         await applyValorSetup(this.deps, profileId, today.setup);
+        // This is its team now: an error in the next account, or a missing piece, does not bring the old one back.
+        this.before.delete(profileId);
       });
     }
     if (missing > 0) throw new Error(L`Montei os times com o que já chegou. Ainda faltam ${missing} peças ou heróis das trocas.`);

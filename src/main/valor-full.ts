@@ -1,8 +1,9 @@
 import { valorHeroName, valorPetText } from '../shared/valoridle-export';
-import { parseValorSetup, saveWithSetup, setupOfSave, type ValorSetup } from '../shared/valoridle-swaps';
+import { grownSave } from '../shared/valor-help';
+import { parseValorSetup, saveFilled, saveWithSetup, setupOfSave, type ValorSetup } from '../shared/valoridle-swaps';
 
 /** Runs one of the simulator's tools over a save and gives back its text. */
-export type ValorLabRun = (entry: 'triagem.js' | 'pets.js', args: string[], files: Record<string, string>) => Promise<string>;
+export type ValorLabRun = (entry: 'triagem.js' | 'pets.js' | 'carregador.js', args: string[], files: Record<string, string>) => Promise<string>;
 
 /** Searches in one analysis; past this time no other one starts, or a slow PC would take an hour. */
 const MAX_PASSES = 3;
@@ -55,6 +56,23 @@ function petSteps(before: string, after: string): string[] {
 }
 
 /**
+ * The account with the levels each hero would really have in a week, or null when that could not be measured. With everybody
+ * at the same level, a hero at level 1 takes the place of a trained one: on 29/12/2026, in account 2, that search ended in
+ * 18.6k EXP per minute after a week and this one in 23.1k. Pieces placed by hand still reached 26.5k.
+ */
+async function nextWeek(save: string, run: ValorLabRun, stopped: () => boolean): Promise<{ from: string; grow: (text: string) => string } | null> {
+  try {
+    const from = saveFilled(save);
+    const gains = Number(dict(JSON.parse(await run('carregador.js', ['--medir', 'times', '--so-hoje'], { save: from, times: JSON.stringify({ xpDia: 0, times: [] }) }))).sete);
+    return gains > 0 ? { from, grow: (text) => grownSave(text, gains) } : null;
+  } catch (error) {
+    if (stopped()) throw error;
+    console.error('[valoridle] the pace of the team was not measured, everybody fights at the same level:', error instanceof Error ? error.message : error);
+    return null;
+  }
+}
+
+/**
  * Heroes, skills, items and pets in one list. Each search starts from the team the one before chose,
  * with the pets already on it, until one of them changes nothing: whoever applies the list and asks
  * again starts exactly there, and gets no new changes unless the account changed.
@@ -63,7 +81,9 @@ export async function analyzeWholeAccount(save: string, run: ValorLabRun, option
   const clock = options.now ?? Date.now;
   const begin = clock();
   const hasPets = Object.keys(dict(dict(JSON.parse(save)).pets)).length > 0;
-  let team = save;
+  const week = await nextWeek(save, run, options.stopped);
+  const real = week ? ['--real'] : [];
+  let team = week ? week.grow(week.from) : save;
   let last: Dict | null = null;
   let memory: string | null = null;
   let settled = false;
@@ -71,14 +91,15 @@ export async function analyzeWholeAccount(save: string, run: ValorLabRun, option
   for (let pass = 1; pass <= MAX_PASSES && (pass === 1 || clock() - begin < NEW_PASS_MS); pass += 1) {
     try {
       const from = keyOf(team);
-      const text = await run('triagem.js', [...options.args, '--memoria', 'memoria'], { save: team, memoria: memory ?? options.memory });
+      // The fights of other levels do not serve: the memory is only for when everybody has the same.
+      const text = week ? await run('triagem.js', [...options.args, ...real], { save: team }) : await run('triagem.js', [...options.args, '--memoria', 'memoria'], { save: team, memoria: memory ?? options.memory });
       const answer = dict(JSON.parse(text));
-      if (typeof answer.memoria === 'string') memory = answer.memoria;
+      if (!week && typeof answer.memoria === 'string') memory = answer.memoria;
       delete answer.memoria;
       last = answer;
       const chosen = parseValorSetup(text);
       if (chosen) team = saveWithSetup(team, chosen) ?? team;
-      if (hasPets && keyOf(team) !== petsSeenOn) team = await withBestPets(team, run);
+      if (hasPets && keyOf(team) !== petsSeenOn) team = await withBestPets(team, run, real);
       petsSeenOn = keyOf(team);
       if (petsSeenOn === from) {
         settled = true;
@@ -94,19 +115,28 @@ export async function analyzeWholeAccount(save: string, run: ValorLabRun, option
   if (!last) throw new Error('no result');
   if (keyOf(team) === keyOf(save)) return { text: JSON.stringify({ ...last, passos: [], refino: [], duelos: [], convergiu: settled }), memory };
   // The numbers and the list are of the last team against the one of today, in the same fights.
-  const report = dict(JSON.parse(await run('triagem.js', ['--itens', 'nada', '--herois', 'nada', '--times', 'times', '--sempre'], { save, times: JSON.stringify([teamOf(team)]) })));
+  const against = (text: string, more: string[], files: Record<string, string> = {}): Promise<string> => run('triagem.js', ['--itens', 'nada', '--herois', 'nada', '--times', 'times', '--sempre', ...more], { save: text, times: JSON.stringify([teamOf(team)]), ...files });
+  // Who comes in against who goes out is said with the levels of today, not the ones of the fights.
+  const levels = JSON.stringify(list(dict(JSON.parse(save)).heroes).map((hero) => [Number(hero.id), Number(hero.lv) || 1]));
+  const report = dict(JSON.parse(week ? await against(week.grow(save), [...real, '--niveis', 'niveis'], { niveis: levels }) : await against(save, [])));
+  if (week) {
+    // And at the level and refine of today, which is what the person sees after applying.
+    const today = await against(save, [...real, '--rf', '0', '--rapido']).then((text) => dict(JSON.parse(text)), () => null);
+    if (today) report.agora = { hoje: today.hoje, depois: today.depois, baixos: [] };
+    report.semana = true;
+  }
   const { fora, explica, paradas, caros, cortes, ranking } = last;
   const steps = Array.isArray(report.passos) ? report.passos : [];
   return { text: JSON.stringify({ ...report, passos: [...steps, ...petSteps(save, team)], fora, explica, paradas, caros, cortes, ranking, convergiu: settled }), memory };
 }
 
 /** The pets for XP and the ones for the boss fight each other and the ones of today; the best stays. */
-async function withBestPets(save: string, run: ValorLabRun): Promise<string> {
+async function withBestPets(save: string, run: ValorLabRun, real: readonly string[]): Promise<string> {
   const plans = dict(JSON.parse(await run('pets.js', [], { save })));
   const options = [petTeam(save, plans.xp), petTeam(save, plans.chefe)].filter((one) => one !== null);
   const rivals = options.filter((one) => !one.fills);
   if (rivals.length > 0) {
-    const judged = parseValorSetup(await run('triagem.js', ['--itens', 'nada', '--herois', 'nada', '--times', 'times'], { save, times: JSON.stringify(rivals.map((one) => one.team)) }));
+    const judged = parseValorSetup(await run('triagem.js', ['--itens', 'nada', '--herois', 'nada', '--times', 'times', ...real], { save, times: JSON.stringify(rivals.map((one) => one.team)) }));
     const best = judged && saveWithSetup(save, judged);
     if (best && keyOf(best) !== keyOf(save)) return best;
   }

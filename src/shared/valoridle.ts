@@ -1,9 +1,12 @@
 import type { ValorOrgReports } from './valor-org';
-import type { ValorTradeChoice, ValorTradeRun } from './valor-trade';
+import type { ValorTradeChoice, ValorTradeRun, ValorTradePlanKind } from './valor-trade';
 import { altStock, type ValorAltGives, type ValorAltReport } from './valor-alt';
+import { valorBase, type ValorBaseSlot } from './valor-base';
+import type { ValorCarryReport } from './valor-carry';
 import type { ValorWorth } from './valor-worth';
 import { bestChestStage, chestPowerLimit, chestStillDrops, isValorBoss } from './valor-stages';
-import { valorStageName, valorHeroName, valorItemName, valorPetText } from './valoridle-export';
+import { valorStageName, valorHeroName, valorItemName, valorPetText, valorSlotName } from './valoridle-export';
+import { emptySlots } from './valoridle-swaps';
 
 /** Read-only overview of a ValorIdle save: counters only, never the account id. */
 export interface ValorIdleSummary {
@@ -16,6 +19,12 @@ export interface ValorIdleSummary {
   advancing: boolean;
   stage: number;
   partyLevel: number;
+  /** How many levels the strongest of the team is above the middle of the others: a big one is a hero carrying. */
+  lead: number;
+  /** Places of the team without a piece: whose, and which. */
+  bare: Array<{ hero: string; slot: string }>;
+  /** The formation of the top of the server, with who of this account takes each place. */
+  base: ValorBaseSlot[];
   /** Total experience of the strongest hero: only goes up, so days can be compared. */
   totalXp: number;
   xpPerMinute: number;
@@ -130,6 +139,8 @@ export interface ValorAnalysisResult {
   overBudget?: string[];
   /** False when the search ended before running out of changes: asking again may find more. */
   settled?: boolean;
+  /** The fights used the levels of a week from now, and not the same level for everybody. */
+  inAWeek?: boolean;
   /** Places of the team with nobody: the analysis only swaps, so it does not fill them. */
   emptyPlaces?: number;
   /** Balance in diamonds and gold, and what the suggested buys cost in each. */
@@ -167,6 +178,16 @@ export interface ValorTransfer {
   toLabel: string;
   fromLevel: number;
   toLevel: number;
+  /** The Transferência this one asks for; without it, the best of the bag. */
+  percent?: number;
+  /** Comes from another account: the game's mark, that finds it here after the trade; that account and its `orgKey` there. */
+  mark?: string;
+  /** The one that receives came in a trade too. */
+  toMark?: string;
+  from?: string;
+  key?: string;
+  /** 1: with a Transferência that the shop only sells tomorrow. */
+  day?: number;
 }
 
 /** A hero that comes in against the one that leaves. */
@@ -181,8 +202,8 @@ export interface ValorDuel {
   winsFrom: number | null;
 }
 
-/** What the analysis looks at: the whole account ('new'), only its heroes, items or pets, the Market or the stages. */
-export const VALOR_ANALYSES = ['new', 'heroes', 'items', 'pets', 'market', 'worth', 'stages', 'alt', 'org', 'orgItems', 'refine'] as const;
+/** What the analysis looks at: the whole account ('new'), only its heroes, items or pets, the Market, the stages or who passes EXP to whom ('carry'; 'carryAll' with the accounts below sending heroes). */
+export const VALOR_ANALYSES = ['new', 'heroes', 'items', 'pets', 'market', 'worth', 'stages', 'alt', 'org', 'orgItems', 'refine', 'carry', 'carryAll'] as const;
 export type ValorAnalysisKind = (typeof VALOR_ANALYSES)[number];
 
 export const VALOR_PET_GOALS = ['xp', 'boss'] as const;
@@ -281,6 +302,8 @@ export interface ValorAnalysisState {
   pets: (Record<ValorPetGoal, ValorPetPlan> & { applied: ValorPetGoal | null }) | null;
   /** Which pieces pay the most at +6. */
   refine: ValorRefineReport | null;
+  /** One DPS carrying the team: who gives it EXP, and the numbers at the real levels. Its team is in `result`. */
+  carry: ValorCarryReport | null;
   /** What the other accounts would give to this one, and what it costs them. */
   alt: ValorAltReport | null;
   /** Accounts that are no longer as that analysis saw them. */
@@ -292,7 +315,7 @@ export interface ValorAnalysisState {
   /** Of those, the ones that stopped halfway, and the account each one is in. */
   orgAway: Record<string, string>;
   /** What the person can ask to be traded, already planned with the fewest diamonds. */
-  orgTrades: { items: ValorTradeChoice[]; heroes: ValorTradeChoice[] };
+  orgTrades: Record<ValorTradePlanKind, ValorTradeChoice[]>;
   /** Simulated chance of the team of today against the boss of the frontier. */
   boss: { stage: number; wins: number } | null;
   swaps: ValorSwapState;
@@ -308,6 +331,8 @@ export interface ValorIdleSnapshot {
   readingMarket: { profileId: string; read: number } | null;
   /** The trades the hub is putting together, or how the last round ended. */
   trading: ValorTradeRun | null;
+  /** Which accounts send EXP to each one, by the order of the profiles; one that gets from nobody has no entry. */
+  senders: Record<string, string[]>;
 }
 
 export function emptyValorAnalysis(): ValorAnalysisState {
@@ -321,6 +346,7 @@ export function emptyValorAnalysis(): ValorAnalysisState {
     resultKind: null,
     market: null,
     stages: null,
+    carry: null,
     worth: null,
     pets: null,
     refine: null,
@@ -329,7 +355,7 @@ export function emptyValorAnalysis(): ValorAnalysisState {
     org: { items: null, heroes: null },
     orgGone: [],
     orgAway: {},
-    orgTrades: { items: [], heroes: [] },
+    orgTrades: { items: [], heroes: [], xp: [] },
     boss: null,
     swaps: { status: 'idle', left: 0, total: 0, canUndo: false, error: null },
     moving: null,
@@ -397,12 +423,17 @@ export function summarizeValorSave(text: string): ValorIdleSummary | null {
       chestPower: chestPowerLimit(stage),
     }))
     .sort((a, b) => b.xpPerMinute - a.xpPerMinute);
+  const levels = heroes.filter((hero) => party.has(hero.id)).map((hero) => num(hero.lv)).sort((a, b) => b - a);
+  const rest = levels.slice(1);
   return {
     savedAt: time(save.savedAt),
     frontier,
     advancing: prog.auto === true,
     stage: num(prog.cur),
-    partyLevel: Math.max(0, ...heroes.filter((hero) => party.has(hero.id)).map((hero) => num(hero.lv))),
+    partyLevel: levels[0] ?? 0,
+    bare: emptySlots(save).map(({ heroId, slot }) => ({ hero: valorHeroName(heroes.find((hero) => hero.id === heroId)?.a), slot: valorSlotName(slot) })),
+    base: valorBase(heroes, party),
+    lead: rest.length > 0 ? Math.round(levels[0] - (rest[(rest.length - 1) >> 1] + rest[rest.length >> 1]) / 2) : 0,
     totalXp: Math.max(0, ...heroes.map((hero) => num(hero.txp))),
     xpPerMinute: Math.round(num(stats.xpRate) * 60),
     goldPerMinute: Math.round(num(stats.goldRate) * 60),
@@ -604,6 +635,7 @@ export function parseValorAnalysis(text: string, finishedAt: number, seconds: nu
     carries: lines(raw.carrega),
     overBudget: lines(raw.caros),
     settled: raw.convergiu !== false,
+    inAWeek: raw.semana === true,
     emptyPlaces: num(raw.vazias),
     balance: typeof raw.saldo === 'string' && raw.saldo ? raw.saldo : undefined,
     spareItems: lines(raw.paradas),

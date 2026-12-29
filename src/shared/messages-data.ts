@@ -463,6 +463,7 @@ export const MESSAGES: Readonly<Record<string, readonly [en: string, es: string]
   "A análise dos heróis terminou": ["The hero analysis is done", "El análisis de los héroes terminó"],
   "A análise dos itens terminou": ["The item analysis is done", "El análisis de los objetos terminó"],
   "A análise dos pets terminou": ["The pets analysis is done", "El análisis de las mascotas terminó"],
+  "O plano de passar XP está pronto": ["The plan to pass XP is ready", "El plan para pasar XP está listo"],
   "A simulação das fases terminou": ["The stage simulation is done", "La simulación de las fases terminó"],
   "A análise do Mercado terminou": ["The Market analysis is done", "El análisis del Mercado terminó"],
   "Os preços dos seus heróis e itens estão prontos": ["The prices of your heroes and items are ready", "Los precios de tus héroes y objetos están listos"],
@@ -494,4 +495,10 @@ export const MESSAGES: Readonly<Record<string, readonly [en: string, es: string]
   "a troca não abriu.": ["the trade did not open.", "el intercambio no se abrió."],
   "{0}: a troca não apareceu nesta conta.": ["{0}: the trade did not show up in this account.", "{0}: el intercambio no apareció en esta cuenta."],
   "Espero a análise de outra conta terminar para simular os chefes desta. O time segue lutando onde está.": ["Waiting for another account's analysis to end before simulating the bosses of this one. The team keeps fighting where it is.", "Espero a que termine el análisis de otra cuenta para simular los jefes de esta. El equipo sigue peleando donde está."],
+  "Esta conta não recebe XP das outras: quem recebe são as primeiras da lista de perfis.": ["This account gets no EXP from the others: the first ones in the profile list are the ones that do.", "Esta cuenta no recibe EXP de las demás: la reciben las primeras de la lista de perfiles."],
+  "Abra no hub as contas que mandam XP: nenhuma delas está aberta agora.": ["Open in the hub the accounts that send EXP: none of them is open now.", "Abre en el hub las cuentas que envían EXP: ninguna está abierta ahora."],
+  "{0}: não há outro herói para pôr no lugar de quem sai do time.": ["{0}: there is no other hero to take the place of the one leaving the team.", "{0}: no hay otro héroe para poner en el lugar del que sale del equipo."],
+  "Vagas de peça vazias em {0}: {1}.": ["Empty gear slots in {0}: {1}.", "Huecos de equipo vacíos en {0}: {1}."],
+  "Não há peça solta para as vagas vazias desta conta.": ["There is no spare gear for the empty slots of this account.", "No hay equipo suelto para los huecos vacíos de esta cuenta."],
+  "Um herói do time está em expedição: preencha as vagas quando ele voltar.": ["A hero of the team is on an expedition: fill the empty places when it comes back.", "Un héroe del equipo está en expedición: llena los huecos cuando vuelva."],
 };

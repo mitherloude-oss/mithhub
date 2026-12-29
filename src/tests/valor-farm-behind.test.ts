@@ -97,15 +97,19 @@ describe('the farm simulates behind the person', () => {
       open();
       await tick();
       // Stopped right at its start; the person's analysis took the simulator, without an error.
-      assert.deepEqual(labs, ['fases.js', 'triagem.js']);
+      assert.deepEqual(labs, ['fases.js', 'carregador.js']);
       assert.equal(stopped, 1);
       assert.equal(hub.snapshot.analyses.a?.status, 'running');
       assert.equal(hub.snapshot.analyses.a?.error ?? null, null);
 
+      // Between the two steps of the analysis (the pace of the team, then the search) the farm does not get in.
+      ends.get('carregador.js')?.();
+      await tick();
+      assert.deepEqual(labs, ['fases.js', 'carregador.js', 'triagem.js']);
       ends.get('triagem.js')?.();
       await tick();
       // Back in line, the farm's run is not stopped again.
-      assert.deepEqual(labs, ['fases.js', 'triagem.js', 'fases.js']);
+      assert.deepEqual(labs, ['fases.js', 'carregador.js', 'triagem.js', 'fases.js']);
       assert.equal(stopped, 1);
       ends.get('fases.js')?.();
       assert.equal(await farm, true);

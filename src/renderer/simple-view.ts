@@ -1159,15 +1159,25 @@ export class SimpleView {
       const result = busy ? null : (analysis?.result ?? null);
       const pct = (value: number): string => `${Math.round(value * 100)}%`;
       const fact = (label: string, value: string): HTMLElement => h('div', 'sv-fact', span('', label), span(''), span('sv-num', value));
+      // "Passar XP" fights at the real levels: its own numbers, not the ones of everyone at the same level.
+      const plan = analysis?.resultKind === 'carry' || analysis?.resultKind === 'carryAll' ? analysis.carry : null;
       return [
         busy
-          ? h('p', 'sv-dim', analysis?.kind === 'new' ? L`Simulando as lutas. Costuma levar de 5 a 15 minutos; em PC com poucos núcleos, mais.` : L`Simulando as lutas. Costuma levar de 1 a 4 minutos; em PC com poucos núcleos, até 20.`)
+          ? h('p', 'sv-dim', analysis?.kind === 'carryAll' ? L`Simulando as lutas. Costuma levar de 15 a 40 minutos; em PC com poucos núcleos, mais.` : analysis?.kind === 'new' || analysis?.kind === 'carry' ? L`Simulando as lutas. Costuma levar de 5 a 15 minutos; em PC com poucos núcleos, mais.` : L`Simulando as lutas. Costuma levar de 1 a 4 minutos; em PC com poucos núcleos, até 20.`)
           : analysis?.error
             ? h('p', 'sv-note sv-text--warn', analysis.error)
             : !result
               ? h('p', 'sv-dim', L`Itens e heróis novos para analisar: ${pending}.`)
               : null,
-        result
+        result && plan
+          ? h(
+              'div',
+              'sv-facts',
+              fact(L`Quem carrega`, plan.plan.carrier.name),
+              fact(L`XP/min em 1 dia`, `${short(plan.today.xp)} → ${short(plan.plan.day.xp)}`),
+              fact(L`XP/min em 7 dias, sem e com o plano`, `${short(plan.same.xp)} → ${short(plan.plan.week.xp)}`),
+            )
+          : result
           ? h(
               'div',
               'sv-facts',

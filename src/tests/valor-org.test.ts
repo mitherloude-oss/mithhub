@@ -121,7 +121,7 @@ describe('valoridle general analysis', () => {
     };
     // 6 is stronger but rarer than who receives; 7 goes to be spent, not to be combined.
     const [feed] = share({}).feeds;
-    assert.deepEqual([feed.from, feed.id, feed.to, feed.options.map(({ percent, owned }) => [percent, owned])], ['p3', 7, 5, [[20, 0], [50, 1], [80, 0]]]);
+    assert.deepEqual([feed.from, feed.id, feed.to, feed.options.map(({ percent, owned }) => [percent, owned])], ['p3', 7, 5, [[10, 0], [20, 0], [30, 0], [50, 1], [80, 0]]]);
     assert.ok(feed.options[0].level > 1 && feed.options[2].level > feed.options[1].level);
     assert.deepEqual(share({}).sent.filter((line) => line.includes('hero 7')), ['p3>p1 hero 7']);
     // Only a little stronger than one that is already there: not worth its place in a trade.

@@ -11,11 +11,14 @@ import type { ValorPlan } from '../shared/valoridle-actions.js';
 import type { ValorTradeStep } from '../shared/valor-trade.js';
 import type { ValorPart } from '../shared/valoridle-swaps.js';
 import { ValorAltView, type AltDonor } from './valor-alt-view.js';
+import { carryBase, carryView, carryWhy } from './valor-carry-view.js';
 import { orgView } from './valor-org-view.js';
 import { ValorMarketView } from './valor-market-view.js';
 import { VALOR_ACTION_TOOLS, VALOR_PART_CHOICES, valorActionName, ValorActionsView, valorPartName, type ValorActionTool } from './valor-actions-view.js';
 
 const GAME_ID = 'valoridle';
+/** From this lead on, the analyses that put everyone at the same level no longer see the team as it fights. */
+const CARRY_LEAD = 50;
 const ALL = '*';
 
 const lang = (): string => document.documentElement.lang || 'pt-BR';
@@ -29,18 +32,20 @@ const duration = (ms: number): string => {
 };
 const percent = (value: number): string => `${Math.round(value * 100)}%`;
 
-export const VALOR_TOOLS = ['new', 'alt', 'stages', 'market', 'copy', ...VALOR_ACTION_TOOLS] as const;
+export const VALOR_TOOLS = ['new', 'carry', 'alt', 'stages', 'market', 'copy', ...VALOR_ACTION_TOOLS] as const;
 export type ValorTool = (typeof VALOR_TOOLS)[number];
 
 const isAction = (tool: ValorTool): tool is ValorActionTool => (VALOR_ACTION_TOOLS as readonly string[]).includes(tool);
 
-export const VALOR_TOOL_ICONS: Record<ValorTool, IconName> = { new: 'search', alt: 'people', stages: 'trend', market: 'tag', copy: 'copy', refine: 'edit', fuse: 'plus', chests: 'box', farm: 'play' };
+export const VALOR_TOOL_ICONS: Record<ValorTool, IconName> = { new: 'search', carry: 'trend', alt: 'people', stages: 'trend', market: 'tag', copy: 'copy', refine: 'edit', fuse: 'plus', chests: 'box', farm: 'play' };
 
 export function valorToolName(tool: ValorTool): string {
   if (isAction(tool)) return valorActionName(tool);
   switch (tool) {
     case 'new':
       return L`Analisar conta`;
+    case 'carry':
+      return L`Passar XP`;
     case 'alt':
       return L`Análise ALT`;
     case 'stages':
@@ -106,6 +111,8 @@ export class ValorToolsWindow {
   private tradeStep: ValorTradeStep | null = null;
   /** Heroes arrive with their level: only items is what pays today. */
   private orgHeroes = false;
+  /** "Passar XP" with the accounts below sending too; what the last plan used until the person picks. */
+  private carryAll: boolean | null = null;
   private part: ValorPart = 'all';
   /** Accounts whose automatic farm was turned off by choosing a stage here. */
   private readonly farmOff = new Set<ProfileId>();
@@ -209,13 +216,26 @@ export class ValorToolsWindow {
     // Once there is a result, the explanation gives it the room.
     const answered = analysis !== null && (this.tool === 'alt' ? (this.altMode === 'alt' ? analysis.alt : this.orgReport(analysis)) !== null : this.shows(analysis.resultKind));
     this.intro.textContent = save && (acting || answered) ? '' : this.introText(save);
-    this.actions.root.hidden = this.actions.foot.hidden = !acting || !save;
+    // The plan of who passes EXP ends with the buttons that do it.
+    const passing = this.tool === 'carry' && analysis?.status === 'idle' && this.shows(analysis.resultKind) && (analysis.result?.transfers.length ?? 0) > 0;
+    this.actions.root.hidden = !save || !(acting || passing);
+    this.actions.foot.hidden = !acting || !save;
     this.action.hidden = this.body.hidden = this.swaps.hidden = acting;
     this.raritiesRow.hidden = acting || this.tool === 'copy' || this.tool === 'stages' || this.tool === 'market' || this.tool === 'alt' || this.shows('pets');
-    this.scopes.hidden = !(this.tool === 'new' && save) && this.tool !== 'alt';
+    const senders = this.tool === 'carry' ? (state.valorIdle.senders[pid] ?? []) : [];
+    const receivers = this.tool === 'carry' ? Object.keys(state.valorIdle.senders).filter((id) => state.valorIdle.senders[id].includes(pid)) : [];
+    this.scopes.hidden = !(this.tool === 'new' && save) && this.tool !== 'alt' && senders.length + receivers.length === 0;
     const names = this.altOrder(state, game).map((id) => ({ value: id, label: this.labelOf(id) }));
     const donors = this.tool === 'alt' ? this.altDonors(state, game, pid) : [];
-    patch(this.scopes, [this.tool === 'alt' && this.altMode, this.orgHeroes, this.scope, pid, names, donors, language], () => this.tool === 'alt' ? [
+    patch(this.scopes, [this.tool === 'alt' && this.altMode, this.orgHeroes, this.scope, pid, names, donors, senders, receivers, senders.length > 0 && this.kind('carry'), language], () => this.tool === 'carry' ? [
+      senders.length > 0 ? choices([{ value: false, label: L`Só desta conta` }, { value: true, label: L`Também das contas abaixo` }], this.kind('carry') === 'carryAll', (all) => {
+        this.carryAll = all;
+        this.confirming.clear();
+        this.refresh();
+      }, L`De onde vem a XP`) : null,
+      senders.length > 0 && this.kind('carry') === 'carryAll' ? h('p', 'sv-dim', L`Mandam XP para ${this.labelOf(pid)}: ${senders.map((id) => this.labelOf(id)).join(', ')}.`) : null,
+      receivers.length > 0 ? h('p', 'sv-dim', L`Esta conta pode mandar XP para ${receivers.map((id) => this.labelOf(id)).join(', ')}: abra "Passar XP" lá.`) : null,
+    ] : this.tool === 'alt' ? [
       choices([{ value: 'org' as const, label: L`Organizar todas` }, { value: 'alt' as const, label: L`Fortalecer uma` }], this.altMode, (mode) => {
         this.altMode = mode;
         this.refresh();
@@ -245,14 +265,15 @@ export class ValorToolsWindow {
       if (save) this.actions.update(state, pid, this.tool);
       return;
     }
+    if (save && passing) this.actions.update(state, pid, 'transfer');
     this.action.disabled = !save || (this.tool === 'alt' && !donors.some(({ on, stock }) => on && stock !== null)) || (this.tool !== 'copy' && !this.isFree(analysis));
     this.stopBtn.hidden = acting || this.tool === 'copy' || this.isFree(analysis);
-    this.action.textContent = this.tool === 'copy' ? L`Copiar tudo` : analysis?.status === 'queued' ? L`Na fila…` : analysis?.status === 'running' ? L`Analisando…` : this.tool === 'stages' ? L`Simular as fases` : this.tool === 'alt' ? this.altMode === 'org' ? (this.orgReport(analysis) ? L`Analisar de novo` : L`Organizar todas as contas`) : L`Fazer a análise ALT` : this.tool === 'market' && this.market.mode === 'worth' ? L`Ver os preços` : L`Analisar`;
+    this.action.textContent = this.tool === 'copy' ? L`Copiar tudo` : analysis?.status === 'queued' ? L`Na fila…` : analysis?.status === 'running' ? L`Analisando…` : this.tool === 'stages' ? L`Simular as fases` : this.tool === 'carry' ? L`Montar o plano` : this.tool === 'alt' ? this.altMode === 'org' ? (this.orgReport(analysis) ? L`Analisar de novo` : L`Organizar todas as contas`) : L`Fazer a análise ALT` : this.tool === 'market' && this.market.mode === 'worth' ? L`Ver os preços` : L`Analisar`;
     const copied = this.copied.get(pid) ?? '';
     const own = analysis && this.shows(analysis.kind) ? analysis : null;
     const said = this.tool === 'copy' ? copied.split('\n')[0] : own?.status === 'queued' ? L`Na fila…` : own?.status === 'running' ? L`Analisando…` : own ? (own.error ?? (own.timing[own.kind]?.finishedAt ? L`Pronto` : '')) : '';
     if (this.said.textContent !== said) this.said.textContent = said;
-    const drawBody = (): void => patch(this.body, [this.tool, this.scope, this.market.mode, this.alt.plan, this.altMode, this.orgHeroes, this.tool === 'alt' ? [Object.keys(state.valorIdle.profiles), state.valorIdle.trading, this.tradeStep] : null, pid, this.confirming.has(`${pid}:xp`), this.confirming.has(`${pid}:boss`), analysis, save?.stages, save?.chestStage, save?.frontier, save?.power, save?.stage, save?.advancing, save?.stuck, copied, Boolean(save), language, this.farms(pid), this.farmOff.has(pid), ...(this.tool === 'market' ? [save?.gold, state.valorIdle.readingMarket, [...this.market.seen]] : [])], () => [
+    const drawBody = (): void => patch(this.body, [this.tool, this.scope, this.market.mode, this.alt.plan, this.altMode, this.orgHeroes, this.tool === 'alt' ? [Object.keys(state.valorIdle.profiles), state.valorIdle.trading, this.tradeStep] : this.tool === 'carry' ? [this.kind('carry'), state.valorIdle.trading] : null, pid, this.confirming.has(`${pid}:xp`), this.confirming.has(`${pid}:boss`), this.confirming.has(`fill:${pid}`), save?.bare, analysis, save?.stages, save?.chestStage, save?.frontier, save?.power, save?.stage, save?.advancing, save?.stuck, copied, Boolean(save), language, this.farms(pid), this.farmOff.has(pid), ...(this.tool === 'market' ? [save?.gold, state.valorIdle.readingMarket, [...this.market.seen]] : [])], () => [
       ...(this.tool === 'copy' ? copied.split('\n').filter(Boolean).map((line, i) => h('p', i === 0 ? 'vt-strong' : '', line)) : this.result(save, analysis)),
     ]);
     // The same tool and account: what was opened there stays open when a number changes.
@@ -357,7 +378,15 @@ export class ValorToolsWindow {
 
   /** The Market tool has two analyses, and the one of the account four. */
   private kind(tool: ValorAnalysisKind): ValorAnalysisKind {
-    return tool === 'market' ? this.market.mode : tool === 'alt' ? (this.altMode === 'alt' ? 'alt' : this.orgHeroes ? 'org' : 'orgItems') : tool === 'new' ? this.scope : tool;
+    return tool === 'market' ? this.market.mode : tool === 'alt' ? (this.altMode === 'alt' ? 'alt' : this.orgHeroes ? 'org' : 'orgItems') : tool === 'new' ? this.scope : tool === 'carry' ? this.carryKind() : tool;
+  }
+
+  /** With the accounts below only where there is someone below to send. */
+  private carryKind(): 'carry' | 'carryAll' {
+    const { senders, analyses } = this.state?.valorIdle ?? {};
+    const id = this.profileId;
+    if (!id || !senders?.[id]?.length) return 'carry';
+    return (this.carryAll ?? analyses?.[id]?.resultKind === 'carryAll') ? 'carryAll' : 'carry';
   }
 
   /** Is this analysis the one on screen? */
@@ -388,7 +417,8 @@ export class ValorToolsWindow {
     if (isAction(this.tool)) return;
     const tool = this.tool === 'copy' ? this.tool : this.kind(this.tool);
     this.all.hidden = false;
-    const read = game.profileIds.filter((id) => state.valorIdle.profiles[id]);
+    // With help, the ones that receive, in their order: the first one picks before the second.
+    const read = (tool === 'carryAll' ? this.altOrder(state, game).filter((id) => state.valorIdle.senders[id]) : game.profileIds).filter((id) => state.valorIdle.profiles[id]);
     const rows = read.map((id) => ({ id, label: this.labelOf(id), analysis: state.valorIdle.analyses[id] ?? null }));
     const shown = tool !== 'copy' && this.tool !== 'alt' && read.length > 1;
     const ready = tool === 'stages' || tool === 'pets' ? [] : rows.filter(({ analysis }) => analysis?.resultKind === tool && this.isFree(analysis) && analysis.swaps.left > 0).map(({ id }) => id);
@@ -401,7 +431,7 @@ export class ValorToolsWindow {
     for (const { ids, key } of petLists) if (ids.length === 0) this.confirming.delete(key);
     patch(this.all, [shown, this.part, tool, tool === 'worth' ? this.profileId : null, rows, ready, this.confirming.has(ALL), petLists.map(({ ids, key }) => [ids, this.confirming.has(key)]), state.config.language], () => {
       if (!shown) return [];
-      const start = this.button(tool === 'worth' ? L`Ver os preços em todas as contas` : L`Analisar todas as contas`, 'btn-secondary', () => this.run(this.api.valorAnalyze(read, tool, this.rarities.checked)));
+      const start = this.button(tool === 'worth' ? L`Ver os preços em todas as contas` : tool === 'carryAll' ? L`Montar o plano de quem recebe` : L`Analisar todas as contas`, 'btn-secondary', () => this.run(this.api.valorAnalyze(read, tool, this.rarities.checked)));
       start.disabled = !rows.some(({ analysis }) => this.isFree(analysis));
       const stop = this.button(L`Parar a análise`, 'btn-secondary', () => this.run(this.api.valorStop()));
       stop.disabled = rows.every(({ analysis }) => this.isFree(analysis));
@@ -485,6 +515,11 @@ export class ValorToolsWindow {
     if (swaps.status === 'running') return L`aplicando: faltam ${swaps.left} de ${swaps.total}`;
     if (swaps.status === 'done') return L`trocas feitas`;
     if (swaps.status === 'partial') return [L`faltaram ${swaps.left} de ${swaps.total}`, swaps.error].filter(Boolean).join(' · ');
+    if (tool === 'carry' || tool === 'carryAll') {
+      const plan = analysis.carry;
+      if (!plan) return L`pronto · toque na conta para ver`;
+      return plan.pays ? L`pronto · ${plan.plan.carrier.name} carrega · em 7 dias, XP ${short(plan.same.xp)} → ${short(plan.plan.week.xp)}/min` : L`pronto · hoje não compensa passar XP`;
+    }
     if (result.steps.length === 0) return tool === 'market' ? L`pronto · nada para comprar` : L`pronto · nenhuma troca`;
     return L`pronto · mudanças: ${result.steps.length} · XP ${short(result.before.farm)} → ${short(result.after.farm)}/min · chefe ${result.bossStage}: ${percent(result.before.boss)} → ${percent(result.after.boss)}`;
   }
@@ -664,6 +699,10 @@ export class ValorToolsWindow {
         return L`Testa em luta as peças livres e as do time, sem mudar heróis, habilidades nem pets.`;
       case 'pets':
         return L`Luta com cada pet em cada herói do time de hoje e mostra quem fica com qual, para ganhar XP e para passar de fase. Bônus de EXP, ouro e movimento valem para o time todo, mas só o maior conta.`;
+      case 'carry':
+        return L`Junta a XP num DPS só, como faz o topo do servidor. Diz quem carrega, quem passa a XP e qual time usar, com os níveis de verdade. Só analisa: nada é transferido. Costuma levar de 5 a 15 minutos.`;
+      case 'carryAll':
+        return L`O mesmo plano, com os heróis das contas abaixo passando XP para esta. Mostra o que vem de cada uma, o que volta e quanto elas perdem. Só analisa: nada é transferido. Costuma levar de 15 a 40 minutos.`;
       case 'stages':
         return L`O chefe com baú onde o seu time ganha mais XP por minuto.`;
       case 'alt':
@@ -687,12 +726,36 @@ export class ValorToolsWindow {
       const { stage, losses } = save.stuck;
       out.push(notice('warn', analysis?.boss?.stage === stage ? L`Travado no chefe da fase ${stage}: ${losses} derrotas, nenhuma vitória. Chance simulada: ${percent(analysis.boss.wins)}.` : L`Travado no chefe da fase ${stage}: ${losses} derrotas, nenhuma vitória.`));
     }
+    if (save?.bare?.length && this.profileId) {
+      const [pid, key] = [this.profileId, `fill:${this.profileId}`];
+      const busy = ['queued', 'running'].includes(analysis?.swaps.status ?? '');
+      out.push(
+        card(
+          L`Vagas de peça vazias`,
+          String(save.bare.length),
+          h('div', 'pn-lines', ...save.bare.map(({ hero, slot }) => h('div', 'pn-line', h('span', '', hero), h('b', 'sv-text--warn', slot)))),
+          notice('warn', L`O time está lutando mais fraco do que pode. Preencha antes de analisar.`),
+          ...(busy ? [] : this.confirming.has(key) ? this.riskQuestion(key, L`Usa a melhor peça solta da conta em cada vaga. Ninguém perde peça.`, () => this.runFor(pid, this.api.valorFill(pid))) : [h('div', 'vt-buttons', this.button(L`Preencher vagas`, 'btn-primary', () => this.setConfirming(key, true)))]),
+        ),
+      );
+    }
+    if (save && save.lead >= CARRY_LEAD && (this.tool === 'new' && this.scope !== 'pets')) {
+      out.push(
+        this.scope === 'new' ? notice('plain', L`Neste time um herói está ${save.lead} níveis acima dos outros. Para juntar ainda mais XP nele, use "Passar XP".`) : notice('warn', L`Neste time um herói está ${save.lead} níveis acima dos outros. Aqui todos lutam no mesmo nível: para um time assim, use "Passar XP".`),
+        h('div', 'vt-buttons', this.button(L`Abrir Passar XP`, 'btn-secondary', () => this.state && this.run(this.show(this.state, 'carry')))),
+      );
+    } else if (save?.base?.length && !save.base[0].hero?.inTeam && this.tool === 'new' && this.scope !== 'pets') {
+      out.push(
+        notice('warn', L`Este time não tem DPS. O topo do servidor joga com um DPS só, que recebe a XP dos outros: veja em "Passar XP".`),
+        h('div', 'vt-buttons', this.button(L`Abrir Passar XP`, 'btn-secondary', () => this.state && this.run(this.show(this.state, 'carry')))),
+      );
+    }
     const worth = this.tool === 'market' && this.market.mode === 'worth';
     if (analysis && this.shows(analysis.kind)) {
       const reading = this.tool === 'market' && this.state ? this.market.reading(this.state) : '';
       const time = analysis.timing[analysis.kind];
       if (analysis.status === 'queued') out.push(card(L`Na fila`, time ? this.since(time.queuedAt) : null, h('p', 'sv-dim', reading || L`Na fila: o hub simula uma conta por vez.`)));
-      if (analysis.status === 'running') out.push(card(L`Simulando as lutas`, time?.startedAt ? this.since(time.startedAt) : null, h('div', 'pn-busy', h('i', '')), h('p', 'sv-dim', analysis.kind === 'org' || analysis.kind === 'orgItems' ? L`Monta uma conta de cada vez e pode passar de 1 hora. Pode usar o hub enquanto isso.` : analysis.kind === 'alt' ? L`Costuma levar de 20 a 40 minutos; em PC com poucos núcleos, mais. Pode usar o hub enquanto isso.` : analysis.kind === 'new' ? L`Costuma levar de 5 a 15 minutos; em PC com poucos núcleos, mais.` : L`Costuma levar de 1 a 4 minutos; em PC com poucos núcleos, até 20.`)));
+      if (analysis.status === 'running') out.push(card(L`Simulando as lutas`, time?.startedAt ? this.since(time.startedAt) : null, h('div', 'pn-busy', h('i', '')), h('p', 'sv-dim', analysis.kind === 'org' || analysis.kind === 'orgItems' ? L`Monta uma conta de cada vez e pode passar de 1 hora. Pode usar o hub enquanto isso.` : analysis.kind === 'alt' ? L`Costuma levar de 20 a 40 minutos; em PC com poucos núcleos, mais. Pode usar o hub enquanto isso.` : analysis.kind === 'carryAll' ? L`Costuma levar de 15 a 40 minutos; em PC com poucos núcleos, mais. Pode usar o hub enquanto isso.` : analysis.kind === 'new' || analysis.kind === 'carry' ? L`Costuma levar de 5 a 15 minutos; em PC com poucos núcleos, mais.` : L`Costuma levar de 1 a 4 minutos; em PC com poucos núcleos, até 20.`)));
       if (analysis.error) out.push(notice('warn', analysis.error));
       if (analysis.status === 'idle' && time?.finishedAt && this.tool === 'stages') out.push(h('p', 'bm-note', this.tookText(time)));
     }
@@ -705,6 +768,8 @@ export class ValorToolsWindow {
         const closed = (this.state?.config.games.find((game) => game.id === GAME_ID)?.profileIds ?? []).filter((id) => !org.accounts.some(({ profileId }) => profileId === id));
         const made = card(L`Última análise`, new Date(org.finishedAt).toLocaleString(lang(), { dateStyle: 'short', timeStyle: 'short' }), h('p', 'sv-dim', L`Vale para as contas como estavam nessa hora.`));
         return [...out, made, ...orgView(org, analysis.orgGone, closed, (id) => this.labelOf(id), {
+          plan: org.heroes ? 'heroes' : 'items',
+          main: org.accounts[0]?.profileId ?? '',
           run: this.state?.valorIdle.trading ?? null,
           choices: analysis.orgTrades[org.heroes ? 'heroes' : 'items'],
           step: this.tradeStep,
@@ -712,7 +777,7 @@ export class ValorToolsWindow {
             this.tradeStep = step;
             this.refresh();
           },
-          start: (step) => pid && this.run(this.api.valorTrade(pid, org.heroes, step)),
+          start: (step) => pid && this.run(this.api.valorTrade(pid, org.heroes ? 'heroes' : 'items', step)),
           stop: () => this.run(this.api.valorTradeStop()),
         })];
       }
@@ -723,8 +788,10 @@ export class ValorToolsWindow {
       return [...out, made, ...this.alt.render(report, pid, closed, analysis.altChanged, ({ result }) => this.teamResult(result, save, { ...analysis, kind: 'alt', resultKind: 'alt', market: null }))];
     }
     if (this.shows('pets')) return [...out, ...this.petsResult(analysis)];
+    if (this.tool === 'carry' && save?.base?.length) out.push(carryBase(save.base));
     if (this.tool === 'stages') return [...out, ...this.stagesResult(save, analysis)];
-    if (!analysis?.result || !this.shows(analysis.resultKind)) return out;
+    if (!analysis?.result || !this.shows(analysis.resultKind)) return this.tool === 'carry' && save ? [...out, carryWhy()] : out;
+    if (this.tool === 'carry') return [...out, ...this.carryResult(save, analysis, analysis.result)];
     return [...out, ...this.teamResult(analysis.result, save, analysis)];
   }
 
@@ -749,6 +816,39 @@ export class ValorToolsWindow {
     );
   }
 
+  /** The plan first, and the changes of the team one touch away: the button that puts them on is at the foot. */
+  private carryResult(save: ValorIdleSummary | undefined, analysis: ValorAnalysisState, result: ValorAnalysisResult): Array<HTMLElement | null> {
+    const report = analysis.carry;
+    if (!report) return [];
+    const { stage } = report.plan.day;
+    const here = save?.stage === stage && !save.advancing;
+    const go = this.button(here ? L`O time já está aqui` : L`Ir para esta fase`, 'btn-secondary', () => this.goTo(stage));
+    go.disabled = analysis.moving !== null || here || !save || stage > save.frontier;
+    const time = analysis.resultKind ? analysis.timing[analysis.resultKind] : undefined;
+    const pid = this.profileId ?? '';
+    const controls = report.help
+      ? {
+          labelOf: (id: string) => this.labelOf(id),
+          gone: analysis.orgGone,
+          trades: {
+            plan: 'xp' as const,
+            main: pid,
+            run: this.state?.valorIdle.trading ?? null,
+            choices: analysis.orgTrades.xp,
+            step: null,
+            pick: () => undefined,
+            start: (step: ValorTradeStep) => this.run(this.api.valorTrade(pid, 'xp', step)),
+            stop: () => this.run(this.api.valorTradeStop()),
+          },
+        }
+      : null;
+    return [
+      ...carryView(report, result.steps.length, h('div', '', this.farmNote(), h('div', 'vt-buttons', go)), controls),
+      group(L`O que muda no time`, result.steps.map((step, i) => this.stepCard(step, i + 1, result.refine.find(({ itemId }) => step.endsWith(`#${itemId}`))))),
+      time?.finishedAt ? h('p', 'bm-note', this.tookText(time)) : null,
+    ];
+  }
+
   private teamResult(result: ValorAnalysisResult, save: ValorIdleSummary | undefined, analysis: ValorAnalysisState): Array<HTMLElement | null> {
     const out: Array<HTMLElement | null> = [];
     const { before, after, steps, today } = result;
@@ -770,7 +870,7 @@ export class ValorToolsWindow {
     if (now) {
       out.push(
         card(
-          L`Com todos no mesmo nível`,
+          result.inAWeek ? L`Com o nível de daqui a 7 dias` : L`Com todos no mesmo nível`,
           null,
           tiles(compare(L`XP/min`, short(before.farm), short(after.farm), after.farm - before.farm), wins(result.bossStage, before.boss, after.boss), wins(result.nextBossStage, before.nextBoss, after.nextBoss)),
           h('p', 'sv-dim', L`Todas as peças no mínimo em +3, antes e depois, para a escolha ser justa.`),
@@ -802,7 +902,7 @@ export class ValorToolsWindow {
             : duel.winsFrom <= duel.enterLevel
               ? L`Já ganha mesmo no nível ${duel.enterLevel} de hoje.`
               : L`Hoje está no nível ${duel.enterLevel}: passa a ganhar a partir do nível ${duel.winsFrom}.`;
-      out.push(notice(today ? 'good' : 'warn', h('b', '', when), ' ', L`No mesmo nível, ${duel.enters} rende ${Math.round(duel.better * 100)}% a mais que ${duel.leaves}.`));
+      out.push(notice(today ? 'good' : 'warn', h('b', '', when), ' ', result.inAWeek ? L`Em 7 dias, com o nível que cada um vai ter, ${duel.enters} rende ${Math.round(duel.better * 100)}% a mais que ${duel.leaves}.` : L`No mesmo nível, ${duel.enters} rende ${Math.round(duel.better * 100)}% a mais que ${duel.leaves}.`));
     }
     if (result.refine.length > 0) {
       out.push(

@@ -17,7 +17,7 @@ const weapon = (text: string, id: number): number | undefined => setupOfSave(tex
 const petOf = (text: string, id: number): string => setupOfSave(text)!.heroes[id].pt ?? '';
 
 /** A simulator that wants weapon 12 on hero 1 and, only after seeing pet p2 there, weapon 10 on hero 2. */
-function lab(fail: (calls: string[]) => boolean = () => false): { run: ValorLabRun; calls: string[] } {
+function lab(fail: (calls: string[]) => boolean = () => false, pace = 0): { run: ValorLabRun; calls: string[] } {
   const calls: string[] = [];
   const state = (text: string, change: (eq: Record<number, number | undefined>) => void): object => {
     const eq: Record<number, number | undefined> = { 1: weapon(text, 1), 2: weapon(text, 2) };
@@ -25,6 +25,7 @@ function lab(fail: (calls: string[]) => boolean = () => false): { run: ValorLabR
     return { party: [1, 2], heroes: { 1: { ab: [0, 1], eq: { arma: eq[1] }, pt: petOf(text, 1) }, 2: { ab: [0, 1], eq: { arma: eq[2] }, pt: petOf(text, 2) } } };
   };
   const run: ValorLabRun = async (entry, args, files) => {
+    if (entry === 'carregador.js') return JSON.stringify({ sete: pace * 7 * 1440 });
     calls.push(entry === 'pets.js' ? 'pets' : args.includes('--sempre') ? 'report' : args.includes('--times') ? 'judge' : 'search');
     if (fail(calls)) throw new Error('timeout');
     if (entry === 'pets.js') {
@@ -64,11 +65,34 @@ describe('valoridle whole analysis', () => {
     assert.deepEqual([again.passos, again.convergiu], [[], true]);
   });
 
+  it('fights at the levels of a week from now, and also says what changes at the ones of today', async () => {
+    const week = lab(undefined, 1000);
+    const seen: Array<[string, number]> = [];
+    const levels = JSON.stringify({ ...JSON.parse(save), heroes: JSON.parse(save).heroes.map((hero: { id: number }) => ({ ...hero, r: 4, lv: hero.id === 3 ? 1 : 100, xp: 0 })) });
+    const run: ValorLabRun = (entry, args, files) => {
+      if (entry === 'triagem.js') {
+        assert.ok(args.includes('--real') && !args.includes('--memoria'));
+        // The duels speak of the levels of today, that go apart.
+        if (args.includes('--sempre') && !args.includes('--rf')) assert.deepEqual(JSON.parse(files.niveis), [[1, 100], [2, 100], [3, 1]]);
+        seen.push([args.includes('--rf') ? 'today' : args.includes('--sempre') ? 'report' : 'fight', JSON.parse(files.save).heroes[0].lv]);
+      }
+      return week.run(entry, args, files);
+    };
+    const { text, memory } = await analyzeWholeAccount(levels, run, options);
+    const answer = JSON.parse(text);
+    assert.deepEqual([answer.semana, Boolean(answer.agora), memory === null], [true, true, true]);
+    assert.deepEqual(seen.at(-1), ['today', 100]);
+    assert.ok(seen.slice(0, -1).every(([, level]) => level > 100), JSON.stringify(seen));
+    // The levels are only for the fights: what is applied is the team.
+    assert.equal(answer.passos.length, 2);
+  });
+
   it('says which place ended empty, so that no piece is counted in two heroes', async () => {
     // One weapon for two heroes: the search gives it to 1, and 2 ends without any.
     const poor = JSON.stringify({ party: [1, 2], heroes: [{ id: 1, a: 1, ab: [0, 1], eq: {} }, { id: 2, a: 2, ab: [0, 1], eq: { arma: 10 } }], items: [{ id: 10, s: 'arma', eq: 2 }], pets: {} });
     const asked: Array<Array<{ heroes: Record<string, { eq: Record<string, number> }> }>> = [];
-    const run: ValorLabRun = async (_entry, args, files) => {
+    const run: ValorLabRun = async (entry, args, files) => {
+      if (entry === 'carregador.js') throw new Error('not measured');
       if (!args.includes('--times')) return JSON.stringify({ hoje: {}, depois: {}, passos: ['x'], estado: { party: [1, 2], heroes: { 1: { ab: [0, 1], eq: { arma: 10 } }, 2: { ab: [0, 1], eq: { arma: 0 } } } } });
       asked.push(JSON.parse(files.times));
       return JSON.stringify({ hoje: {}, depois: {}, passos: [], estado: JSON.parse(files.times)[0] });

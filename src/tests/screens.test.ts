@@ -32,7 +32,7 @@ describe('the panels beside ValorIdle', () => {
   const state = (over: object = {}, analysis: object = {}, focusedProfileId: string | null = 'p1'): any => ({
     config: { language: 'pt-BR', profiles: [{ id: 'p1', label: 'Um' }, { id: 'p2', label: 'Dois' }], games: [{ id: 'valoridle', profileIds: ['p1', 'p2'] }], activeGameId: 'valoridle' },
     activeSection: 'games', activeGameId: 'valoridle', focusedProfileId,
-    valorIdle: { profiles: { p1: { ...save, ...over }, p2: save }, analyses: { p1: { ...emptyValorAnalysis(), ...analysis }, p2: emptyValorAnalysis() }, readingMarket: null, trading: null },
+    valorIdle: { profiles: { p1: { ...save, ...over }, p2: save }, analyses: { p1: { ...emptyValorAnalysis(), ...analysis }, p2: emptyValorAnalysis() }, readingMarket: null, trading: null, senders: {} },
     valorActions: { jobs: {}, farm: {} },
   });
 
@@ -241,6 +241,107 @@ describe('the panels beside ValorIdle', () => {
       assert.equal(config.valorMarket.rarities.length, 2);
     });
   }
+
+  it('warns about empty gear slots and fills them only after the person accepts', async () => {
+    const { ValorToolsWindow } = await screen('valor-tools-window');
+    const asked: unknown[][] = [];
+    const api = new Proxy({}, { get: (_, name) => async (...args: unknown[]) => { asked.push([name, ...args]); return null; } });
+    const window = new ValorToolsWindow(api, () => {});
+    await window.show(state({ bare: [{ hero: 'Rey', slot: 'Capacete' }] }), 'new');
+    await wait(20);
+    const root = document.body.childNodes.at(-1) as FakeElement;
+    assert.match(root.textContent, /Vagas de peça vazias.*Rey.*Capacete/s);
+    button(root, /^Preencher vagas/)!.click();
+    assert.equal(asked.some(([name]) => name === 'valorFill'), false);
+    button(root, /^Aceito o risco/)!.click();
+    assert.deepEqual(asked.filter(([name]) => name === 'valorFill'), [['valorFill', 'p1']]);
+  });
+
+  it('shows the plan of who passes XP with the buttons that do it, and what was already done', async () => {
+    const { ValorToolsWindow } = await screen('valor-tools-window');
+    const score = (xp: number, boss: number, ahead = xp): object => ({ xp, stage: 90, boss, ahead: { frontier: 150, xp: ahead, stage: 90 } });
+    const hero = { id: 1, name: 'Rey', label: 'Rey Mítico Nv 175', level: 175, after: 219, week: 287 };
+    const give = (id: number, name: string, gold: number, inTeam: boolean): object => ({ fromHeroId: id, toHeroId: 1, fromLabel: `${name} Lendário Nv 190`, toLabel: hero.label, percent: gold > 0 ? 30 : 50, gold, experience: 2e7, inTeam, leave: inTeam ? ['twt'] : [], stays: 'x' });
+    const gives = [give(7, 'Koda', 0, true), give(8, 'Ellie', 8e5, false)];
+    const plan = { carrier: hero, team: [hero], gives, now: score(8000, 109, 5000), day: score(9000, 119, 5000), week: score(17000, 149) };
+    const transfers = [7, 8].map((fromHeroId, i) => ({ fromHeroId, toHeroId: 1, fromLabel: ['Koda Lendário Nv 190', 'Ellie Lendário Nv 190'][i], toLabel: hero.label, fromLevel: 0, toLevel: 0, percent: [50, 30][i] }));
+    const asked: any[] = [];
+    // Koda already gave: it is no longer in the account.
+    const rows = [{ ...transfers[0], fromLabel: '', kind: '', experience: 0, levelNow: 200, levelAfter: 200, blocked: 'gone' }, { ...transfers[1], kind: 'xp30', experience: 1e7, levelNow: 200, levelAfter: 219, blocked: null }, { fromHeroId: 98, toHeroId: 99, fromLabel: '', toLabel: '', kind: '', percent: 0, experience: 0, levelNow: 0, levelAfter: 0, blocked: 'gone' }];
+    const api = new Proxy({}, { get: (_, name) => async (...args: unknown[]) => { asked.push([name, ...args]); return name === 'valorPlan' ? { transfers: rows, refine: [], pieces: [] } : null; } });
+    for (const pays of [true, false]) {
+      const analysis = { kind: 'carry', resultKind: 'carry', carry: { finishedAt: 1, today: score(5000, 109), same: score(12000, 139), plan, other: null, pays }, result: { ...parseValorAnalysis(JSON.stringify({ hoje: {}, depois: {}, passos: ['Rey: habilidades A + B'] }), 1, 1), transfers } };
+      const window = new ValorToolsWindow(api, () => {});
+      await window.show(state({}, analysis), 'carry');
+      await wait(20);
+      const root = document.body.childNodes.at(-1) as FakeElement;
+      const text = root.textContent;
+      for (const part of [/nível 175 → 219/, /1× Transferência de EXP 30%/, /Farme na fase 90/, /Não passe chefe agora/, /Torre/, /Feito: Koda Lendário Nv 190 não está mais na conta/]) assert.match(text, part);
+      // Both heroes gone: only the warning, never a card with empty names and zeros.
+      assert.match(text, /Um dos dois heróis não está mais na conta/);
+      assert.doesNotMatch(text, /nível 0 → 0|Transferência de 0%/);
+      assert.equal(/Hoje não compensa/.test(text), !pays);
+      button(root, /^Transferir e consumir Ellie/)!.click();
+      button(root, /^Aceito o risco/)!.click();
+      assert.deepEqual(asked.filter(([name]) => name === 'valorTransfer').at(-1)[2], { fromHeroId: 8, toHeroId: 1, fromLabel: 'Ellie Lendário Nv 190', percent: 30 });
+    }
+  });
+
+  it('shows what comes from the accounts below, what goes back, what they lose and the trades to ask for', async () => {
+    const { ValorToolsWindow } = await screen('valor-tools-window');
+    const score = (xp: number, boss = 109): object => ({ xp, stage: 90, boss, ahead: { frontier: 150, xp, stage: 90 } });
+    const hero = { id: 1, name: 'Rey', label: 'Rey Mítico Nv 175', level: 175, after: 219, week: 287 };
+    const give = (id: number, name: string, day: number, back: string): object => ({ fromHeroId: 1e8 + id, toHeroId: 1, fromLabel: `${name} Lendário Nv 190`, toLabel: hero.label, percent: 30, gold: 8e5, experience: 2e7, inTeam: false, leave: ['gbt'], stays: '', from: 'p3', mark: `m${id}`, key: `p3 hero:${id}`, day, back });
+    const gives = [give(7, 'Koda', 0, 'Koda Mítico Nv 1'), give(8, 'Ellie', 1, '')];
+    const move = (id: number, from: string, to: string): object => ({ kind: 'hero', id, name: 'Koda', r: 4, level: 190, refine: 0, wornBy: '', uses: [], mark: `m${id}`, from, to, spare: false });
+    const moves = [move(7, 'p3', 'p1'), move(8, 'p3', 'p1'), move(9, 'p1', 'p3')];
+    const help = (week: number): object => ({ trades: { finishedAt: 1, clear: true, moves, accounts: [{ profileId: 'p1' }, { profileId: 'p3' }] }, alone: score(14000), mainVip: true, held: [{ profileId: 'p3', label: 'Thorum Lendário Nv 194', why: 'seal' }, { profileId: 'p3', label: 'Ellie Lendário Nv 198', why: 'lock' }], accounts: [{ profileId: 'p3', vip: false, loss: { today: score(3000), after: score(2000), same: score(6000), week: score(week) } }] });
+    const plan = { carrier: hero, team: [hero], gives, now: score(8000), day: score(9000), week: score(17000, 149) };
+    const transfers = [7, 8].map((id, i) => ({ fromHeroId: 1e8 + id, toHeroId: 1, fromLabel: ['Koda Lendário Nv 190', 'Ellie Lendário Nv 190'][i], toLabel: hero.label, fromLevel: 0, toLevel: 0, percent: 30, mark: `m${id}`, from: 'p3', key: `p3 hero:${id}`, day: i }));
+    const rows = [{ ...transfers[0], fromLabel: '', kind: '', experience: 0, levelNow: 175, levelAfter: 175, blocked: 'gone' }, { ...transfers[1], fromHeroId: 501, kind: '', experience: 1e7, levelNow: 175, levelAfter: 190, blocked: 'no-item' }];
+    const asked: any[] = [];
+    const api = new Proxy({}, { get: (_, name) => async (...args: unknown[]) => { asked.push([name, ...args]); return name === 'valorPlan' ? { transfers: rows, refine: [], pieces: [] } : null; } });
+    const trade = { a: 'p1', b: 'p3', aGives: [{ move: 2 }], bGives: [{ move: 0 }, { move: 1 }] };
+    for (const week of [5000, 1000]) {
+      const analysis = { kind: 'carryAll', resultKind: 'carryAll', orgGone: ['p3 hero:8'], orgAway: {}, orgTrades: { items: [], heroes: [], xp: [{ step: 'team', cost: [['p1', 1], ['p3', 1]], saved: 0, rides: 0, trades: [trade] }] }, carry: { finishedAt: 1, today: score(5000), same: score(12000), plan, other: null, pays: true, help: help(week) }, result: { ...parseValorAnalysis(JSON.stringify({ hoje: {}, depois: {}, passos: [] }), 1, 1), transfers } };
+      const shown = state({}, analysis) as any;
+      shown.valorIdle.senders = { p1: ['p3'] };
+      const window = new ValorToolsWindow(api, () => {});
+      await window.show(shown, 'carry');
+      await wait(20);
+      const root = document.body.childNodes.at(-1) as FakeElement;
+      const text = root.textContent;
+      for (const part of [/Também das contas abaixo/, /só com a XP desta conta/, /Traga os heróis/, /volta Koda Mítico/, /já saiu de lá/, /Sem VIP agora/, /Amanhã: 1× Transferência de EXP 30%/, /O que muda em/, /ainda está em/, /a Loja volta a vender amanhã/, /várias contas para ganhar vantagem/, /Quem não pode sair das outras contas/, /tire o cadeado no jogo/]) assert.match(text, part);
+      assert.match(text, week === 5000 ? /a mais do que sem a ajuda/ : /quem manda perde mais/);
+      button(root, /^Montar 1 troca/)!.click();
+      assert.deepEqual(asked.filter(([name]) => name === 'valorTrade').at(-1), ['valorTrade', 'p1', 'xp', 'team']);
+      button(root, /^Montar o plano|^Analisar de novo/)!.click();
+      assert.deepEqual(asked.filter(([name]) => name === 'valorAnalyze').at(-1).slice(1, 3), [['p1'], 'carryAll']);
+      button(root, /^Só desta conta/)!.click();
+      assert.doesNotMatch(root.textContent, /Traga os heróis/);
+    }
+  });
+
+  it('shows the formation to copy and what the account is missing, before any analysis', async () => {
+    const { ValorToolsWindow } = await screen('valor-tools-window');
+    const slot = (place: string, wants: string[], hero: object | null): object => ({ place, wants, hero });
+    const base = [slot('carry', ['Raga', 'Rey'], { id: 1, label: 'Aeron Mítico Nv 1', level: 1, inTeam: false }), slot('support', ['Elyon'], { id: 2, label: 'Elyon Mítico Nv 177', level: 177, inTeam: true }), slot('fifth', ['Koda', 'Isa'], null)];
+    const window = new ValorToolsWindow(deaf(), () => {});
+    await window.show(state({ base }), 'carry');
+    const text = (): string => (document.body.childNodes.at(-1) as FakeElement).textContent;
+    for (const part of [/Formação base do topo/, /1 de 3 no time/, /parado, nível 1/, /Koda ou Isa/, /O time está sem DPS\. Aeron Mítico está parado/]) assert.match(text(), part);
+    await window.show(state({ base }), 'new');
+    assert.match(text(), /Este time não tem DPS/);
+  });
+
+  it('sends a team with one hero far above to the plan made for it', async () => {
+    const { ValorToolsWindow } = await screen('valor-tools-window');
+    for (const lead of [20, 90]) {
+      const window = new ValorToolsWindow(deaf(), () => {});
+      await window.show(state({ lead }), 'new');
+      assert.equal(/90 níveis acima dos outros/.test((document.body.childNodes.at(-1) as FakeElement).textContent), lead === 90);
+    }
+  });
 
   it('warns of an empty place in the team, which no analysis fills', async () => {
     const { ValorToolsWindow } = await screen('valor-tools-window');

@@ -79,6 +79,11 @@ describe('valoridle swaps', () => {
     ]);
   });
 
+  it('tells how far the strongest hero is above the middle of the team', () => {
+    assert.equal(summarizeValorSave(text)?.lead, 5);
+    assert.equal(summarizeValorSave(JSON.stringify({ ...save, party: [1] }))?.lead, 0);
+  });
+
   it('refuses when a hero or an item is gone', () => {
     assert.equal(valorActions(JSON.stringify({ ...save, items: save.items.slice(0, 1) }), setup), null);
     assert.equal(valorActions(JSON.stringify({ ...save, heroes: save.heroes.slice(0, 2) }), setup), null);

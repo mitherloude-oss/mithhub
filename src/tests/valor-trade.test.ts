@@ -5,7 +5,7 @@ import { describe, it } from 'node:test';
 import { createExclusive } from '../main/valor-actions';
 import { ValorTrades, type TradeButton } from '../main/valor-trade';
 import { orgGone, orgHolds, orgPassing, ValorShare, type ValorOrgReport } from '../shared/valor-org';
-import { placeInPage, setupToday, tradeBatches, tradeChoices, type ValorTradePage, type ValorTradePut, type ValorTradeRun } from '../shared/valor-trade';
+import { placeInPage, setupToday, teamWithout, tradeBatches, tradeChoices, type ValorTradePage, type ValorTradePut, type ValorTradeRun } from '../shared/valor-trade';
 import { firstKey, planTrades, straightTrades, tradeCost, type ValorTradeMove } from '../shared/valor-trade-plan';
 import type { ValorAction } from '../shared/valoridle-swaps';
 
@@ -34,12 +34,16 @@ function game(options: { refuse?: string; stranger?: boolean; saves?: Record<str
     trade = null;
     shown.clear();
     const [a, b] = t.sides;
-    for (const [side, other] of [[a, b], [b, a]]) for (const thing of t.gives[side]) saves[swap ? other : side].items.push({ ...thing, id: (fresh += 1), eq: 0 });
+    for (const [side, other] of [[a, b], [b, a]]) for (const thing of t.gives[side]) saves[swap ? other : side][thing.ab ? 'heroes' : 'items'].push({ ...thing, id: (fresh += 1), eq: thing.ab ? {} : 0 });
   };
   const deps = {
     read: async (id: string) => JSON.stringify(saves[id]).padEnd(300),
     inspect: async () => ({ tab: 'jogar', fight: '', needs: null, inputAt: 0 }),
     press: async (id: string, action: ValorAction) => {
+      if (action.act === 'partySwap') {
+        saves[id].party[action.slot as unknown as number] = action.id;
+        pressed.push(`${id} partySwap ${action.id}`);
+      }
       if (action.act === 'eqRemove') {
         const wearer = saves[id].heroes.find((one: Raw) => one.id === action.h);
         saves[id].items.find((one: Raw) => one.id === wearer.eq[action.slot!]).eq = 0;
@@ -81,6 +85,14 @@ function game(options: { refuse?: string; stranger?: boolean; saves?: Record<str
       if (options.stranger) return 'other' as const;
       assert.deepEqual([put.trade, put.nick], [trade!.id, `nick-${otherOf(id)}`]);
       pressed.push(`${id} trPut`);
+      if (put.kind === 'hero') {
+        assert.ok(!saves[id].party.includes(put.id), 'the game refuses who is in the team');
+        const from = saves[id].heroes.findIndex((one: Raw) => one.id === put.id);
+        // The pieces stay in the account.
+        for (const one of saves[id].items) if (one.eq === put.id) one.eq = 0;
+        trade!.gives[id].push(...saves[id].heroes.splice(from, 1));
+        return 'done' as const;
+      }
       const at = saves[id].items.findIndex((one: Raw) => one.id === put.id);
       assert.equal(saves[id].items[at].eq, 0, 'the game refuses what is worn');
       trade!.gives[id].push(...saves[id].items.splice(at, 1));
@@ -122,6 +134,55 @@ describe('valoridle trades', () => {
     assert.deepEqual([worn('p1'), worn('p2')], ['c', 'b']);
   });
 
+  it('brings the heroes that give EXP: out of the team first, the idle copy goes back, and only who sent gets a team', async () => {
+    const made = game({
+      saves: {
+        p1: { v: 1, vipEnd: 9e15, party: [1], prog: { max: 1 }, set: {}, pets: {}, heroes: [hero(1), { ...hero(2), a: 7, lv: 1, c: { o: 'copy' } }], items: [] },
+        p2: { v: 1, vipEnd: 9e15, party: [1, 2], prog: { max: 1 }, set: {}, pets: {}, heroes: [{ ...hero(1, { arma: 10 }), a: 7, c: { o: 'giver' } }, { ...hero(2), a: 2, c: { o: 'stays' } }, { ...hero(3), a: 2, c: { o: 'same' } }, { ...hero(4), a: 4, r: 4, c: { o: 'heir' } }], items: [item(10, 'x', 1)] },
+      },
+    });
+    const move = (id: number, mark: string, from: string, to: string) => ({ kind: 'hero' as const, id, name: mark, r: 5, level: 1, refine: 0, wornBy: '', uses: [], mark, from, to, spare: false });
+    const setup = { party: ['o:copy', 'o:stays'], heroes: { 'o:copy': { ab: [0, 1], eq: { arma: 'o:x' }, pt: '' } } } as unknown as ValorOrgReport['accounts'][number]['setup'];
+    const plan = { clear: true, moves: [move(1, 'giver', 'p2', 'p1'), move(2, 'copy', 'p1', 'p2')], accounts: [{ profileId: 'p1' }, { profileId: 'p2', setup }] };
+    const [choice, ...more] = tradeChoices(plan, []);
+    assert.deepEqual([more.length, choice.trades.length, choice.cost], [0, 1, [['p1', 1], ['p2', 1]]]);
+    const trades = start(made, (run) => run.status === 'confirm' && setImmediate(made.confirm));
+    await trades.start(plan, [], choice.step, {}, 'xp');
+    assert.deepEqual([trades.snapshot?.error, trades.snapshot?.status, trades.snapshot?.plan, trades.snapshot?.main], [null, 'done', 'xp', 'p1']);
+    // Hero 3 is the same character as one that stays: only 4 could take the place.
+    assert.equal(made.pressed.find((line) => line.includes('partySwap')), 'p2 partySwap 4');
+    assert.ok(made.saves.p1.heroes.some((one: Raw) => one.c.o === 'giver'));
+    assert.deepEqual(made.saves.p1.party, [1]);
+    const copy = made.saves.p2.heroes.find((one: Raw) => one.c.o === 'copy');
+    assert.deepEqual([made.saves.p2.party, copy.eq], [[copy.id, 2], { arma: 10 }]);
+  });
+
+  it('puts back the team of who was going to send when the person cancels', async () => {
+    const made = game({
+      saves: {
+        p1: { v: 1, vipEnd: 9e15, party: [1], prog: { max: 1 }, set: {}, pets: {}, heroes: [hero(1)], items: [] },
+        p2: { v: 1, vipEnd: 9e15, party: [1, 2], prog: { max: 1 }, set: {}, pets: {}, heroes: [{ ...hero(1, { arma: 10 }), a: 7, c: { o: 'giver' } }, { ...hero(2), c: { o: 'stays' } }, { ...hero(4), c: { o: 'heir' } }], items: [item(10, 'x', 1)] },
+      },
+    });
+    const plan = { clear: true, moves: [{ kind: 'hero' as const, id: 1, name: 'giver', r: 5, level: 1, refine: 0, wornBy: '', uses: [], mark: 'giver', from: 'p2', to: 'p1', spare: false }], accounts: [{ profileId: 'p1' }, { profileId: 'p2' }] };
+    let during: number[] = [];
+    const trades = start(made, (run) => {
+      if (run.status !== 'confirm') return;
+      during = [...made.saves.p2.party];
+      setImmediate(made.cancel);
+    });
+    await trades.start(plan, [], 'team', {}, 'xp');
+    assert.match(trades.snapshot?.error ?? '', /cancelada/);
+    const giver = made.saves.p2.heroes.find((one: Raw) => one.c.o === 'giver');
+    assert.deepEqual([during, made.saves.p2.party, giver.eq], [[4, 2], [giver.id, 2], { arma: 10 }]);
+  });
+
+  it('says so when nobody can take the place of who leaves', () => {
+    const save = { party: [1, 2], heroes: [{ ...hero(1), c: { o: 'giver' } }, hero(2), { ...hero(3), a: 2 }], items: [] };
+    assert.deepEqual(teamWithout(JSON.stringify(save), [{ mark: 'giver' }]), { setup: { party: [1, 2], heroes: {} }, empty: 1 });
+    assert.equal(teamWithout(JSON.stringify(save), [{ mark: 'other' }]), null);
+  });
+
   it('stops when the person cancels, with everything back', async () => {
     const made = game();
     const report = answer(made.saves);
@@ -129,6 +190,9 @@ describe('valoridle trades', () => {
     await trades.start(report, [], 'team');
     assert.equal(trades.snapshot?.status, 'stopped');
     assert.match(trades.snapshot?.error ?? '', /cancelada/);
+    // The weapon that was taken off for the trade is on again.
+    const armed = (id: string): string | undefined => made.saves[id].items.find((one: Raw) => one.id === made.saves[id].heroes[0].eq.arma)?.c.o;
+    assert.deepEqual([armed('p1'), armed('p2')], ['a', 'c']);
     // Another round finds the piece by its mark, although its number changed.
     const again = start(made, (run) => run.status === 'confirm' && setImmediate(made.confirm));
     await again.start(report, [], 'team');
@@ -143,8 +207,32 @@ describe('valoridle trades', () => {
     assert.match(refused.snapshot?.error ?? '', /Vocês não são amigos/);
     const waiting: ValorTrades = start(made, (run) => run.status === 'confirm' && waiting.stop());
     await waiting.start(answer(made.saves), [], 'team');
-    assert.deepEqual([waiting.snapshot?.status, waiting.snapshot?.error], ['stopped', null]);
+    assert.equal(waiting.snapshot?.status, 'stopped');
+    assert.match(waiting.snapshot?.error ?? '', /^Vagas de peça vazias em p2: \d\.$/);
     assert.ok(made.open(), 'the trade stays for the person to decide');
+    // Its weapon waits inside the trade and there is no other: the person hears that the place is empty.
+    assert.deepEqual(made.saves.p2.heroes[0].eq, {});
+  });
+
+  it('keeps the team it already dressed when a piece is missing in another account', async () => {
+    const made = game({
+      saves: {
+        p1: { v: 1, vipEnd: 9e15, party: [1], prog: { max: 1 }, set: {}, pets: {}, heroes: [hero(1, { arma: 10 })], items: [item(10, 'a', 1), item(11, 'b')] },
+        p2: { v: 1, vipEnd: 9e15, party: [1], prog: { max: 1 }, set: {}, pets: {}, heroes: [{ ...hero(1, { arma: 10 }), c: { o: 'old' } }, { ...hero(3), c: { o: 'new' } }], items: [item(10, 'c', 1)] },
+      },
+    });
+    const move = (id: number, mark: string, from: string, to: string, wornBy = '') => ({ kind: 'item', id, name: mark, r: 5, level: 0, refine: 0, wornBy, uses: [], mark, from, to, spare: false });
+    const team = (who: string, eq: Record<string, string>) => ({ party: [who], heroes: { [who]: { ab: [0, 1], eq, pt: '' } } });
+    const report = {
+      heroes: false, finishedAt: 1, seconds: 1,
+      moves: [move(11, 'b', 'p1', 'p2'), move(10, 'c', 'p2', 'p1', 'x')],
+      accounts: [{ profileId: 'p1', setup: team('o:h1', { arma: 'o:c', mouse: 'o:gone' }) }, { profileId: 'p2', setup: team('o:new', { arma: 'o:b' }) }],
+    } as unknown as Parameters<ValorTrades['start']>[0];
+    const trades = start(made, (run) => run.status === 'confirm' && setImmediate(made.confirm));
+    await trades.start(report, [], 'team');
+    assert.match(trades.snapshot?.error ?? '', /Montei os times/);
+    // The error is of p1: p2 stays with the team of the plan, and not with the old one without the pieces it gave.
+    assert.deepEqual(made.saves.p2.party, [3]);
   });
 
   it('puts nothing in the trade of somebody else, and opens the right one when the window was closed', async () => {

@@ -12,6 +12,7 @@ import {
   refineLevel,
   refineRows,
   transferPlans,
+  type ValorTransferPair,
   valorPlan,
   ownedOf,
   type ValorExtractTarget,
@@ -483,7 +484,7 @@ export class ValorActions {
   }
 
   /** Consumes exactly the hero whose name the person confirmed. */
-  transfer(profileId: string, pair: { fromHeroId: number; toHeroId: number; fromLabel: string }): Promise<void> {
+  transfer(profileId: string, pair: ValorTransferPair & { fromLabel: string }): Promise<void> {
     return this.job(profileId, 'transfer', async (job) => {
       job.total = 1;
       const save = await this.save(profileId);
@@ -491,16 +492,17 @@ export class ValorActions {
       if (plan.blocked) throw new Stop(transferBlocked(plan.blocked, plan.fromLabel));
       // The level may have gone up since the confirmation; the hero must be the same one.
       if (plan.fromLabel.replace(/\d+$/, '') !== pair.fromLabel.replace(/\d+$/, '')) throw new Stop(L`O herói mudou desde a confirmação: nada foi consumido.`);
+      // One that came in a trade has a new number here: the plan found it by the mark.
       const hero = (from: Save, id: number): Item | undefined => (from.heroes as Item[]).find((one) => one.id === id);
       const had = num((save.cons as Item)[plan.kind]);
-      const gained = heroTotalXp(hero(save, pair.toHeroId) ?? {}) + plan.experience * 0.98;
-      const answer = await this.deps.spend(profileId, { kind: 'transfer', from: pair.fromHeroId, to: pair.toHeroId, item: plan.kind }, () => this.check(profileId));
+      const gained = heroTotalXp(hero(save, plan.toHeroId) ?? {}) + plan.experience * 0.98;
+      const answer = await this.deps.spend(profileId, { kind: 'transfer', from: plan.fromHeroId, to: plan.toHeroId, item: plan.kind }, () => this.check(profileId));
       if (answer !== 'done') throw new Stop(L`O jogo não estava pronto: nada foi consumido. Tente de novo.`);
-      const ok = (now: Save): boolean => !hero(now, pair.fromHeroId) && num((now.cons as Item)[plan.kind]) < had && heroTotalXp(hero(now, pair.toHeroId) ?? {}) >= gained;
+      const ok = (now: Save): boolean => !hero(now, plan.fromHeroId) && num((now.cons as Item)[plan.kind]) < had && heroTotalXp(hero(now, plan.toHeroId) ?? {}) >= gained;
       const after = await this.until(profileId, TRANSFER_MS, (now) => (ok(now) ? now : null));
       if (!after) throw new Stop(L`O jogo não confirmou a transferência. Confira os heróis no jogo antes de tentar de novo.`);
       job.done = 1;
-      this.line(job, L`${plan.fromLabel} foi consumido. ${plan.toLabel.replace(/ Nv \d+$/, '')} foi do nível ${plan.levelNow} para o ${num(hero(after, pair.toHeroId)?.lv)}.`);
+      this.line(job, L`${plan.fromLabel} foi consumido. ${plan.toLabel.replace(/ Nv \d+$/, '')} foi do nível ${plan.levelNow} para o ${num(hero(after, plan.toHeroId)?.lv)}.`);
     });
   }
 

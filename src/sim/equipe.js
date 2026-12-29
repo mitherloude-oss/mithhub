@@ -11,9 +11,10 @@ const FREIO = 10;
 /**
  * herois: [{ id, a: personagem, fn: função, n: habilidades }]; cópias do mesmo personagem podem vir juntas, e um time nunca leva duas. pool: { espaço: [ids de peça] };
  * at: { peça: atributos }; conj: { peça: conjunto }; tamanho: quantos lutam; fixas: { herói: [i, j] } quando a habilidade não muda.
+ * h.g: grupo de quem disputa a mesma vaga (os candidatos a carregador, carregador.js); um time leva no máximo um de cada grupo.
  */
 function criarEquipe({ herois, pool, at, conj, sorteio, tamanho = 5, fixas = {} }) {
-  const linhas = [[], []], notas = [[], []], vale = [[], []], por = new Map(herois.map(h => [h.id, h])), N = herois.length;
+  const linhas = [[], []], notas = [[], []], vale = [[], []], por = new Map(herois.map(h => [h.id, h])), N = herois.length, briga = (x, y) => x.a === y.a || (x.g !== undefined && x.g === y.g);
   const duplas = h => { if (fixas[h.id]) return [fixas[h.id]]; const v = []; for (let i = 0; i < h.n; i++) for (let j = i + 1; j < h.n; j++) v.push([i, j]); return v; };
   const D = herois.map(duplas), nomeAb = ab => 'ab' + Math.min(...ab) + Math.max(...ab), par = (x, y) => (x < y ? `${x}+${y}` : `${y}+${x}`);
   const copias = new Map(); for (const h of herois) copias.set(h.a, (copias.get(h.a) || 0) + 1);
@@ -34,7 +35,7 @@ function criarEquipe({ herois, pool, at, conj, sorteio, tamanho = 5, fixas = {} 
 
   /** Um time ao acaso, com as peças ao acaso. */
   const aoAcaso = () => {
-    const time = [], ab = {}, eq = {}, ja = new Set(); for (const h of embaralha(herois)) if (time.length < tamanho && !ja.has(h.a)) { ja.add(h.a); time.push(h.id); }
+    const time = [], ab = {}, eq = {}; for (const h of embaralha(herois)) if (time.length < tamanho && !time.some(p => briga(por.get(p), h))) time.push(h.id);
     for (const id of time) { const v = duplas(por.get(id)); ab[id] = v[Math.floor(sorteio() * v.length)].slice(); eq[id] = {}; }
     for (const s of SLOTS) { const p = pool[s].slice(); while (p.length < time.length) p.push(0); const v = embaralha(p); time.forEach((id, i) => { eq[id][s] = v[i]; }); }
     return { time, ab, eq };
@@ -43,7 +44,7 @@ function criarEquipe({ herois, pool, at, conj, sorteio, tamanho = 5, fixas = {} 
   /** O time de hoje com até `n` heróis trocados e parte das peças embaralhada (mexe: quanto de cada espaço muda). */
   const perto = ({ time, ab, eq }, n = 2, mexe = .5) => {
     const x = JSON.parse(JSON.stringify({ time, ab, eq })), fora = embaralha(herois.map(h => h.id).filter(id => !time.includes(id)));
-    for (let t = Math.floor(sorteio() * (n + 1)); t > 0 && fora.length; t--) { const id = fora.pop(), igual = x.time.findIndex(p => por.get(p).a === por.get(id).a), q = igual >= 0 ? igual : Math.floor(sorteio() * time.length), sai = x.time[q], v = duplas(por.get(id)); if (!time.includes(sai)) continue; x.time[q] = id; x.eq[id] = x.eq[sai]; x.ab[id] = v[Math.floor(sorteio() * v.length)]; delete x.eq[sai]; delete x.ab[sai]; }
+    for (let t = Math.floor(sorteio() * (n + 1)); t > 0 && fora.length; t--) { const id = fora.pop(), rivais = x.time.filter(p => briga(por.get(p), por.get(id))); if (rivais.length > 1) continue; const q = rivais.length ? x.time.indexOf(rivais[0]) : Math.floor(sorteio() * time.length), sai = x.time[q], v = duplas(por.get(id)); if (!time.includes(sai)) continue; x.time[q] = id; x.eq[id] = x.eq[sai]; x.ab[id] = v[Math.floor(sorteio() * v.length)]; delete x.eq[sai]; delete x.ab[sai]; }
     if (sorteio() < mexe) { const id = x.time[Math.floor(sorteio() * x.time.length)], v = duplas(por.get(id)); x.ab[id] = v[Math.floor(sorteio() * v.length)].slice(); }
     for (const s of SLOTS) if (sorteio() >= mexe) continue; else if (sorteio() < .5) { const v = embaralha(x.time.map(id => x.eq[id][s])); x.time.forEach((id, i) => { x.eq[id][s] = v[i]; }); } else if (pool[s].length) { const id = x.time[Math.floor(sorteio() * x.time.length)], i = pool[s][Math.floor(sorteio() * pool[s].length)], dono = x.time.find(q => x.eq[q][s] === i); if (dono) x.eq[dono][s] = x.eq[id][s]; x.eq[id][s] = i; }
     return x;
@@ -83,7 +84,7 @@ function criarEquipe({ herois, pool, at, conj, sorteio, tamanho = 5, fixas = {} 
     return { e, v: idx.reduce((t, h, q) => t + valor(T, h, e[q]), 0) };
   }
   const barrados = new Set(); // heróis que não pagam o próprio treino: não entram mais em proposta nenhuma
-  const TIMES = []; (function monta(de, v) { if (v.length === tamanho) return void TIMES.push(v); for (let i = de; i < N; i++) if (!v.some(h => herois[h].a === herois[i].a)) monta(i + 1, [...v, i]); })(0, []);
+  const TIMES = []; (function monta(de, v) { if (v.length === tamanho) return void TIMES.push(v); for (let i = de; i < N; i++) if (!v.some(h => briga(herois[h], herois[i]))) monta(i + 1, [...v, i]); })(0, []);
   /** Os `n` melhores times pela conta, cada um com as peças já repartidas entre os cinco. */
   function melhores(T, n, vale = () => true) {
     const pot = herois.map((_, h) => T.base[h] + T.ab[h].v + T.peca[h].reduce((t, v) => t + (v.length ? Math.max(...v) : 0), 0));

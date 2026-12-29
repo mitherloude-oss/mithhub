@@ -10,7 +10,9 @@ import { readValorPage, type ValorPageState } from '../shared/valoridle-jobs';
 import { createExclusive, type RunExclusive } from './valor-actions';
 import { goToListing, readMarketOf, type ValorMarketDeps } from './valor-market';
 import { applyValorSetup, assertValorReady, changedSinceAnalysis, freshValorSave, goToValorStage } from './valor-apply';
+import { analyzeCarry } from './valor-carry';
 import { analyzeWholeAccount } from './valor-full';
+import type { ValorCarryReport } from '../shared/valor-carry';
 import { leanValorGame, personAnalysisCores, startValorLab, type ValorLabJob } from './valor-lab';
 import {
   emptyValorAnalysis,
@@ -19,23 +21,24 @@ import {
   simulatedBoss,
   summarizeValorSave,
   type ValorAnalysisKind,
-  VALOR_PET_GOALS, type ValorAnalysisState, type ValorPetGoal,
+  VALOR_PET_GOALS, type ValorAnalysisResult, type ValorAnalysisState, type ValorPetGoal,
   type ValorIdleSnapshot,
   type ValorIdleSummary,
   type ValorStagesResult,
   type ValorTiming,
 } from '../shared/valoridle';
-import { altChanged, altGives, altReserved, parseKeptAlts, type ValorAltReport, type ValorAltSource } from '../shared/valor-alt';
+import { altChanged, altGives, altReserved, parseKeptAlts, RESERVE_MS, saveWithoutMoves, type ValorAltReport, type ValorAltSource } from '../shared/valor-alt';
 import { orgGone, orgHolds, orgPassing, parseKeptOrg, type ValorOrgReports, type ValorOrgSource } from '../shared/valor-org';
+import { helpDonors, helpHolds, parseKeptHelp, type ValorHelpSource } from '../shared/valor-help';
 import { analyzeAlt, joinMemories } from './valor-alt';
 import { analyzeOrg } from './valor-org';
-import { placeInPage, readValorTrade, tradeChoices, type ValorTradePage, type ValorTradePlaced, type ValorTradePut, type ValorTradeRun } from '../shared/valor-trade';
+import { placeInPage, readValorTrade, tradeChoices, type ValorTradeChoice, type ValorTradeSource, type ValorTradePage, type ValorTradePlaced, type ValorTradePut, type ValorTradeRun } from '../shared/valor-trade';
 import type { TradeButton } from './valor-trade';
 import { usualPrice, valorWorth } from '../shared/valor-worth';
 import { readValorMarket, useValorData, valorContext, valorDataBuild, valorSlotName, type ValorCopyReport, type ValorMarketRow } from '../shared/valoridle-export';
 import { bestRefineCosts, parseValorSave, valorKeepIds } from '../shared/valoridle-actions';
 import { samePower } from '../shared/valoridle-farm';
-import { filterValorSetup, parseValorSetup, pressValorAction, setupOfSave, spendInPage, valorActions, type ValorAction, type ValorPart, type ValorSetup, type ValorSpend, type ValorSpent } from '../shared/valoridle-swaps';
+import { fillGaps, filterValorSetup, parseValorSetup, pressValorAction, setupOfSave, spendInPage, valorActions, type ValorAction, type ValorPart, type ValorSetup, type ValorSpend, type ValorSpent } from '../shared/valoridle-swaps';
 
 const POLL_INTERVAL_MS = 60_000;
 /** Night mode: the summary is only for the morning, and the 15-minute alert comes a few minutes later. */
@@ -185,13 +188,16 @@ function nickOf(save: string): string {
   return typeof nick === 'string' ? nick : '';
 }
 
+/** One DPS carrying the team, with the EXP of its own account or of the ones below too. */
+const isCarry = (kind: ValorAnalysisKind | null): boolean => kind === 'carry' || kind === 'carryAll';
+
 /** Every account organized in one go, with or without heroes. */
 const isOrg = (kind: ValorAnalysisKind): boolean => kind === 'org' || kind === 'orgItems';
 
 /** The trades planned again: what is left, or where it is, changed. */
 function withTrades(state: ValorAnalysisState): ValorAnalysisState {
-  const plan = (report: ValorOrgReports['items']): ValorAnalysisState['orgTrades']['items'] => (report ? tradeChoices(report, state.orgGone, state.orgAway) : []);
-  return { ...state, orgTrades: { items: plan(state.org.items), heroes: plan(state.org.heroes) } };
+  const plan = (report: ValorTradeSource | null | undefined): ValorTradeChoice[] => (report ? tradeChoices(report, state.orgGone, state.orgAway) : []);
+  return { ...state, orgTrades: { items: plan(state.org.items), heroes: plan(state.org.heroes), xp: plan(state.carry?.help?.trades) } };
 }
 
 /** Looks at the ValorIdle panels already open in the hub and runs the local analysis tool on request. */
@@ -215,6 +221,8 @@ export class ValorIdleManager {
   private readonly altsFile: string | null;
   /** The last general analysis: long to make, and the trades of it may take days. */
   private readonly orgFile: string | null;
+  /** The last plan of each account with EXP from the others: its transfers may take two days. */
+  private readonly helpFile: string | null;
   /** Kept ones not shown yet: each waits for its page to tell the build. */
   private readonly restored: Map<string, KeptStages>;
   /** Build of the code each account's last analysis fought with. */
@@ -302,6 +310,8 @@ export class ValorIdleManager {
     this.orgFile = options.stagesFile === null ? null : dataFile('valoridle-organizar.json');
     const org = parseKeptOrg(this.orgFile ? readDataFile(this.orgFile) : undefined);
     if (org) this.analyses.set(org.profileId, withTrades({ ...this.stateOf(org.profileId), org: org.reports }));
+    this.helpFile = options.stagesFile === null ? null : dataFile('valoridle-passar-xp.json');
+    for (const [id, { carry, result }] of parseKeptHelp(this.helpFile ? readDataFile(this.helpFile) : undefined, Date.now())) this.analyses.set(id, withTrades({ ...this.stateOf(id), kind: 'carryAll', resultKind: 'carryAll', carry, result }));
     this.interval = setInterval(() => void this.poll(), POLL_INTERVAL_MS);
   }
 
@@ -324,7 +334,15 @@ export class ValorIdleManager {
   trading: ValorTradeRun | null = null;
 
   get snapshot(): ValorIdleSnapshot {
-    return { profiles: Object.fromEntries(this.summaries), analyses: Object.fromEntries(this.analyses), readingMarket: this.reading, trading: this.trading };
+    return { profiles: Object.fromEntries(this.summaries), analyses: Object.fromEntries(this.analyses), readingMarket: this.reading, trading: this.trading, senders: this.senders() };
+  }
+
+  /** Who sends EXP to each account; the ones the person left out send to nobody. */
+  private senders(): Record<string, string[]> {
+    const accounts = this.options.accounts?.() ?? [];
+    const off = new Set(accounts.filter((account) => account.off).map(({ id }) => id));
+    const order = accounts.map(({ id }) => id);
+    return Object.fromEntries(order.map((id) => [id, helpDonors(order, id).filter((one) => !off.has(one))] as const).filter(([, from]) => from.length > 0));
   }
 
   observe(profileId: string, contents: WebContents): void {
@@ -366,7 +384,7 @@ export class ValorIdleManager {
       return;
     }
     for (const id of free) {
-      this.change(id, { status: 'queued', startedAt: null, kind, error: null, timing: { ...this.stateOf(id).timing, [kind]: { queuedAt: Date.now(), startedAt: null, finishedAt: null } }, ...(kind === 'alt' || isOrg(kind) ? {} : kind === 'refine' ? { refine: null } : kind === 'stages' ? { stages: null } : kind === 'worth' ? { worth: null } : { result: null, resultKind: null, market: null, pets: null, swaps: { ...IDLE_SWAPS } }) });
+      this.change(id, { status: 'queued', startedAt: null, kind, error: null, timing: { ...this.stateOf(id).timing, [kind]: { queuedAt: Date.now(), startedAt: null, finishedAt: null } }, ...(kind === 'alt' || isOrg(kind) ? {} : kind === 'refine' ? { refine: null } : kind === 'stages' ? { stages: null } : kind === 'worth' ? { worth: null } : { ...(isCarry(kind) ? { carry: null, orgTrades: { ...this.stateOf(id).orgTrades, xp: [] } } : {}), result: null, resultKind: null, market: null, pets: null, swaps: { ...IDLE_SWAPS } }) });
       if (kind === 'stages' || kind === 'worth' || kind === 'alt' || kind === 'refine' || isOrg(kind)) continue;
       this.wanted.delete(id);
       this.before.delete(id);
@@ -684,6 +702,7 @@ export class ValorIdleManager {
     if (costs && Object.keys(costs.costs).length === 0) throw new Error(L`Todas as peças do time já estão no +6 ou acima.`);
     const others = kind === 'alt' ? await this.otherAccounts(profileId) : [];
     const everyone = isOrg(kind) ? await this.everyAccount(profileId, save) : [];
+    const sources = kind === 'carryAll' ? await this.sendingAccounts(profileId) : [];
     await this.keepSave(save);
     const options: Record<ValorAnalysisKind, string[]> = {
       new: ['--itens', 'todos', '--herois', 'todos'],
@@ -697,6 +716,8 @@ export class ValorIdleManager {
       org: [],
       orgItems: [],
       refine: [],
+      carry: [],
+      carryAll: [],
     };
     const byFarm = workers !== null && kind === 'stages';
     const startedAt = Date.now();
@@ -730,6 +751,7 @@ export class ValorIdleManager {
     const low = allRarities ? ['--minr', '0'] : [];
     const memory = this.fightMemory(profileId, game.build) ?? '';
     let text: string;
+    let carry: ValorCarryReport | null = null;
     try {
       if (kind === 'stages') {
         // The farm reads no line of the frontier boss it keeps losing to: those fights are left out.
@@ -742,6 +764,11 @@ export class ValorIdleManager {
         const whole = await analyzeWholeAccount(save, fight, { args: [...options.new, ...low], memory, stopped: () => stopped || this.disposed });
         text = whole.text;
         this.keepFightMemory(profileId, game.build, whole.memory);
+      } else if (kind === 'carry') {
+        ({ report: carry, text } = await analyzeCarry(save, fight, { args: low }));
+      } else if (kind === 'carryAll') {
+        const main = { profileId, label: this.options.accounts?.().find(({ id }) => id === profileId)?.label ?? profileId, save };
+        ({ report: carry, text } = await analyzeCarry(save, fight, { args: low, help: { main, sources }, stopped: () => stopped || this.disposed }));
       } else if (kind === 'alt') {
         const { report, memory: fights } = await analyzeAlt(save, others, fight, { memory, stopped: () => stopped || this.disposed });
         this.keepFightMemory(profileId, game.build, fights);
@@ -790,8 +817,10 @@ export class ValorIdleManager {
     }
     const result = parseValorAnalysis(text, Date.now(), Math.round((Date.now() - startedAt) / 1000), save);
     if (!result) throw new Error(L`A análise parou antes do fim.`);
+    if (carry) result.transfers = carry.plan.gives.map(({ fromHeroId, toHeroId, fromLabel, toLabel, percent, mark, from, key, day }) => ({ fromHeroId, toHeroId, fromLabel, toLabel, fromLevel: 0, toLevel: 0, percent, ...(mark ? { mark, from, key } : {}), ...(carry!.plan.whole ? { toMark: carry!.plan.whole.mark } : {}), ...(day ? { day } : {}) }));
     // What is on the Market is not in the account yet: there is nothing to put on.
-    const setup = kind !== 'market' && result.steps.length > 0 ? parseValorSetup(text) : null;
+    // Neither is the hero that comes from another account: the team is put on at the end of the trades.
+    const setup = kind !== 'market' && !carry?.plan.whole && !carry?.plan.guest && result.steps.length > 0 ? parseValorSetup(text) : null;
     if (setup) {
       this.wanted.set(profileId, setup);
       this.analyzed.set(profileId, save);
@@ -804,7 +833,9 @@ export class ValorIdleManager {
       }
     }
     const seen = market && { readAt: market.at, read: market.rows.length, tested: offers.length, dia: page.dia };
-    return { result, resultKind: kind, market: seen, boss: simulatedBoss(result, summary.frontier) ?? this.stateOf(profileId).boss, swaps: { ...IDLE_SWAPS, total, left: total } };
+    if (carry?.help) this.keepHelp(profileId, carry, result);
+    const xp = carry ? { carry, orgTrades: withTrades({ ...this.stateOf(profileId), carry }).orgTrades } : {};
+    return { ...xp, result, resultKind: kind, market: seen, boss: simulatedBoss(result, summary.frontier) ?? this.stateOf(profileId).boss, swaps: { ...IDLE_SWAPS, total, left: total } };
   }
 
   /** The other accounts open in the hub, read now from what the game saved, each with what its place lets it give. No page is touched. */
@@ -821,6 +852,26 @@ export class ValorIdleManager {
       found.push({ profileId: id, label, save, gives: altGives(order, main, id), reserved });
     }
     if (found.length === 0) throw new Error(L`Abra no hub pelo menos mais uma conta do ValorIdle: é das outras contas que saem os heróis e itens.`);
+    return found;
+  }
+
+  /** The accounts that send EXP to this one, read now, without what an account above was already promised. No page is touched. */
+  private async sendingAccounts(main: string): Promise<ValorHelpSource[]> {
+    const accounts = this.options.accounts?.() ?? [];
+    const from = this.senders()[main] ?? [];
+    if (from.length === 0) throw new Error(L`Esta conta não recebe XP das outras: quem recebe são as primeiras da lista de perfis.`);
+    const above = accounts.slice(0, Math.max(0, accounts.findIndex(({ id }) => id === main)));
+    const found: ValorHelpSource[] = [];
+    for (const id of from) {
+      const save = this.panels.has(id) ? (await this.read(id).catch(() => null))?.save : null;
+      if (!save || save.length < MIN_SAVE_CHARS || !summarizeValorSave(save)) continue;
+      const promised = above.flatMap((one) => {
+        const help = this.stateOf(one.id).carry?.help;
+        return help && Date.now() - help.trades.finishedAt < RESERVE_MS ? help.trades.moves.filter((move) => move.from === id) : [];
+      });
+      found.push({ profileId: id, label: accounts.find((account) => account.id === id)!.label, save: promised.length > 0 ? saveWithoutMoves(save, promised) : save });
+    }
+    if (found.length === 0) throw new Error(L`Abra no hub as contas que mandam XP: nenhuma delas está aberta agora.`);
     return found;
   }
 
@@ -845,19 +896,25 @@ export class ValorIdleManager {
   /** Trades of the general analysis that the person already made. */
   private watchOrg(profileId: string, save: string): boolean {
     let changed = false;
-    this.orgHeld.delete(profileId);
+    const held: { item: number[]; hero: number[] } = { item: [], hero: [] };
     for (const [main, state] of this.analyses) {
-      const reports = [state.org.items, state.org.heroes].flatMap((report) => report ?? []);
+      const orgs = [state.org.items, state.org.heroes].flatMap((report) => report ?? []);
+      const help = state.carry?.help;
+      const reports = [...orgs, ...(help ? [help.trades] : [])];
       if (reports.length === 0) continue;
       const orgNow = [...state.orgGone.filter((key) => !key.startsWith(`${profileId} `)), ...new Set(reports.flatMap((report) => orgGone(report, profileId, save)))].sort();
       const passing = reports.flatMap((report) => orgPassing(report, profileId, save));
       const awayNow = Object.fromEntries([...Object.entries(state.orgAway).filter(([, at]) => at !== profileId), ...passing.map((key) => [key, profileId] as const)].sort(([a], [b]) => (a < b ? -1 : 1)));
-      const held = reports.map((report) => orgHolds(report, profileId, save, Date.now()));
-      this.orgHeld.set(profileId, { item: held.flatMap(({ item }) => item), hero: held.flatMap(({ hero }) => hero) });
+      for (const { item, hero } of orgs.map((report) => orgHolds(report, profileId, save, Date.now()))) {
+        held.item.push(...item);
+        held.hero.push(...hero);
+      }
+      if (help && Date.now() - help.trades.finishedAt < RESERVE_MS) held.hero.push(...helpHolds(help, save));
       if (orgNow.join() === state.orgGone.join() && JSON.stringify(awayNow) === JSON.stringify(state.orgAway)) continue;
       this.analyses.set(main, withTrades({ ...state, orgGone: orgNow, orgAway: awayNow }));
       changed = true;
     }
+    this.orgHeld.set(profileId, held);
     return changed;
   }
 
@@ -867,6 +924,16 @@ export class ValorIdleManager {
       writeDataFile(this.orgFile, JSON.stringify({ profileId, reports }));
     } catch (error) {
       console.error('[valoridle] general analysis not kept:', messageOf(error));
+    }
+  }
+
+  private keepHelp(profileId: string, carry: ValorCarryReport, result: ValorAnalysisResult): void {
+    if (!this.helpFile) return;
+    const others = Object.fromEntries([...this.analyses].flatMap(([id, state]) => (state.carry?.help && state.result && state.resultKind === 'carryAll' ? [[id, { carry: state.carry, result: state.result }]] : [])));
+    try {
+      writeDataFile(this.helpFile, JSON.stringify({ ...others, [profileId]: { carry, result } }));
+    } catch (error) {
+      console.error('[valoridle] plan of EXP not kept:', messageOf(error));
     }
   }
 
@@ -1006,6 +1073,18 @@ export class ValorIdleManager {
         }
       }),
     );
+  }
+
+  /** One click of the person: the best idle piece of the account in each empty place of the team. Nobody loses a piece. */
+  async fillTeam(profileId: string): Promise<void> {
+    if (this.isApplying(profileId)) throw new Error(L`Espere as trocas terminarem.`);
+    await this.onPage(profileId, async () => {
+      const save = await freshValorSave(this.deps, profileId);
+      const setup = fillGaps(save);
+      if (!setup) throw new Error(L`Não há peça solta para as vagas vazias desta conta.`);
+      if (!valorActions(save, setup)) throw new Error(L`Um herói do time está em expedição: preencha as vagas quando ele voltar.`);
+      await applyValorSetup(this.deps, profileId, setup);
+    });
   }
 
   /** Puts on the pets of one goal of the last pet analysis; heroes, items and skills stay as they are. */

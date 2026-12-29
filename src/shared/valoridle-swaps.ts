@@ -89,6 +89,42 @@ export function setupOfSave(saveText: string): ValorSetup | null {
   return heroes.size > 0 ? { party: ids(save.party), heroes: Object.fromEntries([...heroes].map(([id, hero]) => [id, { ab: hero.ab, eq: hero.eq, pt: hero.pt }])) } : null;
 }
 
+/** The places of a piece, in the order the game draws them. */
+export const VALOR_SLOTS = ['arma', 'habilidade', 'mouse', 'mousepad', 'teclado', 'idolo'] as const;
+
+/** Every place of the map team without a piece. Who is away (expedition) does not count. */
+export function emptySlots(save: Record<string, unknown>): Array<{ heroId: number; slot: string }> {
+  const [heroes, items] = [heroesOf(save), new Set((Array.isArray(save.items) ? save.items : []).map((item) => Number(dict(item).id)))];
+  return ids(save.party).flatMap((heroId) => {
+    const hero = heroes.get(heroId);
+    return !hero || hero.away ? [] : VALOR_SLOTS.filter((slot) => !items.has(hero.eq[slot])).map((slot) => ({ heroId, slot }));
+  });
+}
+
+/**
+ * The team as it is, with the best idle piece in each empty place: what the person would do by hand before anything
+ * else. Nobody loses a piece. Null when there is nothing to fill, or nothing to fill it with.
+ */
+export function fillGaps(saveText: string): ValorSetup | null {
+  const save = parse(saveText);
+  const items = (Array.isArray(save.items) ? save.items : []).map(dict);
+  const worn = new Set([...heroesOf(save).values()].flatMap(({ eq }) => Object.values(eq)));
+  const heroes: ValorSetup['heroes'] = {};
+  for (const { heroId, slot } of emptySlots(save)) {
+    const [best] = items.filter((item) => item.s === slot && !worn.has(Number(item.id))).sort((a, b) => Number(b.r) - Number(a.r) || (Number(b.rf) || 0) - (Number(a.rf) || 0));
+    if (!best) continue;
+    worn.add(Number(best.id));
+    heroes[heroId] = { eq: { ...heroes[heroId]?.eq, [slot]: Number(best.id) } };
+  }
+  return Object.keys(heroes).length > 0 ? { party: ids(save.party), heroes } : null;
+}
+
+/** The save with those places filled, to compare teams from there: a gap would make any change look better than it is. */
+export const saveFilled = (saveText: string): string => {
+  const setup = fillGaps(saveText);
+  return (setup && saveWithSetup(saveText, setup)) ?? saveText;
+};
+
 /** The save as it would be with this setup on, to analyze again from there. Null when it is not a whole save. */
 export function saveWithSetup(saveText: string, setup: ValorSetup): string | null {
   const save = parse(saveText);

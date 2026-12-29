@@ -19,7 +19,7 @@ import type { GameLinkInfo } from './game-link';
 import type { AutoHuntEntry } from './pokeidle-autohunt';
 import type { BestHuntReport } from './pokeidle-hunts';
 import type { UpdateSnapshot } from './updater';
-import type { ValorTradeStep } from './valor-trade';
+import type { ValorTradePlanKind, ValorTradeStep } from './valor-trade';
 import type { ValorPetGoal } from './valoridle';
 import type { ValorMarketFilters } from './valor-market';
 import type { ValorAnalysisKind } from './valoridle';
@@ -92,6 +92,7 @@ export const IPC_CHANNELS = {
   setValorAltDonor: 'idle-viewer:set-valor-alt-donor',
   valorFarmNow: 'idle-viewer:valor-farm-now',
   valorPets: 'idle-viewer:valor-pets',
+  valorFill: 'idle-viewer:valor-fill',
   setValorMarket: 'idle-viewer:set-valor-market',
   valorListing: 'idle-viewer:valor-listing',
   hideToTray: 'idle-viewer:hide-to-tray',
@@ -228,7 +229,7 @@ export interface IdleViewerApi {
   /** Stops the running analysis and empties the line. */
   valorStop(): Promise<ViewerStateSnapshot>;
   /** Puts together the trades of the kept "Organizar todas" answer; the person confirms each one in the game. */
-  valorTrade(profileId: ProfileId, heroes: boolean, step: ValorTradeStep): Promise<ViewerStateSnapshot>;
+  valorTrade(profileId: ProfileId, plan: ValorTradePlanKind, step: ValorTradeStep): Promise<ViewerStateSnapshot>;
   valorTradeStop(): Promise<ViewerStateSnapshot>;
   valorCopy(profileId: ProfileId): Promise<ValorCopyReport>;
   /** Plays this ValorIdle stage; null goes back to the frontier. */
@@ -241,7 +242,7 @@ export interface IdleViewerApi {
   /** Destroys idle refined pieces for half of what was spent on them. */
   valorExtract(profileId: ProfileId, pieces: ValorExtractTarget[]): Promise<ViewerStateSnapshot>;
   valorRefine(profileId: ProfileId, targets: ValorRefineTarget[], limit: { fragments: number; gold: number }): Promise<ViewerStateSnapshot>;
-  valorTransfer(profileId: ProfileId, pair: { fromHeroId: number; toHeroId: number; fromLabel: string }): Promise<ViewerStateSnapshot>;
+  valorTransfer(profileId: ProfileId, pair: { fromHeroId: number; toHeroId: number; fromLabel: string; percent?: number; mark?: string; toMark?: string }): Promise<ViewerStateSnapshot>;
   valorFuse(profileId: ProfileId, to: ValorFuseGoals, itemIds: number[], heroIds: number[], petIds: string[]): Promise<ViewerStateSnapshot>;
   /** Opens chests and eggs and combines what comes out, with what was free in the confirmation. */
   valorOpen(profileId: ProfileId, order: ValorOpenOrder): Promise<ViewerStateSnapshot>;
@@ -253,6 +254,7 @@ export interface IdleViewerApi {
   /** Whether this account gives things in the ALT analysis of the others. */
   setValorAltDonor(profileId: ProfileId, gives: boolean): Promise<ViewerStateSnapshot>;
   valorFarmNow(profileId: ProfileId): Promise<ViewerStateSnapshot>;
+  valorFill(profileId: ProfileId): Promise<ViewerStateSnapshot>;
   valorPets(profileId: ProfileId, goal: ValorPetGoal): Promise<ViewerStateSnapshot>;
   setValorMarket(filters: ValorMarketFilters): Promise<ViewerStateSnapshot>;
   /** Shows a listing of the last Market analysis in the game: 'gone' when it was sold or expired. */

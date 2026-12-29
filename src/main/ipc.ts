@@ -46,7 +46,7 @@ import type { ExtensionManager } from './extensions';
 import { VALOR_PARTS } from '../shared/valoridle-swaps';
 import { applyRefineAndFarm, type ValorActions } from './valor-actions';
 import type { ValorTrades } from './valor-trade';
-import { VALOR_TRADE_STEPS } from '../shared/valor-trade';
+import { VALOR_TRADE_PLANS, VALOR_TRADE_STEPS } from '../shared/valor-trade';
 import type { ValorFarm } from './valoridle-farm';
 import type { ValorIdleManager } from './valoridle';
 import { listInstalledBrowserProfiles } from './external-browser';
@@ -358,15 +358,16 @@ export function registerIpc(
     await valorIdle.analyze(valorProfiles(profileIds), known, allRarities === true);
   });
   state(IPC_CHANNELS.valorStop, () => valorIdle.stopAnalyses());
-  state(IPC_CHANNELS.valorTrade, (profileId, heroes, step) => {
+  state(IPC_CHANNELS.valorTrade, (profileId, plan, step) => {
     const known = VALOR_TRADE_STEPS.find((name) => name === step);
-    requireValid(known !== undefined, L`Valor inválido`);
+    const kind = VALOR_TRADE_PLANS.find((name) => name === plan);
+    requireValid(known !== undefined && kind !== undefined, L`Valor inválido`);
     const kept = valorIdle.snapshot.analyses[valorProfile(profileId)];
-    const report = kept?.org[heroes === true ? 'heroes' : 'items'];
+    const report = kind === 'xp' ? kept?.carry?.help?.trades : kept?.org[kind];
     requireValid(report, L`Analise esta conta primeiro.`);
     requireValid(!valor.trades.busy, L`Espere as trocas terminarem.`);
     // Runs on its own: the person confirms each trade meanwhile, and the state tells how it goes.
-    void valor.trades.start(report, kept.orgGone, known, kept.orgAway);
+    void valor.trades.start(report, kept.orgGone, known, kept.orgAway, kind);
   });
   state(IPC_CHANNELS.valorTradeStop, () => valor.trades.stop());
   handle(IPC_CHANNELS.valorCopy, (profileId) => valorIdle.copyContext(valorProfile(profileId)));
@@ -375,6 +376,7 @@ export function registerIpc(
     requireValid(known !== undefined, L`Valor inválido`);
     return valorIdle.applyPets(valorProfile(profileId), known);
   });
+  state(IPC_CHANNELS.valorFill, (profileId) => valorIdle.fillTeam(valorProfile(profileId)));
   state(IPC_CHANNELS.setValorMarket, (filters) => save({ ...config(), valorMarket: cleanValorMarket(filters) }));
   handle(IPC_CHANNELS.valorListing, (profileId, listing) => {
     requireValid(isText(listing), L`Valor inválido`);
@@ -408,7 +410,7 @@ export function registerIpc(
   handle(IPC_CHANNELS.valorPlan, (profileId, raw) => {
     const request = (raw ?? {}) as ValorPlanRequest;
     const pairs = request.transfers ?? [];
-    requireValid(Array.isArray(pairs) && pairs.length <= 30 && pairs.every((pair) => whole(pair?.fromHeroId) && whole(pair?.toHeroId)), L`Valor inválido`);
+    requireValid(Array.isArray(pairs) && pairs.length <= 30 && pairs.every((pair) => whole(pair?.fromHeroId) && whole(pair?.toHeroId) && (pair.mark === undefined || isText(pair.mark)) && (pair.toMark === undefined || isText(pair.toMark))), L`Valor inválido`);
     return valor.actions.plan(valorProfile(profileId), { refine: refineTargets(request.refine ?? []), transfers: pairs, fuseTo: cleanFuseGoals(request.fuseTo) });
   });
   /** Starts the job and answers at once: no account waits for the game of another. */
@@ -452,9 +454,9 @@ export function registerIpc(
     });
   });
   state(IPC_CHANNELS.valorTransfer, (profileId, raw) => {
-    const { fromHeroId, toHeroId, fromLabel } = (raw ?? {}) as Record<string, unknown>;
-    requireValid(whole(fromHeroId) && whole(toHeroId) && isText(fromLabel), L`Valor inválido`);
-    startJob(profileId, (pid) => valor.actions.transfer(pid, { fromHeroId, toHeroId, fromLabel }));
+    const { fromHeroId, toHeroId, fromLabel, percent, mark, toMark } = (raw ?? {}) as Record<string, unknown>;
+    requireValid(whole(fromHeroId) && whole(toHeroId) && isText(fromLabel) && (percent === undefined || whole(percent, 100)) && (mark === undefined || isText(mark)) && (toMark === undefined || isText(toMark)), L`Valor inválido`);
+    startJob(profileId, (pid) => valor.actions.transfer(pid, { fromHeroId, toHeroId, fromLabel, percent, mark, toMark }));
   });
   /** What is about to be combined: a goal out of range is refused, never swapped for another one. */
   const fuseOrder = (goals: unknown, itemIds: unknown, heroIds: unknown, petIds: unknown): { goals: ValorFuseGoals; items: number[]; heroes: number[]; pets: string[] } => {

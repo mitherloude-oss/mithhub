@@ -19,7 +19,19 @@ export interface ValorTransferSuggestion {
   toLabel: string;
   fromLevel: number;
   toLevel: number;
+  /** The Transferência this one asks for; without it, the best of the bag. */
+  percent?: number;
+  /** Comes from another account: the game's mark, that finds it here after the trade; that account and its `orgKey` there. */
+  mark?: string;
+  /** The one that receives came in a trade too. */
+  toMark?: string;
+  from?: string;
+  key?: string;
+  /** 1: with a Transferência that the shop only sells tomorrow. */
+  day?: number;
 }
+
+export type ValorTransferPair = Pick<ValorTransferSuggestion, 'fromHeroId' | 'toHeroId' | 'percent' | 'mark' | 'toMark'>;
 
 export interface ValorSuggestions {
   refine?: ValorRefineSuggestion[];
@@ -74,6 +86,7 @@ export interface ValorExtractRow {
 export type ValorExtractTarget = Pick<ValorExtractRow, 'itemId' | 'level'>;
 
 export interface ValorTransferPlan {
+  /** The number it has in this account now. */
   fromHeroId: number;
   toHeroId: number;
   /** Name, rarity and level of the hero that disappears, as the confirmation shows it. */
@@ -85,6 +98,7 @@ export interface ValorTransferPlan {
   experience: number;
   levelNow: number;
   levelAfter: number;
+  mark?: string;
   blocked: null | 'gone' | 'locked' | 'in-use' | 'equipped' | 'wanted' | 'no-item' | 'same' | 'divine';
 }
 
@@ -164,7 +178,7 @@ export interface ValorOpenOrder {
 /** What is asked about an account before showing the buttons. */
 export interface ValorPlanRequest {
   refine?: ValorRefineTarget[];
-  transfers?: Array<Pick<ValorTransferSuggestion, 'fromHeroId' | 'toHeroId'>>;
+  transfers?: ValorTransferPair[];
   fuseTo?: ValorFuseGoals;
 }
 
@@ -349,16 +363,22 @@ export function transferItems(save: Dict): string[] {
     .flatMap((kind) => Array.from({ length: Math.min(99, Math.max(0, Math.floor(num(bag[kind])))) }, () => kind));
 }
 
-/** Each pair with the best consumable left: the bigger the donor, the bigger the share it gets. */
-export function transferPlans(save: Dict, pairs: ReadonlyArray<Pick<ValorTransferSuggestion, 'fromHeroId' | 'toHeroId'>>, wanted: ReadonlySet<number> = new Set()): ValorTransferPlan[] {
+/** Each pair with the consumable it asks for, or the best one left: the bigger the donor, the bigger the share it gets. */
+export function transferPlans(save: Dict, pairs: readonly ValorTransferPair[], wanted: ReadonlySet<number> = new Set()): ValorTransferPlan[] {
   const heroes = new Map(list(save.heroes).map((hero) => [num(hero.id), hero]));
   const used = heroesInUse(save);
   const bag = transferItems(save);
   const spent = new Set<number>();
   /** Two donors for the same hero add up. */
   const extra = new Map<number, number>();
+  const byMark = new Map(list(save.heroes).map((hero) => [dict(hero.c).o, hero]));
   return pairs
-    .map((pair) => ({ pair, from: heroes.get(pair.fromHeroId), to: heroes.get(pair.toHeroId) }))
+    // One that came in a trade has a new number here: the mark tells which it is.
+    .map((one) => {
+      const from = one.mark ? byMark.get(one.mark) : heroes.get(one.fromHeroId);
+      const to = one.toMark ? byMark.get(one.toMark) : heroes.get(one.toHeroId);
+      return { pair: { ...one, fromHeroId: from ? num(from.id) : one.fromHeroId, toHeroId: to ? num(to.id) : one.toHeroId }, from, to };
+    })
     .sort((a, b) => (b.from ? heroTotalXp(b.from) : 0) - (a.from ? heroTotalXp(a.from) : 0))
     .map(({ pair, from, to }) => {
       const base = { ...pair, fromLabel: from ? heroLabel(from) : '', toLabel: to ? heroLabel(to) : '', kind: '', percent: 0, experience: 0, levelNow: num(to?.lv), levelAfter: num(to?.lv) };
@@ -366,16 +386,18 @@ export function transferPlans(save: Dict, pairs: ReadonlyArray<Pick<ValorTransfe
       if (from === to) return { ...base, blocked: 'same' as const };
       if (from.lk) return { ...base, blocked: 'locked' as const };
       if (num(from.r) >= 7) return { ...base, blocked: 'divine' as const };
-      const kind = bag[0];
-      const share = kind ? R.transfer[kind] : 0;
+      const asked = pair.percent ? bag.findIndex((kind) => Math.round(R.transfer[kind] * 100) === pair.percent) : 0;
+      const kind = bag[asked];
+      const share = kind ? R.transfer[kind] : (pair.percent ?? 0) / 100;
       const experience = Math.floor(heroTotalXp(from) * share);
       const total = (extra.get(pair.toHeroId) ?? 0) + experience;
       const plan = { ...base, kind: kind ?? '', percent: Math.round(share * 100), experience, levelAfter: levelWith(to, total) };
       if (used.has(pair.fromHeroId)) return { ...plan, blocked: 'in-use' as const };
-      if (wanted.has(pair.fromHeroId)) return { ...plan, blocked: 'wanted' as const };
+      // One that was brought here to give its EXP is held for that, not for a team.
+      if (wanted.has(pair.fromHeroId) && !pair.mark) return { ...plan, blocked: 'wanted' as const };
       if (Object.values(dict(from.eq)).some(Boolean)) return { ...plan, blocked: 'equipped' as const };
       if (!kind) return { ...plan, blocked: 'no-item' as const };
-      bag.shift();
+      bag.splice(asked, 1);
       spent.add(pair.fromHeroId);
       extra.set(pair.toHeroId, total);
       return { ...plan, blocked: null };

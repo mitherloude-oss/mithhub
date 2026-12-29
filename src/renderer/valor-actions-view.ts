@@ -1,6 +1,6 @@
 import type { IdleViewerApi } from '../shared/ipc.js';
 import type { ProfileId, ViewerStateSnapshot } from '../shared/types.js';
-import type { ValorExtractRow, ValorFuseGoals, ValorFusePlan, ValorOpenKind, ValorPlan, ValorPlanRequest, ValorSuggestions, ValorTransferPlan } from '../shared/valoridle-actions.js';
+import type { ValorExtractRow, ValorFuseGoals, ValorFusePlan, ValorOpenKind, ValorPlan, ValorPlanRequest, ValorSuggestions, ValorTransferPlan, ValorTransferSuggestion } from '../shared/valoridle-actions.js';
 import type { ValorJobKind, ValorJobState } from '../shared/valoridle-jobs.js';
 import type { ValorAnalysisState, ValorRefineReport, ValorRefineReturn } from '../shared/valoridle.js';
 import type { ValorPart } from '../shared/valoridle-swaps.js';
@@ -79,7 +79,7 @@ export class ValorActionsView {
   private readonly accounts = new Map<ProfileId, AccountView>();
   private state: ViewerStateSnapshot | null = null;
   private profileId: ProfileId | null = null;
-  private tool: ValorActionTool = 'refine';
+  private tool: ValorActionTool | 'transfer' = 'refine';
   /** null refines what the analysis suggested; a number, every piece of the team up to it. */
   private refineTo: number | null = null;
   /** Refine, find out what pays the most at +6, or destroy the refined pieces nobody uses. */
@@ -100,7 +100,8 @@ export class ValorActionsView {
     private readonly suggestions: (state: ViewerStateSnapshot, profileId: ProfileId) => ValorSuggestions | null,
   ) {}
 
-  update(state: ViewerStateSnapshot, profileId: ProfileId, tool: ValorActionTool): void {
+  /** 'transfer' is only the EXP transfers, under the plan that asked for them. */
+  update(state: ViewerStateSnapshot, profileId: ProfileId, tool: ValorActionTool | 'transfer'): void {
     const same = tool === this.tool && profileId === this.profileId;
     if (!same) for (const view of this.accounts.values()) view.confirming = null;
     Object.assign(this, { state, profileId, tool });
@@ -114,7 +115,7 @@ export class ValorActionsView {
     ];
     const draw = (): void => patch(this.root, key, () => {
       this.footParts = [];
-      const body = tool === 'refine' ? this.forgeView() : tool === 'fuse' ? this.fuseView() : tool === 'chests' ? this.chestsView() : this.farmView();
+      const body = tool === 'transfer' ? this.transferView() : tool === 'refine' ? this.forgeView() : tool === 'fuse' ? this.fuseView() : tool === 'chests' ? this.chestsView() : this.farmView();
       const drawFoot = (): void => this.foot.replaceChildren(...this.footParts);
       if (same) keepFolds(this.foot, drawFoot);
       else drawFoot();
@@ -169,7 +170,7 @@ export class ValorActionsView {
     const to = this.refineTo;
     return {
       refine: this.refineMode === 'best' ? this.bestOf(id).filter((piece) => this.ticked(id, piece.itemId, this.suggested(id).has(piece.itemId))).map(({ itemId }) => ({ itemId, to: BEST })) : to === null ? (found?.refine ?? []).map((row) => ({ itemId: row.itemId, to: row.to })) : pieces.filter((piece) => piece.level < to).map((piece) => ({ itemId: piece.itemId, to })),
-      transfers: (found?.transfers ?? []).map(({ fromHeroId, toHeroId }) => ({ fromHeroId, toHeroId })),
+      transfers: (found?.transfers ?? []).map(({ fromHeroId, toHeroId, percent, mark }) => ({ fromHeroId, toHeroId, percent, ...(mark ? { mark } : {}) })),
       fuseTo: this.goals(),
     };
   }
@@ -476,6 +477,16 @@ export class ValorActionsView {
   private transferView(): Array<HTMLElement | null> {
     const id = this.profileId ?? '';
     const plan = this.accounts.get(id)?.plan;
+    const asked = (this.state && this.suggestions(this.state, id)?.transfers) ?? [];
+    const askedOf = (row: ValorTransferPlan): ValorTransferSuggestion | undefined => asked.find((one) => (row.mark ? one.mark === row.mark : one.percent && one.fromHeroId === row.fromHeroId));
+    /** Where one that comes from another account is while it did not arrive; empty when it already came and gave its EXP. */
+    const waits = (row: ValorTransferPlan): string => {
+      const one = askedOf(row);
+      const { orgGone = [], orgAway = {} } = this.analysis(id) ?? {};
+      if (!one?.key || !one.from) return '';
+      if (!orgGone.includes(one.key)) return one.from;
+      return orgAway[one.key] && orgAway[one.key] !== id ? orgAway[one.key] : '';
+    };
     const blocked = (row: ValorTransferPlan): string =>
       ({
         gone: L`Um dos dois heróis não está mais na conta.`,
@@ -484,11 +495,13 @@ export class ValorActionsView {
         'in-use': L`${row.fromLabel} está em uma equipe. Tire antes de transferir.`,
         equipped: L`${row.fromLabel} está com itens equipados. Tire os itens antes de transferir.`,
         wanted: L`${row.fromLabel} está no time que a análise recomendou.`,
-        'no-item': L`A conta não tem Transferência de EXP. O hub não compra.`,
+        'no-item': askedOf(row)?.day ? L`Falta a Transferência de EXP de ${row.percent}%: a Loja volta a vender amanhã. O hub não compra.` : row.percent > 0 ? L`Falta a Transferência de EXP de ${row.percent}%: compre na Loja do jogo. O hub não compra.` : L`A conta não tem Transferência de EXP. O hub não compra.`,
         divine: L`O jogo não deixa consumir este herói.`,
       })[row.blocked ?? 'gone'];
-    const rows = (plan?.transfers ?? []).map((row) =>
-      card(
+    /** The plan of "Passar XP" says how much each one gives: there, a donor that is gone has already given it. */
+    const done = (row: ValorTransferPlan): string => (row.blocked === 'gone' && row.toLabel && !row.fromLabel ? (askedOf(row)?.fromLabel ?? '') : '');
+    const rows = (plan?.transfers ?? []).map((row) => done(row) && waits(row) ? notice('plain', L`${done(row)} ainda está em ${this.name(waits(row))}: faça a troca antes.`) : done(row) ? notice('good', L`Feito: ${done(row)} não está mais na conta.`) :
+      row.blocked === 'gone' ? notice('warn', blocked(row)) : card(
         row.toLabel,
         L`nível ${row.levelNow} → ${row.levelAfter}`,
         h('p', '', L`Recebe a EXP de ${row.fromLabel} (Transferência de ${row.percent}%).`),
@@ -500,7 +513,7 @@ export class ValorActionsView {
                 `transfer:${row.fromHeroId}:${row.toHeroId}`,
                 [notice('bad', L`${row.fromLabel} será CONSUMIDO e some da conta para sempre, junto com 1 Transferência de EXP de ${row.percent}%. Não dá para desfazer.`)],
                 L`Transferir e consumir ${row.fromLabel}`,
-                () => this.run(this.api.valorTransfer(id, { fromHeroId: row.fromHeroId, toHeroId: row.toHeroId, fromLabel: row.fromLabel })),
+                () => this.run(this.api.valorTransfer(id, { fromHeroId: row.fromHeroId, toHeroId: row.toHeroId, fromLabel: row.fromLabel, percent: row.percent, ...(row.mark ? { mark: row.mark } : {}) })),
               )),
       ),
     );
@@ -725,6 +738,7 @@ export class ValorActionsView {
     if (off.length > 1) this.footParts.push(...this.confirm('farm:all', [], L`Ligar em todas`, () => start(off), true));
     return [
       ...cards,
+      notice('warn', L`Cada chefe vencido faz as fases de trás renderem menos XP, e isso não volta. Para subir de nível mais rápido, fique na melhor fase de XP e só avance quando ela chegar perto da fronteira.`),
       howItWorks(L`Avança sozinho até perder. Na primeira derrota vai para o chefe com baú que mais rende XP e farma lá. Tenta de novo depois de 10 e de 20 minutos; se ainda perder, só quando o time ficar mais forte. Se nenhum chefe com baú servir, segue avançando. Para quando você mexe no jogo.`),
     ];
   }

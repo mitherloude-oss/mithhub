@@ -14,9 +14,22 @@ const TOP_RARITY = 5;
 export const VALOR_TRADE_STEPS = ['main', 'team', 'spareTop', 'spare', 'apply'] as const;
 export type ValorTradeStep = (typeof VALOR_TRADE_STEPS)[number];
 
+/** Which plan the trades are of: the two of "Organizar todas", or the EXP that comes from the accounts below. */
+export const VALOR_TRADE_PLANS = ['items', 'heroes', 'xp'] as const;
+export type ValorTradePlanKind = (typeof VALOR_TRADE_PLANS)[number];
+
+/** What a round of trades needs to know of a plan. The first account is the main one. */
+export interface ValorTradeSource extends Pick<ValorOrgReport, 'moves'> {
+  accounts: Array<Pick<ValorOrgReport['accounts'][number], 'profileId' | 'setup'> & Partial<Pick<ValorOrgReport['accounts'][number], 'bag'>>>;
+  /** Who leaves may be in the map team of its account: another hero takes the place before the trades. */
+  clear?: boolean;
+}
+
 export interface ValorTradeRun {
   step: ValorTradeStep;
-  heroes: boolean;
+  plan: ValorTradePlanKind;
+  /** The first account of the plan. */
+  main: string;
   /** 'placing' the hub puts the things in; 'confirm' waits for the person; 'dressing' puts the teams on. */
   status: 'placing' | 'confirm' | 'dressing' | 'done' | 'stopped';
   /** This trade, from 1, and how many. */
@@ -110,7 +123,7 @@ export const nickOf = (saveText: string): string => {
 export const sameNick = (a: string, b: string): boolean => a !== '' && a.trim().toLowerCase() === b.trim().toLowerCase();
 
 /** The moves still to make, each from the account it is in now: a round that stopped halfway may have left a piece in the account it only passes through. */
-function movesLeft(report: ValorOrgReport, gone: readonly string[], away: Readonly<Record<string, string>>): ValorTradeMove[] {
+function movesLeft(report: ValorTradeSource, gone: readonly string[], away: Readonly<Record<string, string>>): ValorTradeMove[] {
   const moved = new Set(gone);
   return report.moves.flatMap((move): ValorTradeMove[] => {
     const key = orgKey(move);
@@ -121,7 +134,7 @@ function movesLeft(report: ValorOrgReport, gone: readonly string[], away: Readon
 }
 
 /** What each step has to take, and what may ride along when a trade still has room. */
-function wantedBy(report: ValorOrgReport, left: readonly ValorTradeMove[], step: ValorTradeStep): { must: ValorTradeMove[]; extra: ValorTradeMove[] } {
+function wantedBy(report: ValorTradeSource, left: readonly ValorTradeMove[], step: ValorTradeStep): { must: ValorTradeMove[]; extra: ValorTradeMove[] } {
   const main = report.accounts[0]?.profileId;
   const isMust = ({ spare, to, r }: ValorTradeMove): boolean => (step === 'main' ? !spare && to === main : !spare || step === 'spare' || (step === 'spareTop' && r >= TOP_RARITY));
   const must = left.filter(isMust);
@@ -139,7 +152,7 @@ function wantedBy(report: ValorOrgReport, left: readonly ValorTradeMove[], step:
 }
 
 /** The trades still to make, in the order they have to be made. */
-export function tradeBatches(report: ValorOrgReport, gone: readonly string[], step: ValorTradeStep, away: Readonly<Record<string, string>> = {}): ValorTradeBatch[] {
+export function tradeBatches(report: ValorTradeSource, gone: readonly string[], step: ValorTradeStep, away: Readonly<Record<string, string>> = {}): ValorTradeBatch[] {
   if (step === 'apply') return [];
   const { must, extra } = wantedBy(report, movesLeft(report, gone, away), step);
   return planTrades(report.accounts.map(({ profileId }) => profileId), must, extra);
@@ -163,7 +176,7 @@ export interface ValorTradeChoice {
 }
 
 /** Every step that still has something to trade. One that costs the same as the next, which does more, is left out. */
-export function tradeChoices(report: ValorOrgReport, gone: readonly string[], away: Readonly<Record<string, string>> = {}): ValorTradeChoice[] {
+export function tradeChoices(report: ValorTradeSource, gone: readonly string[], away: Readonly<Record<string, string>> = {}): ValorTradeChoice[] {
   const left = movesLeft(report, gone, away);
   const order = report.accounts.map(({ profileId }) => profileId);
   const at = new Map(report.moves.map((move, i) => [firstKey(move), i]));
@@ -249,4 +262,34 @@ export function setupToday(saveText: string, wanted: ValorOrgSetup, due: readonl
   const setup: ValorSetup = { party: party.map((id) => (id && !seen.has(id) ? (seen.add(id), id) : 0)), heroes };
   // Everything arrived: exactly the plan.
   return { setup: stay || missing > 0 ? keepDressed(saveText, setup, new Set(due.filter(({ kind }) => kind === 'item').map(({ id, mark }) => item(mark ? `o:${mark}` : `i:${id}`)).filter(Boolean))) : setup, missing };
+}
+
+/**
+ * The map team without the ones that are about to leave the account: the game trades only who is in no team. Who the
+ * final team wants comes first, then the rarest one, never two of the same character. Null when nobody of the team
+ * leaves; `empty` counts the places nobody could take.
+ */
+export function teamWithout(saveText: string, leaving: readonly Pick<ValorOrgMove, 'mark'>[], wanted?: ValorOrgSetup): { setup: ValorSetup; empty: number } | null {
+  const save = dict(JSON.parse(saveText));
+  const heroes = list(save.heroes);
+  const byId = new Map(heroes.map((hero) => [Number(hero.id), hero]));
+  const marks = new Set(leaving.flatMap(({ mark }) => (mark ? [mark] : [])));
+  const goes = (id: number): boolean => byId.has(id) && marks.has(markOf(byId.get(id)!));
+  const party = (Array.isArray(save.party) ? save.party : []).map((id) => Number(id) || 0);
+  if (!party.some(goes)) return null;
+  const kinds = new Set(party.filter((id) => byId.has(id) && !goes(id)).map((id) => byId.get(id)!.a));
+  const first = (hero: Dict): number => Number(wanted?.party.includes(`o:${markOf(hero)}`) || wanted?.party.includes(`i:${Number(hero.id)}`));
+  const free = heroes.filter((hero) => !party.includes(Number(hero.id)) && !goes(Number(hero.id)) && !hero.ex).sort((a, b) => first(b) - first(a) || Number(b.r) - Number(a.r) || Number(b.lv) - Number(a.lv));
+  let empty = 0;
+  const next = party.map((id) => {
+    if (!goes(id)) return id;
+    const heir = free.find((hero) => !kinds.has(hero.a));
+    if (!heir) {
+      empty += 1;
+      return id;
+    }
+    kinds.add(heir.a);
+    return Number(heir.id);
+  });
+  return { setup: { party: next, heroes: {} }, empty };
 }
