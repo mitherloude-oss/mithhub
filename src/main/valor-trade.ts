@@ -2,13 +2,13 @@ import { hasVip } from '../shared/valor-alt';
 import { L } from '../shared/messages';
 import { setupByMark } from '../shared/valor-help';
 import type { ValorOrgMove, ValorOrgSetup } from '../shared/valor-org';
-import { nickOf, numberOf, sameNick, setupToday, teamWithout, thingToGive, tradeBatches, type ValorTradePage, type ValorTradePlaced, type ValorTradePlanKind, type ValorTradePut, type ValorTradeRun, type ValorTradeSource, type ValorTradeStep } from '../shared/valor-trade';
+import { nickOf, numberOf, sameNick, setupToday, teamWithout, thingToGive, tradeBatches, type ValorTradeAccept, type ValorTradeAccepted, type ValorTradePage, type ValorTradePlaced, type ValorTradePlanKind, type ValorTradePut, type ValorTradeRun, type ValorTradeSource, type ValorTradeStep } from '../shared/valor-trade';
 import type { ValorTradeBatch, ValorTradeMove } from '../shared/valor-trade-plan';
 import { emptySlots, fillGaps, setupOfSave, type ValorAction } from '../shared/valoridle-swaps';
 import type { ValorGameDeps } from './valor-actions';
 import { applyValorSetup, assertValorReady, freshValorSave } from './valor-apply';
 
-/** The only buttons of the trade the hub presses. Confirming and cancelling belong to the person. */
+/** The only buttons of the trade the hub presses. Cancelling belongs to the person, and so does confirming, unless they turned `accepts` on. */
 export type TradeButton = { act: 'chatOpen' } | { act: 'chatTab'; t: 'f' } | { act: 'chatToggle' } | { act: 'trBack' } | { act: 'trOpenU'; u: string; n: string } | { act: 'trShow'; id: string };
 
 interface Deps extends Pick<ValorGameDeps, 'read' | 'press' | 'inspect' | 'wait' | 'runExclusive'> {
@@ -16,6 +16,10 @@ interface Deps extends Pick<ValorGameDeps, 'read' | 'press' | 'inspect' | 'wait'
   tap: (profileId: string, button: TradeButton) => Promise<void>;
   /** Puts one object in: the trade is opened, checked and filled in one script. `go` is asked right before it leaves and throws to give up. */
   put: (profileId: string, put: ValorTradePut, go: () => void) => Promise<ValorTradePlaced>;
+  /** Confirms in one account the trade that is on its screen, only when it is exactly the one approved. */
+  accept?: (profileId: string, order: ValorTradeAccept, go: () => void) => Promise<ValorTradeAccepted>;
+  /** The person let the hub confirm the trades between their own accounts. */
+  accepts?: () => boolean;
   labelOf: (profileId: string) => string;
   onChange: (run: ValorTradeRun) => void;
   /** A trade was confirmed: how each account is after it. */
@@ -33,6 +37,8 @@ const LIST_MS = 60_000;
 const LIST_AGAIN_MS = 6_000;
 /** The game saves by itself; from time to time the hub makes sure. */
 const FRESH_EVERY = 10;
+/** Looks after the hub confirmed: past them, the game did not take it and the person is asked to. */
+const ACCEPT_LOOKS = 15;
 const PUT_GAP_MS = 1_200;
 
 class Stopped extends Error {}
@@ -67,7 +73,8 @@ export class ValorTrades {
     this.tell({});
     this.before.clear();
     try {
-      if (report.clear) await this.clear(report, batches);
+      // In the cycle only what was idle was promised: whoever is in use since then stays where it is, and the round stops.
+      if (report.clear && plan !== 'cycle') await this.clear(report, batches);
       for (const [i, batch] of batches.entries()) {
         this.tell({ status: 'placing', at: i + 1, a: batch.a, b: batch.b });
         // Always in the order of the profiles: two rounds can never hold each other.
@@ -200,7 +207,18 @@ export class ValorTrades {
       await deps.tap(id, { act: 'trShow', id: trade.id });
       await this.until(id, (page) => page.trade !== null && marks(page.trade.mine) === own && marks(page.trade.theirs) === other, L`a troca não ficou como a lista. Cancele no jogo e tente de novo.`);
     }
-    this.tell({ status: 'confirm' });
+    if (deps.accept && deps.accepts?.()) {
+      for (const [at, [id, nick]] of ([[a, nickB], [b, nickA]] as const).entries()) {
+        const order = { trade: trade.id, nick, mine: sides[at].gives.map(({ mark }) => mark), theirs: sides[1 - at].gives.map(({ mark }) => mark) };
+        try {
+          await this.accept(id, order);
+          await this.rest(PUT_GAP_MS);
+        } catch (error) {
+          if (at === 0 && !(error instanceof Stopped)) throw error;
+          throw new Error(`${error instanceof Stopped ? L`Parado por você.` : (error as Error).message} ${L`Confira a troca no jogo: ${deps.labelOf(a)} pode já ter confirmado. Se não quiser trocar, cancele lá.`}`);
+        }
+      }
+    } else this.tell({ status: 'confirm' });
     await this.confirmed(sides);
   }
 
@@ -217,6 +235,21 @@ export class ValorTrades {
     throw new Error(`${this.deps.labelOf(id)}: ${L`a troca não abriu.`}`);
   }
 
+  /** The person approved this very trade before the round. Any difference on the screen leaves it for them to decide. */
+  private async accept(id: string, order: ValorTradeAccept): Promise<void> {
+    for (let waited = 0; waited < ANSWER_MS; waited += LOOK_MS) {
+      const answer = await this.deps.accept!(id, order, () => {
+        if (this.stopping) throw new Stopped();
+      });
+      if (answer === 'done') return;
+      if (answer === 'person') throw new Error(L`O jogo pediu uma verificação de humano: parei tudo. Responda no jogo.`);
+      if (answer === 'other' || answer === 'changed') throw new Error(L`${this.deps.labelOf(id)}: a troca na tela não é a que você aprovou. Não confirmei: confira no jogo.`);
+      await this.rest(LOOK_MS);
+    }
+    // The button never came: the person can still press it.
+    this.tell({ status: 'confirm' });
+  }
+
   /** The game only takes what nobody wears. Answers its number now. */
   private async undress(id: string, move: ValorOrgMove): Promise<number> {
     for (let tries = 0; tries < 4; tries += 1) {
@@ -224,6 +257,7 @@ export class ValorTrades {
       const thing = thingToGive(save, move);
       if (!thing) break;
       if (!thing.slot) return numberOf(save, move.kind, thing.mark)!;
+      if (this.run?.plan === 'cycle') throw new Error(L`${move.name} está em uso em ${this.deps.labelOf(id)}: tire da equipe no jogo e continue.`);
       this.remember(id, save);
       await this.deps.press(id, { act: 'eqRemove', h: thing.wornBy, slot: thing.slot } as ValorAction);
       await this.rest(LOOK_MS);
@@ -242,6 +276,7 @@ export class ValorTrades {
         const text = look % FRESH_EVERY === 0 ? await freshValorSave(this.deps, id, false) : await this.deps.read(id);
         if (text) saves.set(id, text);
       }
+      if (look === ACCEPT_LOOKS && this.run?.status === 'placing') this.tell({ status: 'confirm' });
       if (saves.size < ids.length) continue;
       if (all.every(({ to, kind, mark }) => numberOf(saves.get(to)!, kind, mark) !== null)) {
         for (const [id, save] of saves) this.deps.traded?.(id, save);

@@ -1,15 +1,16 @@
 import type { ValorBaseSlot } from '../shared/valor-base.js';
 import type { ValorCarryGive, ValorCarryHero, ValorCarryReport, ValorCarryTeam } from '../shared/valor-carry.js';
+import type { ValorFixable, ValorFixedChoice } from '../shared/valor-fixed.js';
 import type { ValorCarryHelp } from '../shared/valor-help.js';
 import { h } from './eco-views.js';
 import { compactNumber } from './format.js';
 import { L } from './messages.js';
-import { card, compare, group, howItWorks, notice, risk, thing, tiles } from './panel-parts.js';
-import { tradeCard, tradeLines, type TradeControls } from './valor-org-view.js';
+import { card, compare, group, howItWorks, notice, thing, tiles } from './panel-parts.js';
+import { tradeCard, tradeLines, tradeRisk, type TradeControls } from './valor-org-view.js';
 
 const short = (value: number): string => compactNumber(value, document.documentElement.lang || 'pt-BR');
 const line = (label: Node | string, value: Node | string): HTMLElement => h('div', 'pn-line', typeof label === 'string' ? h('span', '', label) : label, typeof value === 'string' ? h('b', '', value) : value);
-const teamName = (team: ValorCarryTeam): string => ({ gbt: L`Boss da Guild`, twt: L`Torre`, atk: L`PvP ataque`, def: L`PvP defesa` })[team];
+export const teamName = (team: ValorCarryTeam | 'dun'): string => ({ dun: L`Masmorras`, gbt: L`Boss da Guild`, twt: L`Torre`, atk: L`PvP ataque`, def: L`PvP defesa` })[team];
 /** "Rey Mítico Nv 175" without the level, that is told apart. */
 const bare = (label: string): string => label.replace(/ Nv \d+$/, '');
 
@@ -55,6 +56,32 @@ export function carryBase(base: readonly ValorBaseSlot[]): HTMLElement {
   );
 }
 
+/** Who stays: a hero with the box on never turns into EXP. The seal is lost with the hero, so those start on. */
+export function fixedCard(heroes: readonly ValorFixable[], choice: ValorFixedChoice, change: (choice: ValorFixedChoice) => void): HTMLElement {
+  const on = ({ id, seal }: ValorFixable): boolean => choice.on.includes(id) || (seal && !choice.off.includes(id));
+  const row = (hero: ValorFixable): HTMLElement => {
+    const box = h('input', '') as HTMLInputElement;
+    box.type = 'checkbox';
+    box.checked = on(hero);
+    box.addEventListener('change', () => {
+      const without = (ids: readonly number[]): number[] => ids.filter((id) => id !== hero.id);
+      change(box.checked ? { on: [...without(choice.on), hero.id], off: without(choice.off) } : { on: without(choice.on), off: hero.seal ? [...without(choice.off), hero.id] : without(choice.off) });
+    });
+    const level = / Nv (\d+)$/.exec(hero.label)?.[1] ?? '';
+    return h('label', 'pn-line pn-tick', h('span', '', box, ' ', thing(bare(hero.label)), hero.seal ? h('small', 'pn-tick-note sv-dim', L`Selo de Valor`) : null), h('span', 'sv-dim', L`nível ${level}`));
+  };
+  const [team, others] = [heroes.filter(({ inTeam }) => inTeam), heroes.filter(({ inTeam }) => !inTeam)];
+  const count = heroes.filter(on).length;
+  return card(
+    L`Heróis fixos`,
+    count === 1 ? L`1 marcado` : L`${count} marcados`,
+    h('p', 'sv-dim', L`Quem está marcado nunca vira XP nem entra no Combinar. Quem tem Selo de Valor já vem marcado, porque o selo some junto com o herói.`),
+    h('div', 'pn-lines', ...team.map(row)),
+    others.length > 0 ? group(L`Fora do time`, others.map(row)) : null,
+    choice.on.length + choice.off.length > 0 ? h('p', 'sv-dim', L`Mudou aqui? Monte o plano de novo.`) : null,
+  );
+}
+
 /** Why the top of the server plays this way, measured in the game's own code. */
 export function carryWhy(): HTMLElement | null {
   return howItWorks(
@@ -90,7 +117,7 @@ function helpCost({ alone, accounts }: ValorCarryHelp, week: number, labelOf: (i
 
 /** Who could not come, and why. Closed, unless nobody came: then it is the answer. */
 function heldBack(held: ValorCarryHelp['held'], labelOf: (id: string) => string): HTMLElement | null {
-  const why = { seal: L`Selo de Valor`, lock: L`está com cadeado`, only: L`não tem outro igual lá` };
+  const why = { seal: L`Selo de Valor`, fixed: L`marcado como fixo`, lock: L`está com cadeado`, only: L`não tem outro igual lá` };
   return group(L`Quem não pode sair das outras contas`, [
     ...held.map((one) => line(h('span', '', h('span', 'sv-dim', `${labelOf(one.profileId)} · `), thing(bare(one.label))), why[one.why])),
     held.some((one) => one.why === 'lock') ? h('p', 'sv-dim', L`Quem está com cadeado pode entrar no plano: tire o cadeado no jogo e monte de novo.`) : null,
@@ -180,7 +207,7 @@ export function carryView(report: ValorCarryReport, changes: number, stage: HTML
   if (help && help.accounts.length > 0) out.push(...helpCost(help, plan.week.xp, labelOf));
   else if (help) out.push(notice('plain', L`Nenhum herói das outras contas entrou: o plano usa só a XP desta conta.`));
   if (help && help.held.length > 0) out.push(heldBack(help.held, labelOf));
-  if (help && help.trades.moves.length > 0) out.push(risk(L`Usar várias contas para fortalecer uma é por sua conta e risco.`, L`O app só coloca os heróis: quem confirma cada troca é você, no jogo. Os termos do ValorIdle proíbem robôs e várias contas para ganhar vantagem, e a punição pode chegar ao fechamento da conta. Na dúvida, pergunte ao suporte do jogo antes.`));
+  if (help && help.trades.moves.length > 0) out.push(tradeRisk(L`Usar várias contas para fortalecer uma é por sua conta e risco.`, controls?.trades.accept === true));
   if (other) {
     const team = other.gives.some(({ inTeam }) => inTeam);
     out.push(

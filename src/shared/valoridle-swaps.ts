@@ -28,6 +28,8 @@ export interface ValorAction {
     | 'fgPetPick'
     | 'fgPetFuse'
     | 'fgPetFuseAll'
+    /** The game's own "Tirar de todas as equipes". */
+    | 'heroFree'
     /** Not a button: the animation of a pet, that waits for a touch to leave the screen. */
     | 'petStage'
     | 'xferDo';

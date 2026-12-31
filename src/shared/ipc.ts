@@ -23,6 +23,8 @@ import type { ValorTradePlanKind, ValorTradeStep } from './valor-trade';
 import type { ValorPetGoal } from './valoridle';
 import type { ValorMarketFilters } from './valor-market';
 import type { ValorAnalysisKind } from './valoridle';
+import type { ValorFixedChoice } from './valor-fixed';
+import type { ValorCycleOrder, ValorCycleRound, ValorMode } from './valor-cycle';
 import type { ValorExtractTarget, ValorFuseGoals, ValorOpenOrder, ValorPlan, ValorPlanRequest, ValorRefineTarget } from './valoridle-actions';
 import type { ValorCopyReport } from './valoridle-export';
 import type { ValorPart } from './valoridle-swaps';
@@ -86,6 +88,12 @@ export const IPC_CHANNELS = {
   valorFuse: 'idle-viewer:valor-fuse',
   valorOpen: 'idle-viewer:valor-open',
   setValorFuseTo: 'idle-viewer:set-valor-fuse-to',
+  setValorFixed: 'idle-viewer:set-valor-fixed',
+  setValorMode: 'idle-viewer:set-valor-mode',
+  setValorTradeAccept: 'idle-viewer:set-valor-trade-accept',
+  valorCycleRound: 'idle-viewer:valor-cycle-round',
+  valorCycleGo: 'idle-viewer:valor-cycle-go',
+  valorCycleOffers: 'idle-viewer:valor-cycle-offers',
   valorEverything: 'idle-viewer:valor-everything',
   valorStopJob: 'idle-viewer:valor-stop-job',
   setValorFarm: 'idle-viewer:set-valor-farm',
@@ -248,6 +256,17 @@ export interface IdleViewerApi {
   valorOpen(profileId: ProfileId, order: ValorOpenOrder): Promise<ViewerStateSnapshot>;
   /** Keeps up to which rarity to combine, for every account. */
   setValorFuseTo(to: ValorFuseGoals): Promise<ViewerStateSnapshot>;
+  /** Heroes of an account that never turn into EXP. */
+  setValorFixed(profileId: ProfileId, choice: ValorFixedChoice): Promise<ViewerStateSnapshot>;
+  setValorMode(profileId: ProfileId, mode: ValorMode): Promise<ViewerStateSnapshot>;
+  /** Off by default: with it on, the hub also confirms the trades between the person's own accounts. */
+  setValorTradeAccept(on: boolean): Promise<ViewerStateSnapshot>;
+  /** What the cycle of supports does today, from the save of now; null without an answer of this account. */
+  valorCycleRound(profileId: ProfileId): Promise<ValorCycleRound | null>;
+  /** One approval for the whole round: trades, places of the team, pieces, pet and the transfers. */
+  valorCycleGo(profileId: ProfileId, order: ValorCycleOrder): Promise<ViewerStateSnapshot>;
+  /** Looks in the Market for who can take these places. Never buys. */
+  valorCycleOffers(profileId: ProfileId, names: string[]): Promise<ViewerStateSnapshot>;
   valorEverything(profileId: ProfileId, targets: ValorRefineTarget[], limit: { fragments: number; gold: number }): Promise<ViewerStateSnapshot>;
   valorStopJob(profileId: ProfileId): Promise<ViewerStateSnapshot>;
   setValorFarm(profileId: ProfileId, enabled: boolean): Promise<ViewerStateSnapshot>;

@@ -99,7 +99,7 @@ export interface ValorTransferPlan {
   levelNow: number;
   levelAfter: number;
   mark?: string;
-  blocked: null | 'gone' | 'locked' | 'in-use' | 'equipped' | 'wanted' | 'no-item' | 'same' | 'divine';
+  blocked: null | 'gone' | 'locked' | 'in-use' | 'equipped' | 'wanted' | 'fixed' | 'no-item' | 'same' | 'divine';
 }
 
 export type ValorFuseKind = 'item' | 'hero' | 'pet';
@@ -364,7 +364,7 @@ export function transferItems(save: Dict): string[] {
 }
 
 /** Each pair with the consumable it asks for, or the best one left: the bigger the donor, the bigger the share it gets. */
-export function transferPlans(save: Dict, pairs: readonly ValorTransferPair[], wanted: ReadonlySet<number> = new Set()): ValorTransferPlan[] {
+export function transferPlans(save: Dict, pairs: readonly ValorTransferPair[], wanted: ReadonlySet<number> = new Set(), fixed: ReadonlySet<number> = new Set()): ValorTransferPlan[] {
   const heroes = new Map(list(save.heroes).map((hero) => [num(hero.id), hero]));
   const used = heroesInUse(save);
   const bag = transferItems(save);
@@ -385,6 +385,7 @@ export function transferPlans(save: Dict, pairs: readonly ValorTransferPair[], w
       if (!from || !to || spent.has(pair.fromHeroId) || spent.has(pair.toHeroId)) return { ...base, blocked: 'gone' as const };
       if (from === to) return { ...base, blocked: 'same' as const };
       if (from.lk) return { ...base, blocked: 'locked' as const };
+      if (fixed.has(pair.fromHeroId)) return { ...base, blocked: 'fixed' as const };
       if (num(from.r) >= 7) return { ...base, blocked: 'divine' as const };
       const asked = pair.percent ? bag.findIndex((kind) => Math.round(R.transfer[kind] * 100) === pair.percent) : 0;
       const kind = bag[asked];
@@ -554,7 +555,7 @@ export function fusePlan(save: Dict, to: number, keep: ReadonlySet<ValorOwnedId>
   };
 }
 
-export function valorPlan(saveText: string, request: ValorPlanRequest, keep: ReadonlySet<number>, keepHeroes: ReadonlySet<number>, farmStage: number | null, keepPets: ReadonlySet<string> = new Set(), eggs = 0): ValorPlan | null {
+export function valorPlan(saveText: string, request: ValorPlanRequest, keep: ReadonlySet<number>, keepHeroes: ReadonlySet<number>, farmStage: number | null, keepPets: ReadonlySet<string> = new Set(), eggs = 0, fixed: ReadonlySet<number> = new Set()): ValorPlan | null {
   const save = parseValorSave(saveText);
   if (!save) return null;
   const refine = refineRows(save, request.refine ?? []);
@@ -567,10 +568,10 @@ export function valorPlan(saveText: string, request: ValorPlanRequest, keep: Rea
     refineTotal: refine.reduce((sum, row) => addCost(sum, row.cost), NO_COST),
     refineDone: (request.refine?.length ?? 0) - refine.length,
     extract: extractPool(save, keep),
-    transfers: transferPlans(save, request.transfers ?? [], keepHeroes),
+    transfers: transferPlans(save, request.transfers ?? [], keepHeroes, fixed),
     consumables: Object.fromEntries(Object.keys(R.transfer).map((kind) => [kind, num(dict(save.cons)[kind])])),
     fuse: fusePlan(save, goals.gear, keep),
-    fuseHeroes: fusePlan(save, goals.gear, keepHeroes, null, 'hero'),
+    fuseHeroes: fusePlan(save, goals.gear, new Set([...keepHeroes, ...fixed]), null, 'hero'),
     fusePets: fusePlan(save, goals.pets, keepPets, null, 'pet'),
     chests: chestPlan(save),
     eggs,

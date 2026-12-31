@@ -14,8 +14,8 @@ const TOP_RARITY = 5;
 export const VALOR_TRADE_STEPS = ['main', 'team', 'spareTop', 'spare', 'apply'] as const;
 export type ValorTradeStep = (typeof VALOR_TRADE_STEPS)[number];
 
-/** Which plan the trades are of: the two of "Organizar todas", or the EXP that comes from the accounts below. */
-export const VALOR_TRADE_PLANS = ['items', 'heroes', 'xp'] as const;
+/** Which plan the trades are of: the two of "Organizar todas", the EXP that comes from the accounts below, or what the cycle of supports brings from them. */
+export const VALOR_TRADE_PLANS = ['items', 'heroes', 'xp', 'cycle'] as const;
 export type ValorTradePlanKind = (typeof VALOR_TRADE_PLANS)[number];
 
 /** What a round of trades needs to know of a plan. The first account is the main one. */
@@ -112,6 +112,45 @@ export function placeInPage(
   if (page.trade === null) return 'loading';
   if (other(page)) return 'other';
   press(doc, { act: 'trPut', kind: put.kind, id: put.id });
+  return 'done';
+}
+
+/** The trade the person approved, as it has to be on the screen of one account. */
+export interface ValorTradeAccept {
+  trade: string;
+  nick: string;
+  mine: string[];
+  theirs: string[];
+}
+/** 'done' was pressed, or was already. In every other answer nothing was: 'changed' what is in the trade is not what was approved. */
+export type ValorTradeAccepted = 'done' | 'loading' | 'other' | 'changed' | 'person' | 'late';
+
+/**
+ * Runs inside the page, only when the person turned "Confirmar as trocas entre as minhas contas" on: the one place where
+ * the hub accepts a trade. The right one is opened, both sides are read, and the button is pressed only when they are
+ * exactly what was approved, all in one script. The same button takes the acceptance back, so its text is read first.
+ */
+export function acceptInPage(
+  doc: Document,
+  order: ValorTradeAccept,
+  until: number,
+  press: (doc: Document, action: Record<string, string | number | undefined>) => void,
+  read: (doc: Document) => ValorTradePage,
+  look: (doc: Document) => { needs: string | null },
+): ValorTradeAccepted {
+  if (Date.now() > until) return 'late';
+  if (look(doc).needs) return 'person';
+  press(doc, { act: 'trShow', id: order.trade });
+  const { trade } = read(doc);
+  if (trade === null) return 'loading';
+  if (trade.n.trim().toLowerCase() !== order.nick.trim().toLowerCase()) return 'other';
+  const same = (one: string[], than: string[]): boolean => one.slice().sort().join() === than.slice().sort().join();
+  if (!same(trade.mine, order.mine) || !same(trade.theirs, order.theirs)) return 'changed';
+  const button = doc.querySelector<HTMLButtonElement>('#modal .trm [data-act="trOkGo"]');
+  const text = (button?.textContent ?? '').trim();
+  if (text.startsWith('Desfazer')) return 'done';
+  if (!button || button.disabled || text !== 'Confirmar troca') return 'loading';
+  press(doc, { act: 'trOkGo' });
   return 'done';
 }
 

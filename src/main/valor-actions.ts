@@ -1,3 +1,6 @@
+import { fixedHeroes, type ValorFixedChoice } from '../shared/valor-fixed';
+import { CYCLE_ITEM, cycleSwap, otherTeams, type ValorCycleOrder } from '../shared/valor-cycle';
+import { markOf } from '../shared/valor-trade';
 import { L } from '../shared/messages';
 import {
   chestFull,
@@ -7,6 +10,8 @@ import {
   fusePlan,
   fusePool,
   gamePool,
+  heroesInUse,
+  heroLabel,
   heroTotalXp,
   parseValorSave,
   refineLevel,
@@ -27,9 +32,9 @@ import {
 } from '../shared/valoridle-actions';
 import { farmStageOf, readFarm } from '../shared/valoridle-farm';
 import { valorRarityName } from '../shared/valoridle-export';
-import { assertValorReady, freshValorSave } from './valor-apply';
+import { applyValorSetup, assertValorReady, freshValorSave } from './valor-apply';
 import type { ValorEggs, ValorJobKind, ValorJobState, ValorPageState } from '../shared/valoridle-jobs';
-import type { ValorAction, ValorSpend, ValorSpent } from '../shared/valoridle-swaps';
+import { setupOfSave, type ValorAction, type ValorSpend, type ValorSpent } from '../shared/valoridle-swaps';
 
 export type RunExclusive = <T>(profileId: string, work: () => Promise<T>) => Promise<T>;
 
@@ -65,6 +70,8 @@ interface Deps extends ValorGameDeps {
   keep: (profileId: string) => number[];
   /** Heroes the last analysis wants in the team. */
   keepHeroes: (profileId: string) => number[];
+  /** Heroes the person fixed: never consumed, by a transfer or by combining. */
+  fixed?: (profileId: string) => ValorFixedChoice | undefined;
   /** Pets the last analyses chose. */
   keepPets: (profileId: string) => string[];
   /** A look that lets a sleeping page sleep; `inspect` when not given. */
@@ -76,6 +83,8 @@ type Item = Record<string, unknown>;
 
 /** The server answers in a second, but the game itself retries for up to 45 s before giving up. */
 const ANSWER_MS = 60_000;
+/** The defense of the PvP is asked to the server. */
+const FREE_MS = 20_000;
 /** A transfer is only written with the game's own save, every 30 s. */
 const TRANSFER_MS = 100_000;
 const LOOK_MS = 2_000;
@@ -149,7 +158,7 @@ export class ValorActions {
   async plan(profileId: string, request: ValorPlanRequest): Promise<ValorPlan> {
     const save = await this.deps.read(profileId);
     const page = save ? await (this.deps.glance ?? this.deps.inspect)(profileId).catch(() => null) : null;
-    const plan = save ? valorPlan(save, request, new Set(this.deps.keep(profileId)), new Set(this.deps.keepHeroes(profileId)), farmStageOf(save), new Set(this.deps.keepPets(profileId)), page?.eggsLeft) : null;
+    const plan = save ? valorPlan(save, request, new Set(this.deps.keep(profileId)), new Set(this.deps.keepHeroes(profileId)), farmStageOf(save), new Set(this.deps.keepPets(profileId)), page?.eggsLeft, fixedHeroes(parseValorSave(save) ?? {}, this.deps.fixed?.(profileId))) : null;
     if (!plan) throw new Error(L`Não achei o save: abra o ValorIdle no hub e entre na conta.`);
     return plan;
   }
@@ -409,7 +418,7 @@ export class ValorActions {
   }
 
   private part(profileId: string, kind: ValorFuseKind, goals: ValorFuseGoals, allowed: readonly ValorOwnedId[]): FusePart {
-    const keep: ValorOwnedId[] = kind === 'item' ? this.deps.keep(profileId) : kind === 'hero' ? this.deps.keepHeroes(profileId) : this.deps.keepPets(profileId);
+    const keep: ValorOwnedId[] = kind === 'item' ? this.deps.keep(profileId) : kind === 'hero' ? [...this.deps.keepHeroes(profileId), ...(this.deps.fixed?.(profileId)?.on ?? [])] : this.deps.keepPets(profileId);
     return { kind, to: kind === 'pet' ? goals.pets : goals.gear, keep: new Set(keep), allowed: new Set(allowed) };
   }
 
@@ -487,23 +496,99 @@ export class ValorActions {
   transfer(profileId: string, pair: ValorTransferPair & { fromLabel: string }): Promise<void> {
     return this.job(profileId, 'transfer', async (job) => {
       job.total = 1;
-      const save = await this.save(profileId);
-      const [plan] = transferPlans(save, [pair], new Set(this.deps.keepHeroes(profileId)));
-      if (plan.blocked) throw new Stop(transferBlocked(plan.blocked, plan.fromLabel));
-      // The level may have gone up since the confirmation; the hero must be the same one.
-      if (plan.fromLabel.replace(/\d+$/, '') !== pair.fromLabel.replace(/\d+$/, '')) throw new Stop(L`O herói mudou desde a confirmação: nada foi consumido.`);
-      // One that came in a trade has a new number here: the plan found it by the mark.
-      const hero = (from: Save, id: number): Item | undefined => (from.heroes as Item[]).find((one) => one.id === id);
-      const had = num((save.cons as Item)[plan.kind]);
-      const gained = heroTotalXp(hero(save, plan.toHeroId) ?? {}) + plan.experience * 0.98;
-      const answer = await this.deps.spend(profileId, { kind: 'transfer', from: plan.fromHeroId, to: plan.toHeroId, item: plan.kind }, () => this.check(profileId));
-      if (answer !== 'done') throw new Stop(L`O jogo não estava pronto: nada foi consumido. Tente de novo.`);
-      const ok = (now: Save): boolean => !hero(now, plan.fromHeroId) && num((now.cons as Item)[plan.kind]) < had && heroTotalXp(hero(now, plan.toHeroId) ?? {}) >= gained;
-      const after = await this.until(profileId, TRANSFER_MS, (now) => (ok(now) ? now : null));
-      if (!after) throw new Stop(L`O jogo não confirmou a transferência. Confira os heróis no jogo antes de tentar de novo.`);
+      await this.pass(job, profileId, pair, new Set(this.deps.keepHeroes(profileId)));
       job.done = 1;
-      this.line(job, L`${plan.fromLabel} foi consumido. ${plan.toLabel.replace(/ Nv \d+$/, '')} foi do nível ${plan.levelNow} para o ${num(hero(after, plan.toHeroId)?.lv)}.`);
     });
+  }
+
+  /**
+   * One round of the cycle, approved whole by the person: each support leaves the place to the equal one, that gets its
+   * pieces, pet and abilities, and only then gives its EXP. It stops at the first thing out of place, and until the
+   * transfer is pressed the team goes back to how it was. Answers how many were spent.
+   */
+  async cycle(profileId: string, order: ValorCycleOrder): Promise<number> {
+    let done = 0;
+    await this.job(profileId, 'cycle', async (job) => {
+      job.total = order.steps.length;
+      for (const step of order.steps) {
+        this.check(profileId);
+        const save = await this.save(profileId);
+        const heroes = save.heroes as Item[];
+        // One that came by trade has a new number here.
+        const mate = step.mateId ? heroes.find((one) => one.id === step.mateId) : heroes.find((one) => step.mateMark !== '' && markOf(one) === step.mateMark);
+        const from = heroes.find((one) => one.id === step.fromHeroId);
+        const named = (hero: Item | undefined, label: string): boolean => hero !== undefined && heroLabel(hero).replace(/\d+$/, '') === label.replace(/\d+$/, '');
+        if (!named(from, step.fromLabel) || !mate || (step.mateId > 0 && !named(mate, step.mateLabel))) throw new Stop(L`A conta mudou desde a confirmação. Parei antes de mexer em ${step.fromLabel}.`);
+        if (num((save.cons as Item | undefined)?.[CYCLE_ITEM]) < 1) throw new Stop(L`Falta a Transferência de EXP de 30%: compre na Loja do jogo, com ouro, e continue.`);
+        if (fixedHeroes(save, this.deps.fixed?.(profileId)).has(step.fromHeroId)) throw new Stop(transferBlocked('fixed', step.fromLabel));
+        if (from!.lk) throw new Stop(transferBlocked('locked', step.fromLabel));
+        const { leave, stuck } = otherTeams(save, step.fromHeroId);
+        // Into a team since the confirmation, or on an expedition: the person did not see it there.
+        if (stuck || from!.ex || leave.some((team) => !step.leave.includes(team))) throw new Stop(transferBlocked('in-use', step.fromLabel));
+        const party = Array.isArray(save.party) ? (save.party as number[]) : [];
+        // The EXP is for the one who fights; and the new one takes a place in ITS team.
+        if (!party.includes(order.dpsId)) throw new Stop(L`O time mudou desde a análise: analise de novo. Nada foi gasto.`);
+        const setup = cycleSwap(save, step.fromHeroId, num(mate.id));
+        if (!setup) throw new Stop(L`A conta mudou desde a confirmação. Parei antes de mexer em ${step.fromLabel}.`);
+        let [sent, freed] = [false, false];
+        try {
+          await applyValorSetup({ ...this.deps, wait: (ms) => this.wait(ms) }, profileId, setup);
+          this.line(job, L`${heroLabel(mate)} entrou no lugar de ${step.fromLabel}, com as peças e o pet.`);
+          this.check(profileId);
+          if (leave.length > 0) {
+            // The game's own "Tirar de todas as equipes": it is already out of the map team, so no place there gets empty.
+            freed = true;
+            await this.deps.press(profileId, { act: 'heroFree', id: step.fromHeroId });
+            const out = await this.until(profileId, FREE_MS, (now) => (heroesInUse(now).has(step.fromHeroId) ? null : now));
+            if (!out) throw new Stop(L`${step.fromLabel} está em outra equipe e o jogo não o tirou de lá. Ninguém foi consumido.`);
+            this.check(profileId);
+          }
+          await this.pass(job, profileId, { fromHeroId: step.fromHeroId, toHeroId: order.dpsId, percent: 30, fromLabel: step.fromLabel }, new Set(), (pressed) => (sent = pressed));
+        } catch (error) {
+          // Already pressed: that hero may be gone, and the new one is dressed in its place.
+          if (sent) throw error;
+          throw new Stop([error instanceof Error ? error.message : String(error), await this.undo(profileId, save, step.fromHeroId, num(mate.id), step.fromLabel, freed)].join(' '));
+        }
+        job.done += 1;
+        done += 1;
+        this.deps.onChange();
+      }
+    });
+    return done;
+  }
+
+  /** The two heroes of a step as they were before it, heard even after "Parar". Answers what to tell the person. */
+  private async undo(profileId: string, save: Save, fromId: number, mateId: number, label: string, freed: boolean): Promise<string> {
+    const all = setupOfSave(JSON.stringify(save));
+    try {
+      if (all) await applyValorSetup(this.deps, profileId, { party: all.party, heroes: { [fromId]: all.heroes[fromId], [mateId]: all.heroes[mateId] } }, { strict: true });
+      return freed ? L`O time do mapa voltou a ser como era. Confira o PvP, a Torre e o Boss da Guild.` : L`O time voltou a ser como era.`;
+    } catch {
+      return L`${label} pode ter ficado fora do time ou sem as peças: confira no jogo.`;
+    }
+  }
+
+  /** One transfer, from the check to the save that shows it. */
+  private async pass(job: ValorJobState, profileId: string, pair: ValorTransferPair & { fromLabel: string }, wanted: ReadonlySet<number>, onSent?: (pressed: boolean) => void): Promise<void> {
+    const save = await this.save(profileId);
+    const [plan] = transferPlans(save, [pair], wanted, fixedHeroes(save, this.deps.fixed?.(profileId)));
+    if (plan.blocked) throw new Stop(transferBlocked(plan.blocked, plan.fromLabel));
+    // The level may have gone up since the confirmation; the hero must be the same one.
+    if (plan.fromLabel.replace(/\d+$/, '') !== pair.fromLabel.replace(/\d+$/, '')) throw new Stop(L`O herói mudou desde a confirmação: nada foi consumido.`);
+    // One that came in a trade has a new number here: the plan found it by the mark.
+    const hero = (from: Save, id: number): Item | undefined => (from.heroes as Item[]).find((one) => one.id === id);
+    const had = num((save.cons as Item)[plan.kind]);
+    const gained = heroTotalXp(hero(save, plan.toHeroId) ?? {}) + plan.experience * 0.98;
+    const answer = await this.deps.spend(profileId, { kind: 'transfer', from: plan.fromHeroId, to: plan.toHeroId, item: plan.kind }, () => {
+      this.check(profileId);
+      onSent?.(true);
+    });
+    if (answer !== 'done') onSent?.(false);
+    if (answer !== 'done') throw new Stop(L`O jogo não estava pronto: nada foi consumido. Tente de novo.`);
+    const ok = (now: Save): boolean => !hero(now, plan.fromHeroId) && num((now.cons as Item)[plan.kind]) < had && heroTotalXp(hero(now, plan.toHeroId) ?? {}) >= gained;
+    const after = await this.until(profileId, TRANSFER_MS, (now) => (ok(now) ? now : null));
+    if (!after) throw new Stop(L`O jogo não confirmou a transferência. Confira os heróis no jogo antes de tentar de novo.`);
+    this.line(job, L`${plan.fromLabel} foi consumido. ${plan.toLabel.replace(/ Nv \d+$/, '')} foi do nível ${plan.levelNow} para o ${num(hero(after, plan.toHeroId)?.lv)}.`);
   }
 
   private async job(profileId: string, kind: ValorJobKind, work: (job: ValorJobState) => Promise<void>): Promise<void> {
@@ -592,6 +677,8 @@ function transferBlocked(reason: NonNullable<ReturnType<typeof transferPlans>[nu
       return L`${name} está com itens equipados. Tire os itens antes de transferir.`;
     case 'wanted':
       return L`${name} está no time que a análise recomendou: nada foi consumido.`;
+    case 'fixed':
+      return L`${name} está marcado como fixo: nada foi consumido.`;
     case 'no-item':
       return L`A conta não tem Transferência de EXP. O hub não compra.`;
     case 'divine':

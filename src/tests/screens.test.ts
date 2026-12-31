@@ -343,6 +343,115 @@ describe('the panels beside ValorIdle', () => {
     }
   });
 
+  it('lets items and pets be on together, and asks for both in one analysis', async () => {
+    const { ValorToolsWindow } = await screen('valor-tools-window');
+    const asked: unknown[] = [];
+    const window = new ValorToolsWindow(new Proxy({}, { get: (_target, name) => async (...args: unknown[]) => (name === 'valorAnalyze' && asked.push(args[1]), null) }) as any, () => {});
+    await window.show(state(), 'new');
+    const root = document.body.childNodes.at(-1) as FakeElement;
+    const pressed = (): string[] => root.tag('button').filter((el) => el.getAttribute('aria-pressed') === 'true').map(({ textContent }) => textContent).filter((text) => text !== 'Análise padrão');
+    const click = (name: string): void => button(root, name)!.click();
+    assert.deepEqual(pressed(), ['Tudo']);
+    for (const [name, on] of [['Itens', ['Itens']], ['Pets', ['Itens', 'Pets']], ['Itens', ['Pets']], ['Pets', ['Pets']], ['Itens', ['Itens', 'Pets']]] as const) {
+      click(name);
+      assert.deepEqual(pressed(), on);
+    }
+    assert.match(root.textContent, /as peças e os pets juntos/);
+    click('Analisar');
+    await wait();
+    assert.deepEqual(asked, ['itemsPets']);
+    click('Só heróis');
+    assert.deepEqual(pressed(), ['Só heróis']);
+  });
+
+  it('fixes a hero with one touch, and lets the seal go only when asked', async () => {
+    const { fixedCard } = await screen('valor-carry-view');
+    const hero = (id: number, inTeam: boolean, seal: boolean): object => ({ id, label: `Rey Mítico Nv ${id}`, inTeam, seal });
+    const sent: object[] = [];
+    const root = fixedCard([hero(1, true, false), hero(2, true, true), hero(3, false, false)], { on: [3], off: [] }, (choice: object) => void sent.push(choice)) as unknown as FakeElement;
+    const boxes = root.tag('input') as any[];
+    assert.deepEqual(boxes.map(({ checked }) => checked), [false, true, true]);
+    assert.match(root.textContent, /2 marcados/);
+    for (const box of boxes) {
+      box.checked = !box.checked;
+      box.dispatch('change');
+    }
+    assert.deepEqual(sent, [{ on: [3, 1], off: [] }, { on: [3], off: [2] }, { on: [], off: [] }]);
+  });
+
+  it('shows the cycle, asks once for the whole round and sends what was on the screen', async () => {
+    const { ValorToolsWindow } = await screen('valor-tools-window');
+    const plan = (id: string, heroes: number, farm: number) => ({ id, heroes, gold: 8e5, days: [7, 15, 30].map((day) => ({ day, level: 200 + day, farm: farm * day, xp: 1, boss: 9 })) });
+    const cycle = {
+      finishedAt: 1, dps: { id: 1, label: 'Raga Mítico Nv 200', name: 'Raga' }, level: 200, stop: 400, now: { xp: 1, stage: 1, boss: 9 }, plans: [plan('nada', 0, 1e6), plan('ciclo', 4, 1.2e6)], best: 'ciclo',
+      shop: { price: 8e5, day: 2 }, mates: [], pieces: null, spent: { total: 0, day: '', today: 0 }, team: [1], least: 55,
+      bonus: { limit: 0.3, now: 0.2, who: 'Ellie', pet: 0.03, change: { to: 'Ellie', total: 0.3, pet: 0.03, gain: 0.12, boss: [9, 9], lines: ['Ellie: Anel (Acessório)'] }, outside: null },
+    };
+    const step = (id: number, name: string, mate: object | null, blocked: string | null) => ({ fromHeroId: id, fromLabel: `${name} Mítico Nv 180`, name, experience: 1, levelAfter: 215, mate, leave: ['twt'], blocked });
+    const round = { dpsId: 1, dpsLabel: 'Raga Mítico Nv 200', level: 200, over: false, bag: 1, shop: 1, gold: 8e5, steps: [step(2, 'Ellie', { id: 5, label: 'Ellie Épico Nv 1', mark: 'm', from: '' }, null), step(3, 'Koda', null, 'mate')] };
+    const sent: unknown[][] = [];
+    const api = new Proxy({}, { get: (_api, name: string) => (...args: unknown[]) => {
+      sent.push([name, ...args]);
+      return Promise.resolve(name === 'valorCycleRound' ? round : undefined);
+    } });
+    const window = new ValorToolsWindow(api, () => {});
+    const now = state({}, { kind: 'cycle', resultKind: 'cycle', cycle, cycleOffers: { readAt: 1, rows: [{ id: 'L1', kind: 'hero', name: 'Koda', r: 3, cur: 'dia', price: 1, info: 'Suporte · Nv 1', pot: 40 }] } });
+    now.config.valorMode = { p1: 'xp' };
+    // The account is in the EXP mode: "Analisar" opens it there.
+    await window.show(now, 'new');
+    await wait();
+    const root = document.body.childNodes.at(-1) as FakeElement;
+    assert.match(root.textContent, /Compensa: \+20% de XP em 15 dias/);
+    assert.match(root.textContent, /Ellie Épico/);
+    assert.match(root.textContent, /falta quem entre no lugar/);
+    button(root, /Abrir anúncio/)!.click();
+    button(root, /Fazer a rodada \(1 herói\)/)!.click();
+    assert.ok(!sent.some(([name]) => name === 'valorCycleGo'), 'nothing before the approval');
+    assert.match(root.textContent, /Ellie Mítico sai também de: Torre/);
+    assert.match(root.textContent, /Não tem volta: o jogo apaga Ellie Mítico Nv 180/);
+    button(root, /Aceito o risco, fazer a rodada/)!.click();
+    assert.deepEqual(sent.filter(([name]) => ['valorListing', 'valorCycleGo'].includes(name as string)), [
+      ['valorListing', 'p1', 'L1'],
+      ['valorCycleGo', 'p1', { dpsId: 1, steps: [{ fromHeroId: 2, fromLabel: 'Ellie Mítico Nv 180', leave: ['twt'], mateId: 5, mateLabel: 'Ellie Épico Nv 1', mateMark: 'm', mateFrom: '' }] }],
+    ]);
+    button(root, /Análise padrão/)!.click();
+    await wait();
+    assert.ok(sent.some(([name, , mode]) => name === 'setValorMode' && mode === 'standard'));
+    assert.match(root.textContent, /Só heróis/);
+    assert.doesNotMatch(root.textContent, /Rodada de hoje/);
+    // While the trades of the round go on there is a way to stop them.
+    const moving = state({}, { kind: 'cycle', resultKind: 'cycle', cycle });
+    moving.valorIdle.trading = { step: 'team', plan: 'cycle', main: 'p1', status: 'placing', at: 1, total: 1, a: 'p1', b: 'p2', error: null };
+    await window.show(moving, 'carry');
+    await wait();
+    assert.match(root.textContent, /Colocando as peças na troca de Um com Dois/);
+    assert.ok(!button(root, /Fazer a rodada/));
+    button(root, /^Parar$/)!.click();
+    assert.ok(sent.some(([name]) => name === 'valorTradeStop'));
+    // Two spent today, or another team in the map: no button at all.
+    for (const [extra, says] of [[{ full: true, changed: false }, /A rodada de hoje já foi feita/], [{ full: false, changed: true }, /Raga não está mais no time do mapa/]] as const) {
+      Object.assign(round, { steps: [], ...extra });
+      await window.show(state({ savedAt: `${says}` }, { kind: 'cycle', resultKind: 'cycle', cycle }), 'carry');
+      await wait();
+      assert.match(root.textContent, says);
+      assert.ok(!button(root, /Fazer a rodada/));
+    }
+    // A way that does not pay says so, and keeps the round closed.
+    const poor = state({}, { kind: 'cycle', resultKind: 'cycle', cycle: { ...cycle, best: 'nada', plans: [plan('nada', 0, 1e6), plan('ciclo', 4, 1.01e6)] } });
+    await window.show(poor, 'carry');
+    await wait();
+    assert.match(root.textContent, /Não compensa gastar heróis agora: \+1%/);
+    assert.equal(root.tag('details').find(({ textContent }) => textContent.startsWith('Fazer uma rodada mesmo assim'))?.open, false);
+    // Another account comes to the screen while the panel is open: it opens in its own way.
+    const both = state({}, {}, 'p2');
+    await window.show(both, 'new');
+    assert.match(root.textContent, /Só heróis/);
+    const back = state({}, {}, 'p1');
+    back.config.valorMode = { p1: 'xp' };
+    window.update(back);
+    assert.doesNotMatch(root.textContent, /Só heróis/);
+  });
+
   it('warns of an empty place in the team, which no analysis fills', async () => {
     const { ValorToolsWindow } = await screen('valor-tools-window');
     for (const vazias of [1, 0]) {

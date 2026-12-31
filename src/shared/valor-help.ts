@@ -38,7 +38,7 @@ export interface ValorCarryHelp {
 export interface ValorHelpHeld {
   profileId: string;
   label: string;
-  why: 'seal' | 'lock' | 'only';
+  why: 'seal' | 'fixed' | 'lock' | 'only';
 }
 
 /** The numbers of the heroes that go back start here: far from every account that sends. */
@@ -80,7 +80,7 @@ export function helpFile(sources: readonly ValorHelpSource[]): string {
           ...hero, eq: {}, pt: '',
           id: (at + 1) * BLOCK + id,
           conta: at + 1,
-          sai: tradable(hero) && !hero.br && num(hero.r) < DIVINE && !hero.ex && !has(dungeon, id),
+          sai: tradable(hero) && !hero.fixo && !hero.br && num(hero.r) < DIVINE && !hero.ex && !has(dungeon, id),
           noTime: uses.get(id)?.includes('team') === true,
           tirar: Object.entries(teams).filter(([, team]) => has(team, id)).map(([name]) => name),
         };
@@ -108,7 +108,7 @@ export function helpHeld(sources: readonly ValorHelpSource[], moves: readonly Va
       .sort((a, b) => num(b.lv) - num(a.lv))
       .flatMap((hero): ValorHelpHeld[] => {
         const equal = heroes.some((other) => other !== hero && other.a === hero.a && num(other.r) >= num(hero.r));
-        const why = hero.vs ? 'seal' : hero.lk ? 'lock' : equal ? null : 'only';
+        const why = hero.vs ? 'seal' : hero.fixo ? 'fixed' : hero.lk ? 'lock' : equal ? null : 'only';
         return why ? [{ profileId, label: heroLabel(hero), why }] : [];
       });
   });
@@ -138,7 +138,7 @@ export function guestTries(mainSave: string, tries: readonly ValorCarryTry[], so
     const uses = heroUses(save);
     return list(save.heroes).filter((hero) => num(hero.r) >= MIN_RARITY && !hero.ex && !uses.get(num(hero.id))?.some((use) => use !== 'preset')).sort((a, b) => num(b.r) - num(a.r) || num(b.lv) - num(a.lv));
   };
-  const [near, far] = [idle(mine), others.map((save) => idle(save).filter((hero) => tradable(hero) && !hero.br))];
+  const [near, far] = [idle(mine), others.map((save) => idle(save).filter((hero) => tradable(hero) && !hero.fixo && !hero.br))];
   const all = new Map([...list(mine.heroes).map((hero) => [num(hero.id), hero] as const), ...others.flatMap((save, at) => list(save.heroes).map((hero) => [(at + 1) * BLOCK + num(hero.id), hero] as const))]);
   return tries.flatMap((one, of) => {
     const names = one.party.map((id) => valorHeroName(all.get(id)?.a));

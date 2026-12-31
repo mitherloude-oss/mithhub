@@ -19,6 +19,8 @@ export interface TradeControls {
   /** Each thing that can be asked, already planned with the fewest diamonds; and the one on the screen. */
   choices: readonly ValorTradeChoice[];
   step: ValorTradeStep | null;
+  /** The person let the hub confirm the trades between their accounts. */
+  accept: boolean;
   pick: (step: ValorTradeStep) => void;
   start: (step: ValorTradeStep) => void;
   stop: () => void;
@@ -37,9 +39,15 @@ function stepName(step: ValorTradeStep, teams: boolean): string {
 /** The one the person picked, while it still has something to trade. */
 const chosenOf = ({ choices: all, step }: TradeControls): ValorTradeChoice | null => all.find((one) => one.step === step) ?? all[0] ?? null;
 
+/** Who presses the last button, said wherever a trade starts. */
+const whoConfirms = (accept: boolean): string => (accept ? L`O hub também confirma nas duas contas, porque você ligou isso em "Passar XP", "Ciclo de apoios".` : L`Você só confere e confirma nas duas contas, no jogo.`);
+
+/** The terms, for the trades between accounts. */
+export const tradeRisk = (title: string, accept: boolean): HTMLElement => risk(title, `${accept ? L`O app coloca tudo na troca e confirma por você.` : L`O app só coloca: quem confirma cada troca é você, no jogo.`} ${L`Os termos do ValorIdle proíbem robôs e várias contas para ganhar vantagem, e a punição pode chegar ao fechamento da conta. Na dúvida, pergunte ao suporte do jogo antes.`}`);
+
 /** The round of trades: the hub places the things, the person confirms in the game. */
 export function tradeCard(controls: TradeControls, moves: readonly ValorOrgMove[], labelOf: (id: string) => string): HTMLElement {
-  const { plan, main, run, start, stop, pick } = controls;
+  const { plan, main, run, start, stop, pick, accept } = controls;
   const experience = plan === 'xp';
   const button = (text: string, look: string, press: () => void): HTMLElement => {
     const one = h('button', `btn ${look} btn-sm`, text) as HTMLButtonElement;
@@ -69,14 +77,14 @@ export function tradeCard(controls: TradeControls, moves: readonly ValorOrgMove[
     L`Montar as trocas`,
     null,
     last?.error ? notice('warn', last.error) : last?.status === 'done' ? notice('good', last.step === 'apply' ? L`Pronto: os times estão montados.` : L`Pronto: as trocas foram feitas.`) : last?.status === 'stopped' ? notice('warn', L`Parei onde você pediu. Dá para continuar daqui.`) : null,
-    h('p', 'sv-dim', experience ? L`Eu tiro os heróis do time, abro a troca e coloco todos. Você só confere e confirma nas duas contas, no jogo. No fim, monto o time de quem mandou.` : L`Eu solto as peças, abro a troca e coloco tudo. Você só confere e confirma nas duas contas, no jogo. No fim, equipo os times.`),
+    h('p', 'sv-dim', [plan === 'cycle' ? L`Eu abro a troca e coloco as peças.` : experience ? L`Eu tiro os heróis do time, abro a troca e coloco todos.` : L`Eu solto as peças, abro a troca e coloco tudo.`, whoConfirms(accept), plan === 'cycle' ? L`Quando chegarem, monte o plano de novo para vestir.` : experience ? L`No fim, monto o time de quem mandou.` : L`No fim, equipo os times.`].join(' ')),
     controls.choices.length > 1 && chosen ? choices(controls.choices.map(({ step }) => ({ value: step, label: stepName(step, teams) })), chosen.step, pick, L`O que trocar`) : null,
     chosen ? costOf(chosen, labelOf) : null,
     h(
       'div',
       'vt-buttons',
       chosen ? button(chosen.trades.length === 1 ? L`Montar 1 troca` : L`Montar ${chosen.trades.length} trocas`, 'btn-primary', () => start(chosen.step)) : null,
-      button(experience ? L`Montar o time de quem mandou` : last || chosen ? L`Equipar com o que já chegou` : L`Equipar os times`, 'btn-secondary', () => start('apply')),
+      plan === 'cycle' ? null : button(experience ? L`Montar o time de quem mandou` : last || chosen ? L`Equipar com o que já chegou` : L`Equipar os times`, 'btn-secondary', () => start('apply')),
     ),
   );
 }
@@ -133,7 +141,7 @@ export function orgView(report: ValorOrgReport, gone: readonly string[], closed:
                 refined > 0 ? notice('warn', L`${refined} dessas sobras são itens refinados: o "Combinar todos" do jogo pula os refinados.`) : null,
               ]
             : []),
-          risk(L`Transferir não tem desfazer: para voltar, só com outra troca.`, L`O app só coloca as peças: quem confirma cada troca é você, no jogo. Os termos do ValorIdle proíbem robôs e várias contas para ganhar vantagem, e a punição pode chegar ao fechamento da conta. Na dúvida, pergunte ao suporte do jogo antes.`),
+          tradeRisk(L`Transferir não tem desfazer: para voltar, só com outra troca.`, trades.accept),
         ]),
     howItWorks(
       L`A primeira conta monta o melhor time com tudo que existe em todas. A segunda monta com o que sobrou, e assim por diante, na ordem dos perfis.`,

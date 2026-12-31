@@ -25,6 +25,8 @@ import type { ValorTradePlanKind, ValorTradeStep } from '../shared/valor-trade';
 import type { ValorPetGoal } from '../shared/valoridle';
 import type { ValorMarketFilters } from '../shared/valor-market';
 import type { ValorAnalysisKind } from '../shared/valoridle';
+import type { ValorFixedChoice } from '../shared/valor-fixed';
+import type { ValorCycleOrder, ValorCycleRound, ValorMode } from '../shared/valor-cycle';
 import type { ValorExtractTarget, ValorFuseGoals, ValorOpenOrder, ValorPlan, ValorPlanRequest, ValorRefineTarget } from '../shared/valoridle-actions';
 import type { ValorCopyReport } from '../shared/valoridle-export';
 import type { ValorPart } from '../shared/valoridle-swaps';
@@ -89,6 +91,12 @@ const IPC_CHANNELS: typeof SharedIpcChannels = {
   valorFuse: 'idle-viewer:valor-fuse',
   valorOpen: 'idle-viewer:valor-open',
   setValorFuseTo: 'idle-viewer:set-valor-fuse-to',
+  setValorFixed: 'idle-viewer:set-valor-fixed',
+  setValorMode: 'idle-viewer:set-valor-mode',
+  setValorTradeAccept: 'idle-viewer:set-valor-trade-accept',
+  valorCycleRound: 'idle-viewer:valor-cycle-round',
+  valorCycleGo: 'idle-viewer:valor-cycle-go',
+  valorCycleOffers: 'idle-viewer:valor-cycle-offers',
   valorEverything: 'idle-viewer:valor-everything',
   valorStopJob: 'idle-viewer:valor-stop-job',
   setValorFarm: 'idle-viewer:set-valor-farm',
@@ -351,6 +359,24 @@ const api: IdleViewerApi = {
   },
   setValorFuseTo(to: ValorFuseGoals): Promise<ViewerStateSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.setValorFuseTo, to);
+  },
+  setValorFixed(profileId: ProfileId, choice: ValorFixedChoice): Promise<ViewerStateSnapshot> {
+    return ipcRenderer.invoke(IPC_CHANNELS.setValorFixed, profileId, choice);
+  },
+  setValorMode(profileId: ProfileId, mode: ValorMode): Promise<ViewerStateSnapshot> {
+    return ipcRenderer.invoke(IPC_CHANNELS.setValorMode, profileId, mode);
+  },
+  setValorTradeAccept(on: boolean): Promise<ViewerStateSnapshot> {
+    return ipcRenderer.invoke(IPC_CHANNELS.setValorTradeAccept, on);
+  },
+  valorCycleRound(profileId: ProfileId): Promise<ValorCycleRound | null> {
+    return ipcRenderer.invoke(IPC_CHANNELS.valorCycleRound, profileId);
+  },
+  valorCycleGo(profileId: ProfileId, order: ValorCycleOrder): Promise<ViewerStateSnapshot> {
+    return ipcRenderer.invoke(IPC_CHANNELS.valorCycleGo, profileId, order);
+  },
+  valorCycleOffers(profileId: ProfileId, names: string[]): Promise<ViewerStateSnapshot> {
+    return ipcRenderer.invoke(IPC_CHANNELS.valorCycleOffers, profileId, names);
   },
   valorEverything(profileId: ProfileId, targets: ValorRefineTarget[], limit: { fragments: number; gold: number }): Promise<ViewerStateSnapshot> {
     return ipcRenderer.invoke(IPC_CHANNELS.valorEverything, profileId, targets, limit);

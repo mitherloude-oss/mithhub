@@ -60,7 +60,7 @@ self.Worker = class {
 `;
 
 /** Runs one tool of src/sim to its end, as the app does, and gives back its answer. */
-export function runSim(entry: 'triagem.js' | 'pets.js' | 'fases.js' | 'carregador.js', args: string[], files: Record<string, string>): Promise<Raw> {
+export function runSim(entry: 'triagem.js' | 'pets.js' | 'fases.js' | 'carregador.js' | 'ciclo.js', args: string[], files: Record<string, string>): Promise<Raw> {
   const folder = path.join(__dirname, '..', 'sim');
   const sources = Object.fromEntries(fs.readdirSync(folder).map((name) => [name, fs.readFileSync(path.join(folder, name), 'utf8')]));
   return new Promise((resolve, reject) => {

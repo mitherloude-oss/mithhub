@@ -5,7 +5,7 @@ import { describe, it } from 'node:test';
 import { createExclusive } from '../main/valor-actions';
 import { ValorTrades, type TradeButton } from '../main/valor-trade';
 import { orgGone, orgHolds, orgPassing, ValorShare, type ValorOrgReport } from '../shared/valor-org';
-import { placeInPage, setupToday, teamWithout, tradeBatches, tradeChoices, type ValorTradePage, type ValorTradePut, type ValorTradeRun } from '../shared/valor-trade';
+import { acceptInPage, placeInPage, setupToday, teamWithout, tradeBatches, tradeChoices, type ValorTradeAccept, type ValorTradePage, type ValorTradePut, type ValorTradeRun } from '../shared/valor-trade';
 import { firstKey, planTrades, straightTrades, tradeCost, type ValorTradeMove } from '../shared/valor-trade-plan';
 import type { ValorAction } from '../shared/valoridle-swaps';
 
@@ -285,9 +285,82 @@ describe('valoridle trades', () => {
     assert.deepEqual(setupToday(JSON.stringify(save), other).setup.party, [3, 2, 4]);
   });
 
-  it('never presses confirm or cancel', () => {
+  it('confirms by itself only when the person let it, and only what they approved', async () => {
+    for (const on of [false, true]) {
+      const made = game();
+      const accepted: ValorTradeAccept[] = [];
+      const seen: string[] = [];
+      const trades = new ValorTrades({
+        ...made.deps, runExclusive: createExclusive(), wait: () => new Promise((resolve) => setImmediate(resolve)), labelOf: (id) => id,
+        accepts: () => on,
+        accept: async (_id, order, go) => {
+          go();
+          if (accepted.push(order) === 2) setImmediate(made.confirm);
+          return 'done';
+        },
+        onChange: ({ status }) => {
+          if (seen.at(-1) !== status) seen.push(status);
+          if (status === 'confirm') setImmediate(made.confirm);
+        },
+      });
+      await trades.start(answer(made.saves), [], 'team');
+      assert.equal(trades.snapshot?.error, null);
+      assert.equal(seen.includes('confirm'), !on);
+      assert.deepEqual(accepted, on ? [{ trade: 't1', nick: 'nick-p2', mine: ['b'], theirs: ['c'] }, { trade: 't1', nick: 'nick-p1', mine: ['c'], theirs: ['b'] }] : []);
+    }
+    const made = game();
+    const odd = new ValorTrades({ ...made.deps, runExclusive: createExclusive(), wait: () => new Promise((resolve) => setImmediate(resolve)), labelOf: (id) => id, onChange: () => {}, accepts: () => true, accept: async () => 'changed' });
+    await odd.start(answer(made.saves), [], 'team');
+    assert.equal(odd.snapshot?.status, 'stopped');
+    assert.match(odd.snapshot?.error ?? '', /não é a que você aprovou/);
+    assert.doesNotMatch(odd.snapshot?.error ?? '', /pode já ter confirmado/);
+    // One side is already confirmed when the other goes wrong: the person has to know.
+    const half = game();
+    let asked = 0;
+    const late = new ValorTrades({ ...half.deps, runExclusive: createExclusive(), wait: () => new Promise((resolve) => setImmediate(resolve)), labelOf: (id) => id, onChange: () => {}, accepts: () => true, accept: async () => ((asked += 1) === 1 ? 'done' : 'changed') });
+    await late.start(answer(half.saves), [], 'team');
+    assert.match(late.snapshot?.error ?? '', /p1 pode já ter confirmado/);
+  });
+
+  it('in the cycle takes nothing off anyone: what is in use since the plan stops the round', async () => {
+    const made = game();
+    const [wearer] = made.saves.p2.heroes;
+    wearer.eq = { arma: 10 };
+    const moves = answer(made.saves).moves.filter(({ from }) => from === 'p2').slice(0, 1).map((move) => ({ ...move, id: 10, mark: 'c' }));
+    const trades = start(made);
+    await trades.start({ clear: true, moves, accounts: [{ profileId: 'p1' }, { profileId: 'p2' }] }, [], 'team', {}, 'cycle');
+    assert.match(trades.snapshot?.error ?? '', /está em uso em p2/);
+    assert.deepEqual(wearer.eq, { arma: 10 });
+  });
+
+  it('looks at both sides of the trade before the button that confirms', () => {
+    const order: ValorTradeAccept = { trade: 't1', nick: 'Ana', mine: ['a', 'b'], theirs: ['c'] };
+    const run = (trade: object | null, text: string, extra: { needs?: string; until?: number; disabled?: boolean } = {}): [string, string[]] => {
+      const pressed: string[] = [];
+      const doc = { querySelector: () => (text ? { textContent: text, disabled: extra.disabled === true } : null) } as unknown as Document;
+      const answer = acceptInPage(doc, order, extra.until ?? Infinity, (_doc, action) => void pressed.push(String(action.act)), () => ({ trade }) as ValorTradePage, () => ({ needs: extra.needs ?? null }));
+      return [answer, pressed];
+    };
+    const good = { n: 'ana', mine: ['b', 'a'], theirs: ['c'] };
+    assert.deepEqual(run(good, 'Confirmar troca'), ['done', ['trShow', 'trOkGo']]);
+    // The same button takes the acceptance back: once is enough.
+    assert.deepEqual(run(good, 'Desfazer confirmar'), ['done', ['trShow']]);
+    assert.deepEqual(run(good, 'Confirmar troca', { disabled: true }), ['loading', ['trShow']]);
+    assert.deepEqual(run(good, 'Outro botão'), ['loading', ['trShow']]);
+    assert.deepEqual(run(good, ''), ['loading', ['trShow']]);
+    assert.deepEqual(run(null, 'Confirmar troca'), ['loading', ['trShow']]);
+    assert.deepEqual(run({ ...good, n: 'Bia' }, 'Confirmar troca'), ['other', ['trShow']]);
+    for (const wrong of [{ mine: ['a'] }, { mine: ['a', 'b', 'x'] }, { theirs: [] }, { theirs: ['d'] }]) assert.deepEqual(run({ ...good, ...wrong }, 'Confirmar troca'), ['changed', ['trShow']]);
+    assert.deepEqual(run(good, 'Confirmar troca', { needs: 'captcha' }), ['person', []]);
+    assert.deepEqual(run(good, 'Confirmar troca', { until: 1 }), ['late', []]);
+  });
+
+  it('confirms in one place only, and never cancels', () => {
     const root = path.join(__dirname, '..', '..', 'src');
-    for (const file of ['main/valor-trade.ts', 'shared/valor-trade.ts', 'main/valoridle.ts']) assert.doesNotMatch(readFileSync(path.join(root, file), 'utf8'), /trOkGo|trOffGo|trOk\b|trOff\b/);
+    for (const file of ['main/valor-trade.ts', 'main/valoridle.ts', 'main/ipc.ts']) assert.doesNotMatch(readFileSync(path.join(root, file), 'utf8'), /trOkGo|trOffGo|trOk\b|trOff\b/);
+    const shared = readFileSync(path.join(root, 'shared/valor-trade.ts'), 'utf8');
+    assert.equal(shared.match(/act: 'trOkGo'/g)?.length, 1);
+    assert.doesNotMatch(shared, /trOffGo|trOff\b/);
   });
 
   it('spends diamonds only on what the main account receives', () => {

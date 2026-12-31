@@ -74,10 +74,11 @@ async function plano() {
   // O time leva um só dos candidatos. Sem apoio que chegue para as outras vagas, só o melhor deles carrega, e os outros DPS seguem como estão.
   const cand = new Set(carrega.map(c => c.id)), apoio = new Set(S.heroes.filter(h => !cand.has(h.id) && !fora(h) && h.r >= 2).map(h => h.a)); if (apoio.size < time.length - 1) carrega = carrega.slice(0, 1);
   // Doar gasta o herói para sempre: só sai quem tem outro igual, de raridade igual ou maior, que fica na conta. De Raro para baixo não precisa.
-  const podeDoar = h => !h.lk && !h.br && h.r < 7 && !fora(h) && !masmorra.has(h.id);
+  // `fixo`: a pessoa marcou para ficar (ou tem Selo de Valor e ela não liberou).
+  const podeDoar = h => !h.fixo && !h.lk && !h.br && h.r < 7 && !fora(h) && !masmorra.has(h.id);
   const reposicao = (h, saem) => S.heroes.filter(y => y.a === h.a && y.id !== h.id && y.r >= h.r && !fora(y) && !saem.has(y.id)).sort((x, y) => y.r - x.r || total(y) - total(x) || med(y.b) - med(x.b))[0];
   // Quem vem de outra conta também precisa de um igual: um que fica lá, ou uma cópia parada daqui, quase sem EXP e repetida, que volta na mesma troca.
-  const livreAqui = (y, presos) => !no.has(y.id) && !cand.has(y.id) && !presos.has(y.id) && !fora(y) && !masmorra.has(y.id) && !outras.some(([, t]) => t.has(y.id)) && !y.lk && !y.vs && !!(y.c && y.c.o) && S.heroes.some(z => z !== y && z.a === y.a && z.r >= y.r && !presos.has(z.id));
+  const livreAqui = (y, presos) => !no.has(y.id) && !cand.has(y.id) && !presos.has(y.id) && !fora(y) && !masmorra.has(y.id) && !outras.some(([, t]) => t.has(y.id)) && !y.fixo && !y.lk && !y.vs && !!(y.c && y.c.o) && S.heroes.some(z => z !== y && z.a === y.a && z.r >= y.r && !presos.has(z.id));
   const deFora = (h, saem, presos) => (AJUDA.some(y => y.conta === h.conta && y.a === h.a && y.id !== h.id && y.r >= h.r && !saem.has(y.id)) ? { volta: 0 }
     : (y => y && { volta: y.id })(S.heroes.filter(y => y.a === h.a && y.r >= h.r && total(y) <= total(h) * .1 && livreAqui(y, presos)).sort((x, y) => x.r - y.r || total(x) - total(y))[0]));
   // Com um DPS vindo inteiro (`c.conta`), o do mesmo personagem que está no time daqui sai de qualquer jeito: ele doa como se estivesse parado. Um mais raro que ele nunca: gasto, não volta.

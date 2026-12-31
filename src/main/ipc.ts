@@ -41,6 +41,8 @@ import {
 import { VALOR_GAME_ID } from '../shared/summary';
 import { cleanValorMarket } from '../shared/valor-market';
 import { VALOR_ANALYSES, VALOR_PET_GOALS } from '../shared/valoridle';
+import { cleanFixedAccounts } from '../shared/valor-fixed';
+import { cleanModes, cleanTeams, cycleTrades, type ValorCycleOrder } from '../shared/valor-cycle';
 import { cleanFuseGoals, type ValorFuseGoals, type ValorPlanRequest, type ValorRefineTarget } from '../shared/valoridle-actions';
 import type { ExtensionManager } from './extensions';
 import { VALOR_PARTS } from '../shared/valoridle-swaps';
@@ -363,9 +365,11 @@ export function registerIpc(
     const kind = VALOR_TRADE_PLANS.find((name) => name === plan);
     requireValid(known !== undefined && kind !== undefined, L`Valor inválido`);
     const kept = valorIdle.snapshot.analyses[valorProfile(profileId)];
-    const report = kind === 'xp' ? kept?.carry?.help?.trades : kept?.org[kind];
+    const report = kind === 'xp' ? kept?.carry?.help?.trades : kind === 'cycle' ? kept?.cycle?.pieces : kept?.org[kind];
     requireValid(report, L`Analise esta conta primeiro.`);
     requireValid(!valor.trades.busy, L`Espere as trocas terminarem.`);
+    // Fixed after the plan was made: it would leave to be spent in the other account.
+    requireValid(kind !== 'xp' || !valorIdle.fixedLeaves(report.moves), L`Um herói deste plano agora está marcado como fixo. Monte o plano de novo.`);
     // Runs on its own: the person confirms each trade meanwhile, and the state tells how it goes.
     void valor.trades.start(report, kept.orgGone, known, kept.orgAway, kind);
   });
@@ -458,6 +462,40 @@ export function registerIpc(
     requireValid(whole(fromHeroId) && whole(toHeroId) && isText(fromLabel) && (percent === undefined || whole(percent, 100)) && (mark === undefined || isText(mark)) && (toMark === undefined || isText(toMark)), L`Valor inválido`);
     startJob(profileId, (pid) => valor.actions.transfer(pid, { fromHeroId, toHeroId, fromLabel, percent, mark, toMark }));
   });
+  handle(IPC_CHANNELS.valorCycleRound, (profileId) => valorIdle.cycleRound(valorProfile(profileId)));
+  state(IPC_CHANNELS.valorCycleOffers, (profileId, names) => {
+    requireValid(Array.isArray(names) && names.length > 0 && names.length <= 5 && names.every(isText), L`Valor inválido`);
+    return valorIdle.findMates(valorProfile(profileId), names);
+  });
+  state(IPC_CHANNELS.valorCycleGo, (profileId, raw) => {
+    const { dpsId, steps } = (raw ?? {}) as Record<string, unknown>;
+    requireValid(whole(dpsId) && Array.isArray(steps) && steps.length > 0 && steps.length <= 2, L`Valor inválido`);
+    const order: ValorCycleOrder = {
+      dpsId,
+      steps: (steps as unknown[]).map((step) => {
+        const { fromHeroId, fromLabel, mateId, mateLabel, mateMark, mateFrom, leave } = (step ?? {}) as Record<string, unknown>;
+        requireValid(whole(fromHeroId) && whole(mateId) && isText(fromLabel) && isText(mateLabel) && typeof mateMark === 'string' && typeof mateFrom === 'string' && (mateId > 0 || (mateMark !== '' && mateFrom !== '')), L`Valor inválido`);
+        return { fromHeroId, fromLabel, leave: cleanTeams(leave), mateId, mateLabel, mateMark, mateFrom };
+      }),
+    };
+    const pid = valorProfile(profileId);
+    const kept = valorIdle.snapshot.analyses[pid];
+    requireValid(kept?.cycle, L`Analise esta conta primeiro.`);
+    requireValid(kept.cycle.dps.id === dpsId, L`A conta mudou desde a análise: analise de novo antes de aplicar.`);
+    const trades = cycleTrades(kept.cycle, pid, order);
+    const far = new Set(order.steps.flatMap(({ mateFrom, mateMark }) => (mateFrom ? [mateMark] : [])));
+    requireValid((trades?.moves.length ?? 0) === far.size, L`A conta mudou desde a análise: analise de novo antes de aplicar.`);
+    requireValid(!trades || !valor.trades.busy, L`Espere as trocas terminarem.`);
+    requireValid(!trades || !valorIdle.fixedLeaves(trades.moves), L`Um herói deste plano agora está marcado como fixo. Monte o plano de novo.`);
+    startJob(pid, async () => {
+      if (trades) {
+        await valor.trades.start(trades, kept.orgGone, 'team', kept.orgAway, 'cycle');
+        // Stopped, cancelled or not confirmed: why is in the state, and nothing of the round starts.
+        if (valor.trades.snapshot?.status !== 'done') return;
+      }
+      valorIdle.cycled(pid, await valor.actions.cycle(pid, order));
+    });
+  });
   /** What is about to be combined: a goal out of range is refused, never swapped for another one. */
   const fuseOrder = (goals: unknown, itemIds: unknown, heroIds: unknown, petIds: unknown): { goals: ValorFuseGoals; items: number[]; heroes: number[]; pets: string[] } => {
     const { gear, pets } = (goals ?? {}) as Record<string, unknown>;
@@ -467,6 +505,9 @@ export function registerIpc(
     return { goals: { gear, pets }, items: itemIds as number[], heroes: heroIds as number[], pets: petIds as string[] };
   };
   state(IPC_CHANNELS.setValorFuseTo, (goals) => save({ ...config(), valorFuseTo: cleanFuseGoals(goals) }));
+  state(IPC_CHANNELS.setValorFixed, (profileId, choice) => save({ ...config(), valorFixed: cleanFixedAccounts({ ...config().valorFixed, [valorProfile(profileId)]: choice }) }));
+  state(IPC_CHANNELS.setValorMode, (profileId, mode) => save({ ...config(), valorMode: cleanModes({ ...config().valorMode, [valorProfile(profileId)]: mode }) }));
+  state(IPC_CHANNELS.setValorTradeAccept, (on) => save({ ...config(), valorTradeAccept: on === true }));
   state(IPC_CHANNELS.valorFuse, (profileId, to, itemIds, heroIds, petIds) => {
     const { goals, items, heroes, pets } = fuseOrder(to, itemIds, heroIds, petIds);
     startJob(profileId, (pid) => valor.actions.fuse(pid, goals, items, heroes, pets));
@@ -564,6 +605,9 @@ export function registerIpc(
         firstSteps: config().firstSteps,
         valorMarket: config().valorMarket,
         valorFuseTo: config().valorFuseTo,
+        valorFixed: config().valorFixed,
+        valorMode: config().valorMode,
+        valorTradeAccept: config().valorTradeAccept,
         playerName: value.playerName ?? config().playerName,
       }),
     );

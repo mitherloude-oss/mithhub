@@ -1,4 +1,4 @@
-export type ValorJobKind = 'refine' | 'extract' | 'transfer' | 'fuse' | 'chests';
+export type ValorJobKind = 'refine' | 'extract' | 'transfer' | 'fuse' | 'chests' | 'cycle';
 
 /** The eggs, as the Pets tab of the game shows them. */
 export interface ValorEggs {

@@ -282,7 +282,7 @@ export function createMainWindow(): BaseWindow {
       const { games, profiles } = panels.currentConfig;
       const game = games.find(({ id }) => id === VALOR_GAME_ID);
       return profiles.filter(({ id }) => game?.profileIds.includes(id)).map(({ id, label }) => ({ id, label, off: game?.valorAltOffByProfile?.[id] === true }));
-    } },
+    }, fixed: (profileId) => panels.currentConfig.valorFixed?.[profileId] },
   );
   const valorGame: ValorGameDeps = {
     read: (profileId) => valorIdle.readSave(profileId),
@@ -293,12 +293,14 @@ export function createMainWindow(): BaseWindow {
     onChange: () => emitState(),
     wake: wakeValor,
   };
-  const valorActions = new ValorActions({ ...valorGame, spend: (profileId, order, go) => valorIdle.spend(profileId, order, go), keep: (profileId) => valorIdle.keepIds(profileId), keepHeroes: (profileId) => valorIdle.keepHeroes(profileId), keepPets: (profileId) => valorIdle.keepPets(profileId), glance: (profileId) => valorIdle.glance(profileId) });
+  const valorActions = new ValorActions({ ...valorGame, spend: (profileId, order, go) => valorIdle.spend(profileId, order, go), keep: (profileId) => valorIdle.keepIds(profileId), keepHeroes: (profileId) => valorIdle.keepHeroes(profileId), fixed: (profileId) => panels.currentConfig.valorFixed?.[profileId], keepPets: (profileId) => valorIdle.keepPets(profileId), glance: (profileId) => valorIdle.glance(profileId) });
   const valorTrades = new ValorTrades({
     ...valorGame,
     look: (profileId) => valorIdle.tradePage(profileId),
     tap: (profileId, button) => valorIdle.tapTrade(profileId, button),
     put: (profileId, put, go) => valorIdle.putInTrade(profileId, put, go),
+    accept: (profileId, order, go) => valorIdle.acceptTrade(profileId, order, go),
+    accepts: () => panels.currentConfig.valorTradeAccept === true,
     labelOf: (profileId) => panels.currentConfig.profiles.find(({ id }) => id === profileId)?.label ?? profileId,
     traded: (profileId, save) => valorIdle.traded(profileId, save),
     onChange: (run) => {

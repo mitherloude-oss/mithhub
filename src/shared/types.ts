@@ -8,6 +8,8 @@ import type { AccountTotals, ProgressHistory } from './history';
 import type { PokeIdleViewSnapshot } from './pokeidle';
 import type { AutoHuntStatus } from './pokeidle-autohunt';
 import type { ValorMarketFilters } from './valor-market';
+import type { ValorFixedChoice } from './valor-fixed';
+import type { ValorMode } from './valor-cycle';
 import type { ValorFuseGoals } from './valoridle-actions';
 import type { ValorIdleSnapshot } from './valoridle';
 import type { ValorFarmState } from './valoridle-farm';
@@ -161,6 +163,12 @@ export interface AppConfig {
   valorMarket?: ValorMarketFilters;
   /** Last choice of up to which rarity to combine in ValorIdle, for every account. */
   valorFuseTo?: ValorFuseGoals;
+  /** Heroes of each ValorIdle account that never turn into EXP. */
+  valorFixed?: Record<ProfileId, ValorFixedChoice>;
+  /** How each ValorIdle account is analyzed; only the ones that left the standard way are here. */
+  valorMode?: Record<ProfileId, ValorMode>;
+  /** The hub confirms, in the game, the trades between the person's own accounts that they approved. Off for who installs. */
+  valorTradeAccept?: boolean;
   /** The home screen tells about it until it is closed. */
   valorLightNotice?: boolean;
   /** Shows the welcome on the home screen; only in a new installation, until it is closed. */

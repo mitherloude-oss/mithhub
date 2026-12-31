@@ -24,6 +24,8 @@ import { APP_LOOKS, DEFAULT_APP_LOOK } from '../shared/look';
 import { APP_PALETTES, DEFAULT_APP_PALETTE } from '../shared/palette';
 import { cleanValorMarket } from '../shared/valor-market';
 import { cleanFuseGoals } from '../shared/valoridle-actions';
+import { cleanFixedAccounts } from '../shared/valor-fixed';
+import { cleanModes } from '../shared/valor-cycle';
 import {
   HUB_SWITCHES,
   CONTROL_BRIDGE_MODES,
@@ -621,6 +623,9 @@ export function validateAndNormalizeConfig(raw: unknown): AppConfig {
   if (raw.firstSteps === true) result.firstSteps = true;
   if (raw.valorMarket !== undefined) result.valorMarket = cleanValorMarket(raw.valorMarket);
   if (raw.valorFuseTo !== undefined) result.valorFuseTo = cleanFuseGoals(raw.valorFuseTo);
+  if (raw.valorFixed !== undefined) result.valorFixed = cleanFixedAccounts(raw.valorFixed);
+  if (raw.valorMode !== undefined) result.valorMode = cleanModes(raw.valorMode);
+  if (raw.valorTradeAccept === true) result.valorTradeAccept = true;
   if (Array.isArray(raw.hiddenTabs)) {
     const hidden = new Set<unknown>(raw.hiddenTabs);
     result.hiddenTabs = OPTIONAL_TABS.filter((tab) => hidden.has(tab));

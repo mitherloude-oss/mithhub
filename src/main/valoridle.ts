@@ -32,10 +32,12 @@ import { orgGone, orgHolds, orgPassing, parseKeptOrg, type ValorOrgReports, type
 import { helpDonors, helpHolds, parseKeptHelp, type ValorHelpSource } from '../shared/valor-help';
 import { analyzeAlt, joinMemories } from './valor-alt';
 import { analyzeOrg } from './valor-org';
-import { placeInPage, readValorTrade, tradeChoices, type ValorTradeChoice, type ValorTradeSource, type ValorTradePage, type ValorTradePlaced, type ValorTradePut, type ValorTradeRun } from '../shared/valor-trade';
+import { acceptInPage, placeInPage, readValorTrade, tradeChoices, type ValorTradeAccept, type ValorTradeAccepted, type ValorTradeChoice, type ValorTradeSource, type ValorTradePage, type ValorTradePlaced, type ValorTradePut, type ValorTradeRun } from '../shared/valor-trade';
 import type { TradeButton } from './valor-trade';
 import { usualPrice, valorWorth } from '../shared/valor-worth';
 import { readValorMarket, useValorData, valorContext, valorDataBuild, valorSlotName, type ValorCopyReport, type ValorMarketRow } from '../shared/valoridle-export';
+import { saveWithFixed, type ValorFixedChoice } from '../shared/valor-fixed';
+import { cycleHolds, cycleOffers, cycleOutside, cycleRound, parseCycle, shopDay, type ValorCycleRound } from '../shared/valor-cycle';
 import { bestRefineCosts, parseValorSave, valorKeepIds } from '../shared/valoridle-actions';
 import { samePower } from '../shared/valoridle-farm';
 import { fillGaps, filterValorSetup, parseValorSetup, pressValorAction, setupOfSave, spendInPage, valorActions, type ValorAction, type ValorPart, type ValorSetup, type ValorSpend, type ValorSpent } from '../shared/valoridle-swaps';
@@ -106,6 +108,8 @@ export interface ValorIdleOptions {
   wake?: (profileId: string) => Promise<void>;
   /** The accounts in the order of the profiles, the most protected first; `off` ones give nothing. */
   accounts?: () => ReadonlyArray<{ id: string; label: string; off: boolean }>;
+  /** Heroes the person fixed in an account: they never turn into EXP. */
+  fixed?: (profileId: string) => ValorFixedChoice | undefined;
   /** The page answers, but the game has not saved for minutes. */
   stalled?: (profileId: string) => void;
   /** It was told as stalled, and saved again. */
@@ -197,7 +201,7 @@ const isOrg = (kind: ValorAnalysisKind): boolean => kind === 'org' || kind === '
 /** The trades planned again: what is left, or where it is, changed. */
 function withTrades(state: ValorAnalysisState): ValorAnalysisState {
   const plan = (report: ValorTradeSource | null | undefined): ValorTradeChoice[] => (report ? tradeChoices(report, state.orgGone, state.orgAway) : []);
-  return { ...state, orgTrades: { items: plan(state.org.items), heroes: plan(state.org.heroes), xp: plan(state.carry?.help?.trades) } };
+  return { ...state, orgTrades: { items: plan(state.org.items), heroes: plan(state.org.heroes), xp: plan(state.carry?.help?.trades), cycle: plan(state.cycle?.pieces) } };
 }
 
 /** Looks at the ValorIdle panels already open in the hub and runs the local analysis tool on request. */
@@ -243,6 +247,8 @@ export class ValorIdleManager {
   private stoppedByUser = false;
   private disposed = false;
   /** By account: the team its last analysis chose, and the setup to go back to after applying it. */
+  /** By account, the heroes the cycle spent on the last day it did. */
+  private readonly cycleDay = new Map<string, { day: string; today: number }>();
   private readonly wanted = new Map<string, ValorSetup>();
   /** What the general analysis still counts on in each account. */
   private readonly orgHeld = new Map<string, { item: number[]; hero: number[] }>();
@@ -384,7 +390,7 @@ export class ValorIdleManager {
       return;
     }
     for (const id of free) {
-      this.change(id, { status: 'queued', startedAt: null, kind, error: null, timing: { ...this.stateOf(id).timing, [kind]: { queuedAt: Date.now(), startedAt: null, finishedAt: null } }, ...(kind === 'alt' || isOrg(kind) ? {} : kind === 'refine' ? { refine: null } : kind === 'stages' ? { stages: null } : kind === 'worth' ? { worth: null } : { ...(isCarry(kind) ? { carry: null, orgTrades: { ...this.stateOf(id).orgTrades, xp: [] } } : {}), result: null, resultKind: null, market: null, pets: null, swaps: { ...IDLE_SWAPS } }) });
+      this.change(id, { status: 'queued', startedAt: null, kind, error: null, timing: { ...this.stateOf(id).timing, [kind]: { queuedAt: Date.now(), startedAt: null, finishedAt: null } }, ...(kind === 'alt' || isOrg(kind) ? {} : kind === 'refine' ? { refine: null } : kind === 'stages' ? { stages: null } : kind === 'worth' ? { worth: null } : { ...(isCarry(kind) ? { carry: null, orgTrades: { ...this.stateOf(id).orgTrades, xp: [] } } : kind === 'cycle' ? { cycle: null, cycleOffers: null, orgTrades: { ...this.stateOf(id).orgTrades, cycle: [] } } : {}), result: null, resultKind: null, market: null, pets: null, swaps: { ...IDLE_SWAPS } }) });
       if (kind === 'stages' || kind === 'worth' || kind === 'alt' || kind === 'refine' || isOrg(kind)) continue;
       this.wanted.delete(id);
       this.before.delete(id);
@@ -647,12 +653,43 @@ export class ValorIdleManager {
 
   /** One click of the person: shows a listing of the last analysis in the Market of this account. Never opens, buys or bids. */
   async showListing(profileId: string, listing: string): Promise<'found' | 'gone' | 'unseen'> {
-    const buy = this.stateOf(profileId).result?.buys.find(({ id }) => id === listing);
+    const { result, cycleOffers: offers } = this.stateOf(profileId);
+    const buy = result?.buys.find(({ id }) => id === listing) ?? offers?.rows.find(({ id }) => id === listing);
     if (!buy) throw new Error(L`Analise esta conta primeiro.`);
     const seen = await this.onPage(profileId, () => goToListing(this.marketDeps, profileId, buy));
     // What was read is already old: the next analysis looks again.
     if (seen === 'gone') this.lastMarket = null;
     return seen;
+  }
+
+  /** What the cycle does today, from the save of now and what is still in the other accounts. */
+  async cycleRound(profileId: string): Promise<ValorCycleRound | null> {
+    const { cycle, orgGone } = this.stateOf(profileId);
+    const save = cycle ? parseValorSave((await this.readSave(profileId)) ?? '') : null;
+    return cycle && save ? cycleRound(save, cycle, this.options.fixed?.(profileId), orgGone, Date.now()) : null;
+  }
+
+  /** One click of the person: the cheapest listings of these heroes. Reads the Market as the analysis does, and never buys. */
+  async findMates(profileId: string, names: readonly string[]): Promise<void> {
+    const { cycle } = this.stateOf(profileId);
+    if (!cycle) throw new Error(L`Analise esta conta primeiro.`);
+    const { at, rows, profileId: reader } = await this.readMarket({ ...defaultValorMarket(), kind: 'hero' });
+    const own = sellerMark(nickOf((await this.readSave(profileId)) ?? '{}'));
+    this.change(profileId, { cycleOffers: cycleOffers(rows.filter((row) => (reader === profileId ? !row.mine : row.by !== own)).map((row) => ({ ...row, mine: false })), names, cycle.least, at) });
+  }
+
+  /** A round ended, whole or not: the team is another one, and what the analysis wanted to put on no longer fits. */
+  cycled(profileId: string, spent: number): void {
+    if (spent === 0) return;
+    const { cycle, resultKind } = this.stateOf(profileId);
+    const day = shopDay(Date.now());
+    const before = this.cycleDay.get(profileId);
+    const now = { day, today: (before?.day === day ? before.today : 0) + spent };
+    this.cycleDay.set(profileId, now);
+    this.wanted.delete(profileId);
+    this.before.delete(profileId);
+    this.analyzed.delete(profileId);
+    this.change(profileId, { swaps: { ...IDLE_SWAPS }, boss: null, ...(cycle ? { cycle: { ...cycle, spent: { total: cycle.spent.total + spent, ...now }, bonus: cycle.bonus && { ...cycle.bonus, change: null } } } : {}), ...(resultKind === 'cycle' ? {} : { result: null, resultKind: null }) });
   }
 
   private async keepSave(save: string): Promise<void> {
@@ -708,6 +745,7 @@ export class ValorIdleManager {
       new: ['--itens', 'todos', '--herois', 'todos'],
       heroes: ['--itens', 'nada', '--herois', 'todos', '--so', 'herois'],
       items: ['--itens', 'todos', '--herois', 'nada', '--so', 'itens'],
+      itemsPets: ['--itens', 'todos', '--herois', 'nada', '--so', 'itens'],
       market: ['--mercado', 'market'],
       stages: [],
       pets: [],
@@ -718,6 +756,7 @@ export class ValorIdleManager {
       refine: [],
       carry: [],
       carryAll: [],
+      cycle: [],
     };
     const byFarm = workers !== null && kind === 'stages';
     const startedAt = Date.now();
@@ -760,15 +799,31 @@ export class ValorIdleManager {
         text = await fight('pets.js', [], { save });
       } else if (costs) {
         text = await fight('refino.js', ['--custos', 'custos', '--saldo', String(costs.fragments)], { save, custos: JSON.stringify(costs.costs) });
-      } else if (kind === 'new') {
-        const whole = await analyzeWholeAccount(save, fight, { args: [...options.new, ...low], memory, stopped: () => stopped || this.disposed });
+      } else if (kind === 'new' || kind === 'itemsPets') {
+        // Pieces and pets are searched in turns, each on the team the other left, like the whole account.
+        const whole = await analyzeWholeAccount(save, fight, { args: [...options[kind], ...low], memory, stopped: () => stopped || this.disposed });
         text = whole.text;
         this.keepFightMemory(profileId, game.build, whole.memory);
       } else if (kind === 'carry') {
-        ({ report: carry, text } = await analyzeCarry(save, fight, { args: low }));
+        ({ report: carry, text } = await analyzeCarry(this.withFixed(profileId, save), fight, { args: low }));
       } else if (kind === 'carryAll') {
-        const main = { profileId, label: this.options.accounts?.().find(({ id }) => id === profileId)?.label ?? profileId, save };
-        ({ report: carry, text } = await analyzeCarry(save, fight, { args: low, help: { main, sources }, stopped: () => stopped || this.disposed }));
+        const main = { profileId, label: this.options.accounts?.().find(({ id }) => id === profileId)?.label ?? profileId, save: this.withFixed(profileId, save) };
+        ({ report: carry, text } = await analyzeCarry(main.save, fight, { args: low, help: { main, sources }, stopped: () => stopped || this.disposed }));
+      } else if (kind === 'cycle') {
+        // The accounts below lend their idle pieces and heroes to the plan; without any, it is of this account alone.
+        const lent = (this.senders()[profileId]?.length ?? 0) > 0 ? await this.sendingAccounts(profileId).catch(() => []) : [];
+        const marked = this.withFixed(profileId, save);
+        const answer = parseCycle(await fight('ciclo.js', lent.length > 0 ? ['--outras', 'outras'] : [], { save: marked, ...(lent.length > 0 ? { outras: cycleOutside(lent) } : {}) }), marked, profileId, lent, Date.now());
+        if (!answer) throw new Error('no cycle');
+        const { setup } = answer;
+        // The limit of the day is of the account, not of the plan.
+        const report = { ...answer.report, spent: { ...answer.report.spent, ...this.cycleDay.get(profileId) } };
+        const left = (setup && valorActions(save, setup)?.length) ?? 0;
+        if (setup && left > 0) {
+          this.wanted.set(profileId, setup);
+          this.analyzed.set(profileId, save);
+        }
+        return { cycle: report, resultKind: kind, orgTrades: withTrades({ ...this.stateOf(profileId), cycle: report }).orgTrades, swaps: { ...IDLE_SWAPS, total: left, left } };
       } else if (kind === 'alt') {
         const { report, memory: fights } = await analyzeAlt(save, others, fight, { memory, stopped: () => stopped || this.disposed });
         this.keepFightMemory(profileId, game.build, fights);
@@ -855,6 +910,15 @@ export class ValorIdleManager {
     return found;
   }
 
+  private withFixed(profileId: string, save: string): string {
+    return saveWithFixed(save, this.options.fixed?.(profileId));
+  }
+
+  /** Someone fixed is among the heroes these trades take out of an account. */
+  fixedLeaves(moves: ReadonlyArray<{ kind: string; id: number; from: string }>): boolean {
+    return moves.some(({ kind, id, from }) => kind === 'hero' && this.options.fixed?.(from)?.on.includes(id) === true);
+  }
+
   /** The accounts that send EXP to this one, read now, without what an account above was already promised. No page is touched. */
   private async sendingAccounts(main: string): Promise<ValorHelpSource[]> {
     const accounts = this.options.accounts?.() ?? [];
@@ -869,7 +933,7 @@ export class ValorIdleManager {
         const help = this.stateOf(one.id).carry?.help;
         return help && Date.now() - help.trades.finishedAt < RESERVE_MS ? help.trades.moves.filter((move) => move.from === id) : [];
       });
-      found.push({ profileId: id, label: accounts.find((account) => account.id === id)!.label, save: promised.length > 0 ? saveWithoutMoves(save, promised) : save });
+      found.push({ profileId: id, label: accounts.find((account) => account.id === id)!.label, save: this.withFixed(id, promised.length > 0 ? saveWithoutMoves(save, promised) : save) });
     }
     if (found.length === 0) throw new Error(L`Abra no hub as contas que mandam XP: nenhuma delas está aberta agora.`);
     return found;
@@ -900,7 +964,8 @@ export class ValorIdleManager {
     for (const [main, state] of this.analyses) {
       const orgs = [state.org.items, state.org.heroes].flatMap((report) => report ?? []);
       const help = state.carry?.help;
-      const reports = [...orgs, ...(help ? [help.trades] : [])];
+      const { cycle } = state;
+      const reports = [...orgs, ...(help ? [help.trades] : []), ...(cycle ? [{ moves: [...cycle.mates, ...(cycle.pieces?.moves ?? [])] }] : [])];
       if (reports.length === 0) continue;
       const orgNow = [...state.orgGone.filter((key) => !key.startsWith(`${profileId} `)), ...new Set(reports.flatMap((report) => orgGone(report, profileId, save)))].sort();
       const passing = reports.flatMap((report) => orgPassing(report, profileId, save));
@@ -910,6 +975,7 @@ export class ValorIdleManager {
         held.hero.push(...hero);
       }
       if (help && Date.now() - help.trades.finishedAt < RESERVE_MS) held.hero.push(...helpHolds(help, save));
+      if (cycle && Date.now() - cycle.finishedAt < RESERVE_MS) held.hero.push(...cycleHolds(cycle, profileId, save));
       if (orgNow.join() === state.orgGone.join() && JSON.stringify(awayNow) === JSON.stringify(state.orgAway)) continue;
       this.analyses.set(main, withTrades({ ...state, orgGone: orgNow, orgAway: awayNow }));
       changed = true;
@@ -1215,6 +1281,11 @@ export class ValorIdleManager {
   /** One object into one trade. */
   putInTrade(profileId: string, put: ValorTradePut, go: () => void): Promise<ValorTradePlaced> {
     return this.inOneGo(profileId, (until) => `(${placeInPage.toString()})(document, ${JSON.stringify(put)}, ${until}, ${pressValorAction.toString()}, ${readValorTrade.toString()}, ${readValorPage.toString()})`, go);
+  }
+
+  /** Confirms one trade between the person's own accounts; only asked when they turned it on. */
+  acceptTrade(profileId: string, order: ValorTradeAccept, go: () => void): Promise<ValorTradeAccepted> {
+    return this.inOneGo(profileId, (until) => `(${acceptInPage.toString()})(document, ${JSON.stringify(order)}, ${until}, ${pressValorAction.toString()}, ${readValorTrade.toString()}, ${readValorPage.toString()})`, go);
   }
 
   /** What is on the screen of the game: null while the account is closed or loading. */

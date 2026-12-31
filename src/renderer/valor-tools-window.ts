@@ -11,7 +11,9 @@ import type { ValorPlan } from '../shared/valoridle-actions.js';
 import type { ValorTradeStep } from '../shared/valor-trade.js';
 import type { ValorPart } from '../shared/valoridle-swaps.js';
 import { ValorAltView, type AltDonor } from './valor-alt-view.js';
-import { carryBase, carryView, carryWhy } from './valor-carry-view.js';
+import { carryBase, carryView, carryWhy, fixedCard } from './valor-carry-view.js';
+import { cycleView, modeChoice } from './valor-cycle-view.js';
+import type { ValorCycleRound } from '../shared/valor-cycle.js';
 import { orgView } from './valor-org-view.js';
 import { ValorMarketView } from './valor-market-view.js';
 import { VALOR_ACTION_TOOLS, VALOR_PART_CHOICES, valorActionName, ValorActionsView, valorPartName, type ValorActionTool } from './valor-actions-view.js';
@@ -59,8 +61,16 @@ export function valorToolName(tool: ValorTool): string {
 
 /** What of the account to analyze: 'new' is everything, one list for heroes, skills, items and pets. */
 const VALOR_SCOPES = ['new', 'heroes', 'items', 'pets'] as const;
-type ValorScope = (typeof VALOR_SCOPES)[number];
-const scopeName = (scope: ValorScope): string => ({ new: L`Tudo`, heroes: L`Só heróis`, items: L`Só itens`, pets: L`Só pets` })[scope];
+/** Items and pets can be on at the same time: then they fight together. */
+type ValorScope = (typeof VALOR_SCOPES)[number] | 'itemsPets';
+const scopeName = (scope: (typeof VALOR_SCOPES)[number]): string => ({ new: L`Tudo`, heroes: L`Só heróis`, items: L`Itens`, pets: L`Pets` })[scope];
+const pressedScopes = (scope: ValorScope): ReadonlyArray<(typeof VALOR_SCOPES)[number]> => (scope === 'itemsPets' ? ['items', 'pets'] : [scope]);
+/** The scope after a click: items and pets turn on and off on their own, and one of them always stays on. */
+function nextScope(now: ValorScope, clicked: (typeof VALOR_SCOPES)[number]): ValorScope {
+  if (clicked !== 'items' && clicked !== 'pets') return clicked;
+  const other = clicked === 'items' ? 'pets' : 'items';
+  return now === other ? 'itemsPets' : now === 'itemsPets' ? other : clicked;
+}
 
 /** ValorIdle's panel beside the game: one tool at a time, always about one account. */
 export class ValorToolsWindow {
@@ -113,6 +123,12 @@ export class ValorToolsWindow {
   private orgHeroes = false;
   /** "Passar XP" with the accounts below sending too; what the last plan used until the person picks. */
   private carryAll: boolean | null = null;
+  /** "Ciclo de apoios" instead of the plan of today; what the last analysis was until the person picks. */
+  private cycleOn: boolean | null = null;
+  /** By account, what the cycle does today and the state it was read for. */
+  private readonly rounds = new Map<ProfileId, { asked: string; round: ValorCycleRound | null }>();
+  /** By listing of the Market, what happened when the person asked to see it. */
+  private readonly seen = new Map<string, string>();
   private part: ValorPart = 'all';
   /** Accounts whose automatic farm was turned off by choosing a stage here. */
   private readonly farmOff = new Set<ProfileId>();
@@ -160,14 +176,15 @@ export class ValorToolsWindow {
     return this.open && this.tool === tool;
   }
 
-  async show(state: ViewerStateSnapshot, tool: ValorTool): Promise<void> {
+  /** `picked`: chosen here inside, so the mode of the account does not send it to the other tool. */
+  async show(state: ViewerStateSnapshot, wanted: ValorTool, picked = false): Promise<void> {
     const game = state.config.games.find((g) => g.id === GAME_ID);
     if (!game || game.profileIds.length === 0) return;
     const focused = state.focusedProfileId;
     const keep = this.profileId && game.profileIds.includes(this.profileId) ? this.profileId : game.profileIds[0];
     this.profileId = focused && game.profileIds.includes(focused) ? focused : keep;
     this.part = 'all';
-    this.tool = tool;
+    this.tool = wanted === 'new' && !picked && state.config.valorMode?.[this.profileId] === 'xp' ? 'carry' : wanted;
     this.copied.clear();
     this.farmOff.clear();
     this.confirming.clear();
@@ -198,7 +215,11 @@ export class ValorToolsWindow {
       // Not the account on screen: a click there would send everything to the wrong one.
       if (!this.altMain || !game.profileIds.includes(this.altMain)) this.altMain = this.altOrder(state, game)[0] ?? null;
       this.profileId = this.altMode === 'org' ? (this.altOrder(state, game)[0] ?? null) : this.altMain;
-    } else if (focused && game?.profileIds.includes(focused)) this.profileId = focused;
+    } else if (focused && game?.profileIds.includes(focused)) {
+      // Another account came to the screen: it opens in its own way.
+      if (this.profileId !== focused && this.tool === 'new' && state.config.valorMode?.[focused] === 'xp') this.tool = 'carry';
+      this.profileId = focused;
+    }
     if (!here || !game || !this.profileId || !game.profileIds.includes(this.profileId)) {
       this.close();
       return;
@@ -214,27 +235,34 @@ export class ValorToolsWindow {
     this.updateTabs(state, game, pid);
     const acting = isAction(this.tool);
     // Once there is a result, the explanation gives it the room.
-    const answered = analysis !== null && (this.tool === 'alt' ? (this.altMode === 'alt' ? analysis.alt : this.orgReport(analysis)) !== null : this.shows(analysis.resultKind));
+    const answered = analysis !== null && (this.tool === 'alt' ? (this.altMode === 'alt' ? analysis.alt : this.orgReport(analysis)) !== null : this.shows('cycle') ? analysis.cycle !== null : this.shows(analysis.resultKind));
     this.intro.textContent = save && (acting || answered) ? '' : this.introText(save);
     // The plan of who passes EXP ends with the buttons that do it.
     const passing = this.tool === 'carry' && analysis?.status === 'idle' && this.shows(analysis.resultKind) && (analysis.result?.transfers.length ?? 0) > 0;
     this.actions.root.hidden = !save || !(acting || passing);
     this.actions.foot.hidden = !acting || !save;
     this.action.hidden = this.body.hidden = this.swaps.hidden = acting;
-    this.raritiesRow.hidden = acting || this.tool === 'copy' || this.tool === 'stages' || this.tool === 'market' || this.tool === 'alt' || this.shows('pets');
+    this.raritiesRow.hidden = acting || this.tool === 'copy' || this.tool === 'stages' || this.tool === 'market' || this.tool === 'alt' || this.shows('pets') || this.shows('cycle');
     const senders = this.tool === 'carry' ? (state.valorIdle.senders[pid] ?? []) : [];
     const receivers = this.tool === 'carry' ? Object.keys(state.valorIdle.senders).filter((id) => state.valorIdle.senders[id].includes(pid)) : [];
-    this.scopes.hidden = !(this.tool === 'new' && save) && this.tool !== 'alt' && senders.length + receivers.length === 0;
+    this.scopes.hidden = !((this.tool === 'new' || this.tool === 'carry') && save) && this.tool !== 'alt';
     const names = this.altOrder(state, game).map((id) => ({ value: id, label: this.labelOf(id) }));
     const donors = this.tool === 'alt' ? this.altDonors(state, game, pid) : [];
-    patch(this.scopes, [this.tool === 'alt' && this.altMode, this.orgHeroes, this.scope, pid, names, donors, senders, receivers, senders.length > 0 && this.kind('carry'), language], () => this.tool === 'carry' ? [
-      senders.length > 0 ? choices([{ value: false, label: L`Só desta conta` }, { value: true, label: L`Também das contas abaixo` }], this.kind('carry') === 'carryAll', (all) => {
+    patch(this.scopes, [this.tool === 'alt' && this.altMode, this.orgHeroes, this.scope, pid, names, donors, senders, receivers, this.tool, this.kind('carry'), language], () => this.tool === 'carry' ? [
+      this.modes(true),
+      choices([{ value: false, label: L`Passar XP agora` }, { value: true, label: L`Ciclo de apoios` }], this.kind('carry') === 'cycle', (on) => {
+        this.cycleOn = on;
+        this.confirming.clear();
+        this.refresh();
+        this.scroller.scrollTop = 0;
+      }, L`O que fazer com a XP`),
+      senders.length > 0 && this.kind('carry') !== 'cycle' ? choices([{ value: false, label: L`Só desta conta` }, { value: true, label: L`Também das contas abaixo` }], this.kind('carry') === 'carryAll', (all) => {
         this.carryAll = all;
         this.confirming.clear();
         this.refresh();
       }, L`De onde vem a XP`) : null,
       senders.length > 0 && this.kind('carry') === 'carryAll' ? h('p', 'sv-dim', L`Mandam XP para ${this.labelOf(pid)}: ${senders.map((id) => this.labelOf(id)).join(', ')}.`) : null,
-      receivers.length > 0 ? h('p', 'sv-dim', L`Esta conta pode mandar XP para ${receivers.map((id) => this.labelOf(id)).join(', ')}: abra "Passar XP" lá.`) : null,
+      receivers.length > 0 && this.kind('carry') !== 'cycle' ? h('p', 'sv-dim', L`Esta conta pode mandar XP para ${receivers.map((id) => this.labelOf(id)).join(', ')}: abra "Passar XP" lá.`) : null,
     ] : this.tool === 'alt' ? [
       choices([{ value: 'org' as const, label: L`Organizar todas` }, { value: 'alt' as const, label: L`Fortalecer uma` }], this.altMode, (mode) => {
         this.altMode = mode;
@@ -250,8 +278,9 @@ export class ValorToolsWindow {
       }, L`Conta a fortalecer`),
       donors.length > 0 ? this.alt.donors(donors, this.altMode === 'org') : notice('warn', L`Só há uma conta do ValorIdle no hub: a análise ALT precisa de pelo menos duas.`),
     ] : [
-      choices(VALOR_SCOPES.map((value) => ({ value, label: scopeName(value) })), this.scope, (scope) => {
-        this.scope = scope;
+      this.modes(false),
+      choices(VALOR_SCOPES.map((value) => ({ value, label: scopeName(value) })), pressedScopes(this.scope), (scope) => {
+        this.scope = nextScope(this.scope, scope);
         this.confirming.clear();
         this.everything.clear();
         this.refresh();
@@ -273,7 +302,7 @@ export class ValorToolsWindow {
     const own = analysis && this.shows(analysis.kind) ? analysis : null;
     const said = this.tool === 'copy' ? copied.split('\n')[0] : own?.status === 'queued' ? L`Na fila…` : own?.status === 'running' ? L`Analisando…` : own ? (own.error ?? (own.timing[own.kind]?.finishedAt ? L`Pronto` : '')) : '';
     if (this.said.textContent !== said) this.said.textContent = said;
-    const drawBody = (): void => patch(this.body, [this.tool, this.scope, this.market.mode, this.alt.plan, this.altMode, this.orgHeroes, this.tool === 'alt' ? [Object.keys(state.valorIdle.profiles), state.valorIdle.trading, this.tradeStep] : this.tool === 'carry' ? [this.kind('carry'), state.valorIdle.trading] : null, pid, this.confirming.has(`${pid}:xp`), this.confirming.has(`${pid}:boss`), this.confirming.has(`fill:${pid}`), save?.bare, analysis, save?.stages, save?.chestStage, save?.frontier, save?.power, save?.stage, save?.advancing, save?.stuck, copied, Boolean(save), language, this.farms(pid), this.farmOff.has(pid), ...(this.tool === 'market' ? [save?.gold, state.valorIdle.readingMarket, [...this.market.seen]] : [])], () => [
+    const drawBody = (): void => patch(this.body, [this.tool, this.scope, this.market.mode, this.alt.plan, this.altMode, this.orgHeroes, this.tool === 'alt' ? [Object.keys(state.valorIdle.profiles), state.valorIdle.trading, this.tradeStep] : this.tool === 'carry' ? [this.kind('carry'), state.valorIdle.trading, save?.fixable, state.config.valorFixed?.[pid ?? ''], this.kind('carry') === 'cycle' ? [this.roundOf(state, pid), state.valorActions.jobs[pid]?.kind === 'cycle' ? state.valorActions.jobs[pid] : null, this.confirming.has(`cycle:${pid}`), state.config.valorTradeAccept, state.valorIdle.readingMarket !== null, [...this.seen]] : null] : null, pid, this.confirming.has(`${pid}:xp`), this.confirming.has(`${pid}:boss`), this.confirming.has(`fill:${pid}`), save?.bare, analysis, save?.stages, save?.chestStage, save?.frontier, save?.power, save?.stage, save?.advancing, save?.stuck, copied, Boolean(save), language, this.farms(pid), this.farmOff.has(pid), ...(this.tool === 'market' ? [save?.gold, state.valorIdle.readingMarket, [...this.market.seen]] : [])], () => [
       ...(this.tool === 'copy' ? copied.split('\n').filter(Boolean).map((line, i) => h('p', i === 0 ? 'vt-strong' : '', line)) : this.result(save, analysis)),
     ]);
     // The same tool and account: what was opened there stays open when a number changes.
@@ -382,11 +411,92 @@ export class ValorToolsWindow {
   }
 
   /** With the accounts below only where there is someone below to send. */
-  private carryKind(): 'carry' | 'carryAll' {
+  private carryKind(): 'carry' | 'carryAll' | 'cycle' {
     const { senders, analyses } = this.state?.valorIdle ?? {};
     const id = this.profileId;
+    if (this.cycleOn ?? (id && analyses?.[id]?.resultKind === 'cycle')) return 'cycle';
     if (!id || !senders?.[id]?.length) return 'carry';
     return (this.carryAll ?? analyses?.[id]?.resultKind === 'carryAll') ? 'carryAll' : 'carry';
+  }
+
+  /** Which way this account is analyzed: each one has its own rules, and they are never mixed. */
+  private modes(xp: boolean): HTMLElement {
+    return modeChoice(xp, (on) => {
+      const [pid, state] = [this.profileId, this.state];
+      if (!pid || !state || on === xp) return;
+      this.run(this.api.setValorMode(pid, on ? 'xp' : 'standard'));
+      this.run(this.show(state, on ? 'carry' : 'new', true));
+    });
+  }
+
+  /** What the cycle does today; asked again when the save, the fixed heroes or the trades change, with the last one on the screen meanwhile. */
+  private roundOf(state: ViewerStateSnapshot, pid: ProfileId): ValorCycleRound | null {
+    const { cycle, orgGone } = state.valorIdle.analyses[pid] ?? {};
+    if (!cycle) return null;
+    const asked = JSON.stringify([state.valorIdle.profiles[pid]?.savedAt, cycle.finishedAt, cycle.spent, orgGone, state.config.valorFixed?.[pid], state.valorActions.jobs[pid]?.status]);
+    const kept = this.rounds.get(pid);
+    if (kept?.asked !== asked) {
+      const next = { asked, round: kept?.round ?? null };
+      this.rounds.set(pid, next);
+      this.api.valorCycleRound(pid).then(
+        (round) => {
+          if (this.rounds.get(pid) !== next) return;
+          // Something else than what the person was confirming: they look again.
+          const lines = (one: ValorCycleRound | null): string => JSON.stringify(one?.steps.map(({ fromHeroId, mate, leave, blocked }) => [fromHeroId, mate?.id, mate?.mark, leave, blocked]));
+          if (lines(round) !== lines(next.round)) this.confirming.delete(`cycle:${pid}`);
+          next.round = round;
+          this.refresh();
+        },
+        () => undefined,
+      );
+    }
+    return this.rounds.get(pid)?.round ?? null;
+  }
+
+  private cycleResult(state: ViewerStateSnapshot, pid: ProfileId, analysis: ValorAnalysisState): Array<HTMLElement | null> {
+    const { cycle } = analysis;
+    if (!cycle) return [];
+    const [key, job] = [`cycle:${pid}`, state.valorActions.jobs[pid]];
+    return cycleView(cycle, {
+      labelOf: (id) => this.labelOf(id),
+      round: this.roundOf(state, pid),
+      offers: analysis.cycleOffers,
+      reading: state.valorIdle.readingMarket !== null,
+      job: job?.kind === 'cycle' ? job : null,
+      applies: analysis.resultKind === 'cycle',
+      trading: state.valorIdle.trading,
+      helped: (state.valorIdle.senders[pid]?.length ?? 0) > 0,
+      accept: state.config.valorTradeAccept === true,
+      confirming: this.confirming.has(key),
+      confirm: (on) => this.setConfirming(key, on),
+      go: (order) => this.runFor(pid, this.api.valorCycleGo(pid, order)),
+      stop: () => {
+        this.run(this.api.valorTradeStop());
+        this.run(this.api.valorStopJob(pid));
+      },
+      look: (names) => this.runFor(pid, this.api.valorCycleOffers(pid, names)),
+      open: (id) =>
+        this.runFor(
+          pid,
+          this.api.valorListing(pid, id).then((seen) => {
+            this.seen.set(id, seen === 'found' ? L`Está na tela do jogo, com contorno amarelo.` : seen === 'gone' ? L`Esse anúncio já foi vendido ou expirou.` : L`Não achei esse anúncio na lista do jogo. Procure de novo.`);
+            this.refresh();
+          }),
+        ),
+      seen: this.seen,
+      setAccept: (on) => this.run(this.api.setValorTradeAccept(on)),
+      trades: {
+        plan: 'cycle',
+        main: pid,
+        run: state.valorIdle.trading,
+        choices: analysis.orgTrades.cycle,
+        accept: state.config.valorTradeAccept === true,
+        step: null,
+        pick: () => undefined,
+        start: (step) => this.run(this.api.valorTrade(pid, 'cycle', step)),
+        stop: () => this.run(this.api.valorTradeStop()),
+      },
+    });
   }
 
   /** Is this analysis the one on screen? */
@@ -697,12 +807,16 @@ export class ValorToolsWindow {
         return L`Testa em luta os heróis fora do time e as habilidades. Quem entra fica com as peças e o pet de quem sai.`;
       case 'items':
         return L`Testa em luta as peças livres e as do time, sem mudar heróis, habilidades nem pets.`;
+      case 'itemsPets':
+        return L`Testa em luta as peças e os pets juntos, sem mudar heróis nem habilidades. Sai uma lista só. Costuma levar de 5 a 15 minutos por conta.`;
       case 'pets':
         return L`Luta com cada pet em cada herói do time de hoje e mostra quem fica com qual, para ganhar XP e para passar de fase. Bônus de EXP, ouro e movimento valem para o time todo, mas só o maior conta.`;
       case 'carry':
         return L`Junta a XP num DPS só, como faz o topo do servidor. Diz quem carrega, quem passa a XP e qual time usar, com os níveis de verdade. Só analisa: nada é transferido. Costuma levar de 5 a 15 minutos.`;
       case 'carryAll':
         return L`O mesmo plano, com os heróis das contas abaixo passando XP para esta. Mostra o que vem de cada uma, o que volta e quanto elas perdem. Só analisa: nada é transferido. Costuma levar de 15 a 40 minutos.`;
+      case 'cycle':
+        return L`Testa em luta se vale gastar os apoios do time para subir o DPS mais rápido, com apoios novos no lugar. Compara com não gastar ninguém, em 7, 15 e 30 dias. Só analisa: nada é gasto. Costuma levar de 1 a 5 minutos.`;
       case 'stages':
         return L`O chefe com baú onde o seu time ganha mais XP por minuto.`;
       case 'alt':
@@ -773,6 +887,7 @@ export class ValorToolsWindow {
           run: this.state?.valorIdle.trading ?? null,
           choices: analysis.orgTrades[org.heroes ? 'heroes' : 'items'],
           step: this.tradeStep,
+          accept: this.state?.config.valorTradeAccept === true,
           pick: (step) => {
             this.tradeStep = step;
             this.refresh();
@@ -788,7 +903,13 @@ export class ValorToolsWindow {
       return [...out, made, ...this.alt.render(report, pid, closed, analysis.altChanged, ({ result }) => this.teamResult(result, save, { ...analysis, kind: 'alt', resultKind: 'alt', market: null }))];
     }
     if (this.shows('pets')) return [...out, ...this.petsResult(analysis)];
-    if (this.tool === 'carry' && save?.base?.length) out.push(carryBase(save.base));
+    if (this.shows('cycle') && this.state && this.profileId && analysis) out.push(...this.cycleResult(this.state, this.profileId, analysis));
+    else if (this.tool === 'carry' && save?.base?.length) out.push(carryBase(save.base));
+    if (this.tool === 'carry' && save?.fixable?.length && this.profileId) {
+      const pid = this.profileId;
+      out.push(fixedCard(save.fixable, this.state?.config.valorFixed?.[pid] ?? { on: [], off: [] }, (choice) => this.run(this.api.setValorFixed(pid, choice))));
+    }
+    if (this.shows('cycle')) return out;
     if (this.tool === 'stages') return [...out, ...this.stagesResult(save, analysis)];
     if (!analysis?.result || !this.shows(analysis.resultKind)) return this.tool === 'carry' && save ? [...out, carryWhy()] : out;
     if (this.tool === 'carry') return [...out, ...this.carryResult(save, analysis, analysis.result)];
@@ -835,6 +956,7 @@ export class ValorToolsWindow {
             main: pid,
             run: this.state?.valorIdle.trading ?? null,
             choices: analysis.orgTrades.xp,
+            accept: this.state?.config.valorTradeAccept === true,
             step: null,
             pick: () => undefined,
             start: (step: ValorTradeStep) => this.run(this.api.valorTrade(pid, 'xp', step)),
@@ -880,9 +1002,9 @@ export class ValorToolsWindow {
       const ready = result.duels.filter((duel) => duel.winsFrom !== null && duel.winsFrom <= duel.enterLevel);
       const behind = now.behind.filter((line) => !ready.some((duel) => duel.enters.startsWith(`${line.split(' (')[0]} `)));
       if (behind.length > 0) out.push(notice('warn', L`Suba antes de trocar, ou use as Transferências de EXP: ${behind.join(', ')}.`));
-      if (behind.length > 0 && analysis.resultKind === 'new') out.push(h('p', 'sv-dim', L`As trocas contam com esse herói já no nível. Para melhorar hoje, sem treinar ninguém, use "Só itens".`));
+      if (behind.length > 0 && analysis.resultKind === 'new') out.push(h('p', 'sv-dim', L`As trocas contam com esse herói já no nível. Para melhorar hoje, sem treinar ninguém, marque "Itens".`));
     }
-    if (analysis.resultKind === 'new' && result.settled === false) out.push(notice('warn', L`A busca parou no limite de tempo, antes de esgotar as trocas. Analisar de novo depois de aplicar ainda pode achar mais.`));
+    if ((analysis.resultKind === 'new' || analysis.resultKind === 'itemsPets') && result.settled === false) out.push(notice('warn', L`A busca parou no limite de tempo, antes de esgotar as trocas. Analisar de novo depois de aplicar ainda pode achar mais.`));
     if (steps.length > 0) {
       out.push(h('h3', 'pn-title', buying ? L`Vale comprar` : L`O que muda`, h('span', 'pn-count', String(steps.length))));
       const refineOf = (step: string): { from: number; to: number } | undefined => result.refine.find(({ itemId }) => step.endsWith(`#${itemId}`));
@@ -1042,7 +1164,7 @@ export class ValorToolsWindow {
         'vt-buttons',
         whole ? null : parts,
         whole ? null : this.button(L`Aplicar trocas no jogo`, 'btn-primary', () => this.setConfirming(pid, true)),
-        whole ? null : this.button(L`Aplicar tudo e farmar`, 'btn-secondary', () => this.askEverything(pid)),
+        whole || this.shows('cycle') ? null : this.button(L`Aplicar tudo e farmar`, 'btn-secondary', () => this.askEverything(pid)),
         swaps.canUndo ? this.button(L`Desfazer`, 'btn-secondary', () => apply(true)) : null,
       ),
     ];

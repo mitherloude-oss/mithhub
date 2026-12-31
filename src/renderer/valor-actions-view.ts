@@ -495,6 +495,7 @@ export class ValorActionsView {
         'in-use': L`${row.fromLabel} está em uma equipe. Tire antes de transferir.`,
         equipped: L`${row.fromLabel} está com itens equipados. Tire os itens antes de transferir.`,
         wanted: L`${row.fromLabel} está no time que a análise recomendou.`,
+        fixed: L`${row.fromLabel} está marcado como fixo. Desmarque em Heróis fixos para usar.`,
         'no-item': askedOf(row)?.day ? L`Falta a Transferência de EXP de ${row.percent}%: a Loja volta a vender amanhã. O hub não compra.` : row.percent > 0 ? L`Falta a Transferência de EXP de ${row.percent}%: compre na Loja do jogo. O hub não compra.` : L`A conta não tem Transferência de EXP. O hub não compra.`,
         divine: L`O jogo não deixa consumir este herói.`,
       })[row.blocked ?? 'gone'];
@@ -550,7 +551,7 @@ export class ValorActionsView {
   /** Pets of accounts whose analysis did not say which ones are good. */
   private blindPets(ready: ReadonlyArray<{ id: ProfileId; parts: ReadonlyArray<{ kind: string; fuse: ValorFusePlan }> }>): HTMLElement | null {
     const blind = ready.filter(({ id, parts }) => parts.some(({ kind, fuse }) => kind === 'pet' && fuse.fusions > 0) && !this.state?.valorIdle.analyses[id]?.pets).map(({ id }) => this.name(id));
-    return blind.length > 0 ? notice('warn', L`Pets sem análise: ${blind.join(', ')}. Em "Analisar conta", use "Só pets" antes, para o hub guardar os bons.`) : null;
+    return blind.length > 0 ? notice('warn', L`Pets sem análise: ${blind.join(', ')}. Em "Analisar conta", marque "Pets" antes, para o hub guardar os bons.`) : null;
   }
 
   private chestsView(): Array<HTMLElement | null> {

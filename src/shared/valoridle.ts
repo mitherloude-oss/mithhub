@@ -7,6 +7,8 @@ import type { ValorWorth } from './valor-worth';
 import { bestChestStage, chestPowerLimit, chestStillDrops, isValorBoss } from './valor-stages';
 import { valorStageName, valorHeroName, valorItemName, valorPetText, valorSlotName } from './valoridle-export';
 import { emptySlots } from './valoridle-swaps';
+import { fixableHeroes, type ValorFixable } from './valor-fixed';
+import type { ValorCycleOffers, ValorCycleReport } from './valor-cycle';
 
 /** Read-only overview of a ValorIdle save: counters only, never the account id. */
 export interface ValorIdleSummary {
@@ -25,6 +27,8 @@ export interface ValorIdleSummary {
   bare: Array<{ hero: string; slot: string }>;
   /** The formation of the top of the server, with who of this account takes each place. */
   base: ValorBaseSlot[];
+  /** Who the person can fix, so that it never turns into EXP. */
+  fixable: ValorFixable[];
   /** Total experience of the strongest hero: only goes up, so days can be compared. */
   totalXp: number;
   xpPerMinute: number;
@@ -202,8 +206,8 @@ export interface ValorDuel {
   winsFrom: number | null;
 }
 
-/** What the analysis looks at: the whole account ('new'), only its heroes, items or pets, the Market, the stages or who passes EXP to whom ('carry'; 'carryAll' with the accounts below sending heroes). */
-export const VALOR_ANALYSES = ['new', 'heroes', 'items', 'pets', 'market', 'worth', 'stages', 'alt', 'org', 'orgItems', 'refine', 'carry', 'carryAll'] as const;
+/** What the analysis looks at: the whole account ('new'), only its heroes, items or pets, items and pets fighting together ('itemsPets'), the Market, the stages or who passes EXP to whom ('carry'; 'carryAll' with the accounts below sending heroes). */
+export const VALOR_ANALYSES = ['new', 'heroes', 'items', 'pets', 'itemsPets', 'market', 'worth', 'stages', 'alt', 'org', 'orgItems', 'refine', 'carry', 'carryAll', 'cycle'] as const;
 export type ValorAnalysisKind = (typeof VALOR_ANALYSES)[number];
 
 export const VALOR_PET_GOALS = ['xp', 'boss'] as const;
@@ -304,6 +308,10 @@ export interface ValorAnalysisState {
   refine: ValorRefineReport | null;
   /** One DPS carrying the team: who gives it EXP, and the numbers at the real levels. Its team is in `result`. */
   carry: ValorCarryReport | null;
+  /** Supports that give their EXP and are replaced: whether it pays, and until when. */
+  cycle: ValorCycleReport | null;
+  /** What the Market had for the places of the cycle, when the person looked. */
+  cycleOffers: ValorCycleOffers | null;
   /** What the other accounts would give to this one, and what it costs them. */
   alt: ValorAltReport | null;
   /** Accounts that are no longer as that analysis saw them. */
@@ -347,6 +355,8 @@ export function emptyValorAnalysis(): ValorAnalysisState {
     market: null,
     stages: null,
     carry: null,
+    cycle: null,
+    cycleOffers: null,
     worth: null,
     pets: null,
     refine: null,
@@ -355,7 +365,7 @@ export function emptyValorAnalysis(): ValorAnalysisState {
     org: { items: null, heroes: null },
     orgGone: [],
     orgAway: {},
-    orgTrades: { items: [], heroes: [], xp: [] },
+    orgTrades: { items: [], heroes: [], xp: [], cycle: [] },
     boss: null,
     swaps: { status: 'idle', left: 0, total: 0, canUndo: false, error: null },
     moving: null,
@@ -433,6 +443,7 @@ export function summarizeValorSave(text: string): ValorIdleSummary | null {
     partyLevel: levels[0] ?? 0,
     bare: emptySlots(save).map(({ heroId, slot }) => ({ hero: valorHeroName(heroes.find((hero) => hero.id === heroId)?.a), slot: valorSlotName(slot) })),
     base: valorBase(heroes, party),
+    fixable: fixableHeroes(save),
     lead: rest.length > 0 ? Math.round(levels[0] - (rest[(rest.length - 1) >> 1] + rest[rest.length >> 1]) / 2) : 0,
     totalXp: Math.max(0, ...heroes.map((hero) => num(hero.txp))),
     xpPerMinute: Math.round(num(stats.xpRate) * 60),

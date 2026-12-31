@@ -97,14 +97,15 @@ export function readStep(step: string): StepChange | null {
 }
 
 /** One choice among a few, side by side. */
-export function choices<T>(options: ReadonlyArray<{ value: T; label: string }>, chosen: T, pick: (value: T) => void, name = ''): HTMLElement {
+export function choices<T>(options: ReadonlyArray<{ value: T; label: string }>, chosen: T | readonly T[], pick: (value: T) => void, name = ''): HTMLElement {
+  const on = (value: T): boolean => (Array.isArray(chosen) ? chosen.includes(value) : value === chosen);
   const box = h(
     'div',
     'pn-seg',
     ...options.map(({ value, label }) => {
       const el = h('button', '', label) as HTMLButtonElement;
       el.type = 'button';
-      el.setAttribute('aria-pressed', String(value === chosen));
+      el.setAttribute('aria-pressed', String(on(value)));
       el.addEventListener('click', () => pick(value));
       return el;
     }),
